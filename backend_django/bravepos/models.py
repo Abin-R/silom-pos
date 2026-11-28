@@ -1617,13 +1617,23 @@ DEFAULT_STOCK_IN_REASONS = [
 # name, and no other document may be switched to it.
 STOCK_MOVEMENT_TYPE = "Stock Movement"
 
+# The type of the Stock In / Stock Out a backoffice Periodic stock check files
+# (backoffice/periodic_check_views.py).  Reserved for the same reason, and
+# because those documents are left out of the repeat-stock alert: a branch
+# type of this name would take its everyday paperwork out of the alert too.
+PERIODIC_CHECK_TYPE = "Periodic stock check"
+
+RESERVED_STOCK_TYPES = (STOCK_MOVEMENT_TYPE, PERIODIC_CHECK_TYPE)
+
 
 def is_reserved_stock_type(name) -> bool:
-    """Is ``name`` "Stock Movement", whatever its case or spacing?"""
-    return " ".join(str(name or "").split()).casefold() == STOCK_MOVEMENT_TYPE.casefold()
+    """Is ``name`` one of RESERVED_STOCK_TYPES, whatever its case or spacing?"""
+    wanted = " ".join(str(name or "").split()).casefold()
+    return any(wanted == t.casefold() for t in RESERVED_STOCK_TYPES)
 
 
-RESERVED_STOCK_TYPE_MESSAGE = f'"{STOCK_MOVEMENT_TYPE}" is reserved. Choose another name.'
+RESERVED_STOCK_TYPE_MESSAGE = (
+    f'That name is reserved ("{STOCK_MOVEMENT_TYPE}", "{PERIODIC_CHECK_TYPE}"). Choose another name.')
 
 
 class StockInReason(models.Model):

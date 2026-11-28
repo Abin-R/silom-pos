@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from . import seatalk
 from .models import (
-    STOCK_MOVEMENT_TYPE, StockDocument, StockDocumentAlertDay, StockDocumentAlertEvent,
+    RESERVED_STOCK_TYPES, StockDocument, StockDocumentAlertDay, StockDocumentAlertEvent,
 )
 
 log = logging.getLogger(__name__)
@@ -68,12 +68,13 @@ def process_day(branch_id, document_type, day, using="default"):
                 start = datetime.combine(day, time.min, tzinfo=zone)
                 end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone)
                 # The old Stock Movement tab's entries, filed as documents by
-                # migration 0104, are history, not stock done twice that day.
+                # migration 0104, are history, not stock done twice that day;
+                # a periodic stock check's documents are a count.
                 daily.document_count = StockDocument.objects.using(using).filter(
                     branch_id=branch_id, type=document_type,
                     created_at__gte=start, created_at__lt=end,
                 ).exclude(pk__in=events.values("document_id")).exclude(
-                    reason=STOCK_MOVEMENT_TYPE).count()
+                    reason__in=RESERVED_STOCK_TYPES).count()
             for event in events.filter(processed=False).order_by("created_at", "pk"):
                 daily.document_count += 1
                 if daily.document_count >= 2:

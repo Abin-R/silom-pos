@@ -126,6 +126,10 @@
       {% endif %}
       <a class="nv {% if active == 'check_stock_new' %}on{% endif %}" href="{% url 'backoffice:check_stock_new' %}">
         <svg><use href="#i-check"/></svg>Check stock</a>
+      {% if user.role != 'packer' %}
+      <a class="nv {% if active == 'periodic_check' %}on{% endif %}" href="{% url 'backoffice:periodic_check' %}">
+        <svg><use href="#i-stack"/></svg>Periodic stock check</a>
+      {% endif %}
       {% endif %}
 
       {% if user.role != 'viewer' and user.role != 'packer' %}

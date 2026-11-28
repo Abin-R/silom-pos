@@ -1,0 +1,353 @@
+{% extends "backoffice/base.html" %}
+{% comment %}
+  Periodic stock check: every product with its on-hand and a box for the
+  count.  Save asks for confirmation with a summary of every typed count, then
+  files the ups as one Stock In and the downs as one Stock Out
+  (periodic_check_views).  The count is kept in localStorage as it is typed,
+  so a refresh or a closed tab picks up where it left off.
+{% endcomment %}
+
+{% block title %}Periodic stock check{% endblock %}
+{% block page_title %}Periodic stock check{% endblock %}
+{% block page_sub %}<div class="tb-sub">{{ branch.name|default:"No branch" }}</div>{% endblock %}
+
+{% block extra_head %}
+<style>
+  /* .banner and table rows set their own display, which beats [hidden]. */
+  #pcRestored[hidden], #pcRows tr[hidden], #pcDlgWarn[hidden] { display: none; }
+  .pc-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .pc-bar .inp { flex: 1; min-width: 200px; max-width: 360px; }
+  .pc-bar select.inp { flex: 0 1 220px; min-width: 160px; }
+  .pc-count { width: 110px; height: 36px; text-align: right; font-family: var(--mono); }
+  .pc-count.typed { border-color: var(--blue); }
+  .pc-diff { font-family: var(--mono); font-weight: 620; }
+  .pc-up { color: var(--green); }
+  .pc-dn { color: var(--red); }
+  .pc-eq { color: var(--mut); }
+  .pc-cat { display: block; color: var(--mut); font-size: 12px; font-weight: 400; }
+  .pc-empty { padding: 48px 20px; text-align: center; color: var(--mut2); font-size: 15px; }
+  dialog.pc-dlg {
+    border: 0; border-radius: 14px; padding: 0;
+    width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 64px);
+    box-shadow: 0 24px 60px rgba(16, 42, 99, .25);
+    background: var(--card); color: var(--txt);
+  }
+  dialog.pc-dlg[open] { display: flex; flex-direction: column; }
+  dialog.pc-dlg::backdrop { background: rgba(17, 24, 39, .45); }
+  .pc-dlg-h { padding: 16px 20px; border-bottom: 1px solid var(--line); }
+  .pc-dlg-h b { font-size: 16px; display: block; }
+  .pc-dlg-h p { margin: 6px 0 0; color: var(--txt2); font-size: 13px; }
+  .pc-dlg-h ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--txt2); }
+  .pc-dlg-h li { margin: 2px 0; }
+  .pc-warn { margin-top: 12px; }
+  .pc-dlg-list { overflow: auto; flex: 1; min-height: 120px; }
+  .pc-dlg-list h4 { margin: 0; padding: 12px 20px 6px; font-size: 13px; }
+  .pc-dlg-f { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--line); }
+  @media (max-width: 640px) {
+    .pc-hide-sm { display: none; }
+    .pc-count { width: 80px; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+{% if not branch %}
+  <div class="panel"><div class="pc-empty">Add a branch first — a stock check belongs to one.</div></div>
+{% else %}
+  {% if saved %}
+  <div class="banner b-green" role="status" style="margin-bottom:14px"><svg><use href="#i-check"/></svg><span>
+    Saved — {{ saved.counted }} product{{ saved.counted|pluralize }} counted.
+    {% if saved.doc_in %}{{ saved.up }} went up: <a href="{{ saved.doc_in.url }}">{{ saved.doc_in.no }}</a> (stock in).{% endif %}
+    {% if saved.doc_out %}{{ saved.down }} went down: <a href="{{ saved.doc_out.url }}">{{ saved.doc_out.no }}</a> (stock out).{% endif %}
+    {% if not saved.doc_in and not saved.doc_out %}Every count matched on hand, so no stock changed.{% endif %}
+  </span></div>
+  {% endif %}
+  {% if error %}<div class="banner b-red" role="alert" style="margin-bottom:14px"><svg><use href="#i-alert"/></svg><span>{{ error }}</span></div>{% endif %}
+  <div class="banner b-blue" id="pcRestored" hidden style="margin-bottom:14px"><svg><use href="#i-alert"/></svg>
+    <span>Carried on from the count you started <b id="pcRestoredAt"></b>. Not saved yet.</span>
+    <button type="button" class="btn btn-sm" id="pcClear" style="margin-left:auto">Start over</button>
+  </div>
+
+  <div class="panel" style="flex:none">
+    <div class="panel-h pc-bar">
+      <input class="inp" type="search" id="pcSearch" placeholder="Search product or barcode" autocomplete="off">
+      <select class="inp" id="pcCat" aria-label="Category">
+        <option value="">All categories</option>
+        {% for c in categories %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+        {% if uncategorised %}<option value="none">No category</option>{% endif %}
+      </select>
+      <span class="sub" id="pcProgress"></span>
+      <div class="spacer"></div>
+      <button type="button" class="btn btn-blue" id="pcSave"><svg><use href="#i-check"/></svg> Save</button>
+    </div>
+    {% if products %}
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th style="width:44px">#</th><th class="pc-hide-sm">Barcode</th><th>Product</th>
+          <th class="r">On hand</th><th class="r" style="width:130px">In shop</th><th class="r" style="width:100px">Difference</th>
+        </tr>
+      </thead>
+      <tbody id="pcRows">
+        {% for p in products %}
+        <tr data-pid="{{ p.id }}" data-stock="{{ p.stock|default:0 }}"
+            data-cat="{{ p.category_id|default:'none' }}"
+            data-find="{{ p.name|lower }} {{ p.barcode|default:''|lower }} {{ p.category.name|default:''|lower }}">
+          <td class="money" style="color:var(--mut)">{{ forloop.counter }}</td>
+          <td class="money pc-hide-sm" style="color:var(--mut)">{{ p.barcode|default:"—" }}</td>
+          <td>
+            <div style="display:flex;align-items:center;gap:12px">
+              <span class="thumb">
+                {% if p.image_len %}
+                  <img src="{% url 'backoffice:product_image' p.id %}" alt="" loading="lazy" width="38" height="38">
+                {% else %}{{ p.name|slice:":1" }}{% endif %}
+              </span>
+              <b style="font-weight:620" class="pc-name">{{ p.name }}{% if p.category %}<span class="pc-cat">{{ p.category.name }}</span>{% endif %}</b>
+            </div>
+          </td>
+          <td class="r money">{{ p.stock|default:0 }}</td>
+          <td class="r">
+            {# Text, not type=number: that one accepts "e", "+", "-" and "." and #}
+            {# then reports an empty value.  Only digits get past the script.   #}
+            <input class="inp pc-count" type="text" inputmode="numeric" pattern="[0-9]*"
+                   maxlength="6" autocomplete="off" aria-label="In shop: {{ p.name }}">
+          </td>
+          <td class="r pc-diff"></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="pc-empty" id="pcNone" hidden>No product matches.</div>
+    {% else %}
+    <div class="pc-empty">This branch has no products.</div>
+    {% endif %}
+  </div>
+
+  <form method="post" id="pcPost" hidden>{% csrf_token %}</form>
+
+  <dialog class="pc-dlg" id="pcDlg" aria-labelledby="pcDlgTitle">
+    <div class="pc-dlg-h">
+      <b id="pcDlgTitle">Save this stock count?</b>
+      <p id="pcDlgSub"></p>
+      <ul id="pcDlgPoints"></ul>
+      <div class="banner b-amber pc-warn" id="pcDlgWarn" role="alert"><svg><use href="#i-alert"/></svg>
+        <span><b>Check every number below before saving.</b> Once saved, the stock documents
+        can't be edited — a mistake can only be fixed with a new stock in or stock out.</span></div>
+    </div>
+    <div class="pc-dlg-list" id="pcDlgList"></div>
+    <div class="pc-dlg-f">
+      <button type="button" class="btn" id="pcBack">Go back and check</button>
+      <button type="button" class="btn btn-blue" id="pcYes"><svg><use href="#i-check"/></svg> Confirm and save</button>
+    </div>
+  </dialog>
+{% endif %}
+{% endblock %}
+
+{% block extra_scripts %}
+{% if branch %}
+<script>
+(function () {
+  var rows = document.getElementById("pcRows");
+  var saveBtn = document.getElementById("pcSave");
+  if (!saveBtn) return;
+  var KEY = "bo-periodic-check:{{ branch.id }}";
+  var trs = rows ? Array.prototype.slice.call(rows.querySelectorAll("tr")) : [];
+  var progress = document.getElementById("pcProgress");
+
+  {% if saved %}
+  // Saved: the draft has been filed, so it must not come back.
+  try { localStorage.removeItem(KEY); } catch (e) {}
+  {% endif %}
+
+  function load() {
+    try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { return null; }
+  }
+  function store() {
+    var counts = {};
+    trs.forEach(function (tr) {
+      var v = tr.querySelector(".pc-count").value.trim();
+      if (v !== "") counts[tr.dataset.pid] = v;
+    });
+    try {
+      if (Object.keys(counts).length) localStorage.setItem(KEY, JSON.stringify({ at: Date.now(), counts: counts }));
+      else localStorage.removeItem(KEY);
+    } catch (e) {}
+  }
+  function whole(v) { return /^\d+$/.test(v); }
+  function fmt(n) { return (n > 0 ? "+" : "") + n; }
+
+  function paint(tr) {
+    var inp = tr.querySelector(".pc-count");
+    var cell = tr.querySelector(".pc-diff");
+    var v = inp.value.trim();
+    inp.classList.toggle("typed", v !== "");
+    cell.className = "r pc-diff";
+    if (v === "" || !whole(v)) { cell.textContent = v === "" ? "" : "?"; return; }
+    var d = parseInt(v, 10) - parseInt(tr.dataset.stock, 10);
+    cell.textContent = d === 0 ? "0" : fmt(d);
+    cell.classList.add(d > 0 ? "pc-up" : d < 0 ? "pc-dn" : "pc-eq");
+  }
+  function count() {
+    var n = trs.filter(function (tr) { return tr.querySelector(".pc-count").value.trim() !== ""; }).length;
+    progress.textContent = n + " of " + trs.length + " counted";
+  }
+
+  // Bring back a count that was being typed before a refresh or a closed tab.
+  var draft = load();
+  if (draft && draft.counts) {
+    var any = false;
+    trs.forEach(function (tr) {
+      var v = draft.counts[tr.dataset.pid];
+      if (v != null) { tr.querySelector(".pc-count").value = v; any = true; }
+    });
+    if (any) {
+      document.getElementById("pcRestored").hidden = false;
+      document.getElementById("pcRestoredAt").textContent = new Date(draft.at).toLocaleString();
+    }
+  }
+  trs.forEach(paint);
+  count();
+
+  if (rows) rows.addEventListener("input", function (e) {
+    if (!e.target.classList.contains("pc-count")) return;
+    var inp = e.target;
+    var clean = inp.value.replace(/\D/g, "");
+    if (clean !== inp.value) {
+      // Typed or pasted something that isn't a digit: drop it, keep the caret.
+      var at = Math.max(0, (inp.selectionStart || 0) - (inp.value.length - clean.length));
+      inp.value = clean;
+      inp.setSelectionRange(at, at);
+    }
+    paint(inp.closest("tr"));
+    count();
+    store();
+  });
+  // Enter moves to the next box, so a count can be keyed straight down the list.
+  if (rows) rows.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" || !e.target.classList.contains("pc-count")) return;
+    e.preventDefault();
+    var shown = trs.filter(function (tr) { return !tr.hidden; });
+    var next = shown[shown.indexOf(e.target.closest("tr")) + 1];
+    if (next) next.querySelector(".pc-count").focus();
+  });
+
+  document.getElementById("pcClear").addEventListener("click", function () {
+    if (!confirm("Clear every count typed on this page?")) return;
+    trs.forEach(function (tr) { tr.querySelector(".pc-count").value = ""; paint(tr); });
+    store();
+    count();
+    document.getElementById("pcRestored").hidden = true;
+  });
+
+  // Search and category narrow the list together; typed counts on hidden
+  // rows are kept and still saved.
+  var search = document.getElementById("pcSearch");
+  var cat = document.getElementById("pcCat");
+  function filter() {
+    var q = search.value.trim().toLowerCase();
+    var c = cat.value;
+    var n = 0;
+    trs.forEach(function (tr) {
+      tr.hidden = (!!q && tr.dataset.find.indexOf(q) === -1) || (!!c && tr.dataset.cat !== c);
+      if (!tr.hidden) n++;
+    });
+    document.getElementById("pcNone").hidden = n > 0;
+  }
+  search.addEventListener("input", filter);
+  cat.addEventListener("change", filter);
+
+  // ── Save → confirmation with every typed count ──
+  var dlg = document.getElementById("pcDlg");
+  var list = document.getElementById("pcDlgList");
+  var post = document.getElementById("pcPost");
+  var typed = [];
+
+  function el(tag, attrs, text) {
+    var n = document.createElement(tag);
+    for (var k in (attrs || {})) n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function section(title, lines) {
+    if (!lines.length) return;
+    list.appendChild(el("h4", null, title));
+    var t = el("table", { "class": "tbl" });
+    var h = el("tr");
+    ["Product", "On hand", "In shop", "Difference"].forEach(function (c, i) {
+      h.appendChild(el("th", i ? { "class": "r" } : null, c));
+    });
+    t.appendChild(el("thead")).appendChild(h);
+    var b = el("tbody");
+    lines.forEach(function (l) {
+      var tr = el("tr");
+      tr.appendChild(el("td", null, l.name));
+      tr.appendChild(el("td", { "class": "r money" }, String(l.stock)));
+      tr.appendChild(el("td", { "class": "r money" }, String(l.count)));
+      tr.appendChild(el("td", { "class": "r pc-diff " + (l.diff > 0 ? "pc-up" : l.diff < 0 ? "pc-dn" : "pc-eq") },
+                        l.diff ? fmt(l.diff) : "0"));
+      b.appendChild(tr);
+    });
+    t.appendChild(b);
+    list.appendChild(t);
+  }
+
+  saveBtn.addEventListener("click", function () {
+    typed = [];
+    for (var i = 0; i < trs.length; i++) {
+      var tr = trs[i];
+      var v = tr.querySelector(".pc-count").value.trim();
+      if (v === "") continue;
+      var name = tr.querySelector(".pc-name").firstChild.textContent.trim();
+      if (!whole(v)) {
+        alert(name + ": the count must be a whole number, 0 or more.");
+        tr.hidden = false;
+        tr.querySelector(".pc-count").focus();
+        return;
+      }
+      var stock = parseInt(tr.dataset.stock, 10);
+      var c = parseInt(v, 10);
+      typed.push({ pid: tr.dataset.pid, name: name, stock: stock, count: c, diff: c - stock });
+    }
+    if (!typed.length) { alert("Type a count for at least one product."); return; }
+
+    var ups = typed.filter(function (l) { return l.diff > 0; });
+    var downs = typed.filter(function (l) { return l.diff < 0; });
+    var same = typed.filter(function (l) { return l.diff === 0; });
+    function n(k) { return k + " product" + (k === 1 ? "" : "s"); }
+    var changes = ups.length || downs.length;
+    document.getElementById("pcDlgSub").textContent = "You counted " + n(typed.length) + ". " +
+      (changes ? "On hand will be set to what you typed:" : "Every count matches on hand, so no stock will change.");
+    var points = document.getElementById("pcDlgPoints");
+    points.textContent = "";
+    if (ups.length) points.appendChild(el("li", null,
+      n(ups.length) + " with more in shop — the extra is added to stock on one Stock In document."));
+    if (downs.length) points.appendChild(el("li", null,
+      n(downs.length) + " with less in shop — the shortfall is taken off stock on one Stock Out document."));
+    if (changes && same.length) points.appendChild(el("li", null, n(same.length) + (same.length === 1 ? " already matches" : " already match") + " — no change."));
+    if (changes) points.appendChild(el("li", null, "Products you left empty are not touched."));
+    points.hidden = !changes;
+    document.getElementById("pcDlgWarn").hidden = !changes;
+
+    list.textContent = "";
+    section("Stock in (more in shop than on hand)", ups);
+    section("Stock out (less in shop than on hand)", downs);
+    section("No change", same);
+    dlg.showModal();
+  });
+
+  document.getElementById("pcBack").addEventListener("click", function () { dlg.close(); });
+  document.getElementById("pcYes").addEventListener("click", function () {
+    var yes = this;
+    yes.disabled = true;
+    document.getElementById("pcBack").disabled = true;
+    typed.forEach(function (l) {
+      post.appendChild(el("input", { type: "hidden", name: "product_id", value: l.pid }));
+      post.appendChild(el("input", { type: "hidden", name: "seen", value: String(l.stock) }));
+      post.appendChild(el("input", { type: "hidden", name: "count", value: String(l.count) }));
+    });
+    post.submit();
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

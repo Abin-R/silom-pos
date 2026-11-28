@@ -9,7 +9,7 @@ from .gateways import seed_branch_payment
 from .models import (
     DEFAULT_PAYMENT_TYPES, DEFAULT_STOCK_OUT_REASONS, Branch, PaymentType,
     StockOutReason, StockInReason, DEFAULT_STOCK_IN_REASONS,
-    StockDocument,
+    PERIODIC_CHECK_TYPE, StockDocument,
 )
 from .staff_provisioning import ensure_branch_staff
 
@@ -94,6 +94,10 @@ def seed_new_branch_stock_in_reasons(sender, instance, created, raw=False, **kwa
 @receiver(post_save, sender=StockDocument)
 def record_stock_document_alert(sender, instance, created, raw=False, using="default", **kwargs):
     if not created or raw or not instance.branch_id or instance.type not in ("in", "out"):
+        return
+    # A periodic stock check files its ups and downs as a stock in and a stock
+    # out; that is a count, not stock received or sent twice in a day.
+    if instance.reason == PERIODIC_CHECK_TYPE:
         return
     from .stock_alerts import record_document
     record_document(instance, using)

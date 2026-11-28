@@ -1,7 +1,7 @@
 from django.contrib.auth import views as auth_views
 from django.urls import path
 
-from . import production_views, views
+from . import periodic_check_views, production_views, views
 
 app_name = "backoffice"
 
@@ -89,6 +89,7 @@ urlpatterns = [
     path("inventory/check-stock/new", views.check_stock_new, name="check_stock_new"),
     path("inventory/check-stock/<uuid:doc_id>", views.check_stock_document, name="check_stock_document"),
     path("inventory/check-stock/<uuid:doc_id>/delete", views.check_stock_delete, name="check_stock_delete"),
+    path("inventory/periodic-check", periodic_check_views.periodic_check, name="periodic_check"),
 
     # Production requests — branches ask the central kitchen for stock
     path("production/request", production_views.production_request, name="production_request"),
