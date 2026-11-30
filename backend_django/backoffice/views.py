@@ -35,8 +35,6 @@ from bravepos.models import (
     AppRelease,
     AuditLog,
     Branch,
-    BRANCH_DELIVERY_CHOICES, BRANCH_LOCATION_TYPE_CHOICES, BRANCH_POS_TYPE_CHOICES,
-    BRANCH_REGION_CHOICES, BRANCH_TYPE_CHOICES,
     BranchSession,
     Category,
     Customer,
@@ -61,7 +59,7 @@ from bravepos.models import (
     TillDevice,
     Unit,
 )
-from backoffice import branch_register, payment_filters
+from backoffice import payment_filters
 from bravepos import (
     appdist, catalog, crm, discounts, grab_sync, images, inventory_history, permissions,
     sale_windows,
@@ -6719,59 +6717,13 @@ def _apply_branch_form(b: Branch, post, user=None) -> Branch:
     b.self_order_enabled = post.get("self_order") == "on"
     # Hiding the inputs only stops honest mistakes — a crafted POST would
     # otherwise still rewrite the keys, so the guard belongs here too.
-    # With the panel off (BRANCH_FORM_PAYMENT) nobody's POST touches payment:
-    # the absent fields would otherwise read as "blank merchant, Live lane".
-    if BRANCH_FORM_PAYMENT and can_edit_payment(user):
+    if can_edit_payment(user):
         _apply_payment_form(b, post)
     return b
 
 
-BRANCH_TABS = ("directory", "sales", "managers", "pos")
-
-
 @login_required
 def branch_list(request):
-    """The Branches page, in four tabs.
-
-    * Directory — the branch register as a filtered table (the shopify
-      BRANCH_MASTER admin), with each branch's current manager and POS.
-    * Sales — the card-per-branch comparison this page always was, unchanged.
-    * Managers / POS history — every history row across branches.
-
-    An old link carrying ``from``/``to`` but no tab still lands on Sales.
-    """
-    tab = request.GET.get("tab") or ""
-    if tab not in BRANCH_TABS:
-        tab = "sales" if ("from" in request.GET or "to" in request.GET) else "directory"
-    if tab == "sales":
-        return _branch_sales(request)
-
-    want_csv = request.GET.get("format") == "csv"
-    if tab == "directory":
-        data = branch_register.directory(request)
-        if want_csv:
-            return branch_register.directory_csv(data["rows"])
-    else:
-        key = "mgr" if tab == "managers" else "pos"
-        data = branch_register.history_list(request, key)
-        if want_csv:
-            return branch_register.history_csv(key, data["rows"])
-
-    context = {
-        "active": "branches",
-        "page_title": "Branches",
-        "tab": tab,
-        "branch_total": Branch.objects.count(),
-        **data,
-        **_branch_topbar_context(request),
-        "hide_branch": True,
-        "hide_dates": True,
-        "qs": _filter_qs(request),
-    }
-    return render(request, "backoffice/branch_list.html", context)
-
-
-def _branch_sales(request):
     """Card-per-branch view. Shop-level info (logo, business type, hours)
     is sourced from the single Settings row; branch-level overrides
     (tax_id, address, phone) come from the Branch itself."""
@@ -6839,18 +6791,12 @@ def _branch_sales(request):
         row.staff_count = staff_counts.get(row.id, 0)
         row.variance = variance.get(row.id, Decimal(0))
     rows.sort(key=lambda r: r.sales, reverse=True)
-    # Branches imported from the register that never traded on BravePOS (till
-    # login off, nothing sold in this window) would only add ฿0 cards here —
-    # they are all on the Directory tab.  Every branch that is switched on, or
-    # sold something in the window, is shown exactly as before.
-    rows = [r for r in rows if r.active or r.bills]
 
     short = [r for r in rows if r.variance < 0]
 
     context = {
         "active": "branches",
         "page_title": "Branches",
-        "tab": "sales",
         "branches_all": rows,
         "settings": Settings.objects.first(),
         "total_sales": sum((r.sales for r in rows), Decimal(0)),
@@ -6865,28 +6811,6 @@ def _branch_sales(request):
         "qs": _filter_qs(request),
     }
     return render(request, "backoffice/branch_list.html", context)
-
-
-# The branch form's Payment panel (Beam / Omise keys, Live/Test lane).  Off:
-# payment is managed on the server only (Django shell), so the backoffice
-# neither shows nor writes a branch's payment config, and a branch save is not
-# held up by a payment problem nobody on that page can fix.  New branches still
-# get the shop template's credentials from ``seed_branch_payment``.
-BRANCH_FORM_PAYMENT = False
-
-
-def _register_form_context():
-    """Choice lists for the branch form's register and history panels."""
-    return {
-        "show_payment_panel": BRANCH_FORM_PAYMENT,
-        "register_choices": {
-            "region": BRANCH_REGION_CHOICES,
-            "branch_type": BRANCH_TYPE_CHOICES,
-            "location_type": BRANCH_LOCATION_TYPE_CHOICES,
-            "delivery_platform": BRANCH_DELIVERY_CHOICES,
-        },
-        "pos_type_choices": BRANCH_POS_TYPE_CHOICES,
-    }
 
 
 @login_required
@@ -6905,30 +6829,22 @@ def branch_detail(request, branch_id):
     if any(x.id == b.id for x in topbar["branches"]):
         topbar["branch"] = b
     errors, form_errors = [], []
-    history = branch_register.history_rows(b)
     if request.method == "POST":
         _apply_branch_form(b, request.POST, request.user)
-        register_errs = branch_register.apply_register_form(b, request.POST)
-        history, history_errs = branch_register.parse_history(b, request.POST)
-        errors = payment_errors(b) if BRANCH_FORM_PAYMENT else []
-        form_errors = (branch_errors(b) + register_errs
-                       + branch_register.register_errors(b) + history_errs)
+        errors = payment_errors(b)
+        form_errors = branch_errors(b)
         # Only once everything local is good: creating a CRM branch is not
         # something we can take back if the save is then refused.
         if not errors and not form_errors:
             form_errors = _apply_crm_choice(b, request.POST)
         if not errors and not form_errors:
-            with transaction.atomic():
-                b.save()
-                branch_register.save_history(b, history)
+            b.save()
             return redirect("backoffice:branch_list")
         # Fall through and re-render with the submitted values still in place,
         # so the fix is one edit rather than retyping the whole form.
     context = {
         "active": "branches",
         "branch_obj": b,
-        "history": history,
-        **_register_form_context(),
         "mode": "edit",
         "payment_errors": errors,
         "form_errors": form_errors,
@@ -6948,30 +6864,23 @@ def branch_new(request):
     if request.method == "POST":
         b = Branch()
         _apply_branch_form(b, request.POST, request.user)
-        register_errs = branch_register.apply_register_form(b, request.POST)
-        history, history_errs = branch_register.parse_history(b, request.POST)
         # Validate against the config the branch will actually end up with —
         # seeding fills the write-only key fields the form leaves blank, and it
         # is those seeded keys that have to match the lane.
         seed_branch_payment(b)
-        errors = payment_errors(b) if BRANCH_FORM_PAYMENT else []
-        form_errors = (branch_errors(b) + register_errs
-                       + branch_register.register_errors(b) + history_errs)
+        errors = payment_errors(b)
+        form_errors = branch_errors(b)
         # Last, and only if the branch is otherwise good — see
         # `_apply_crm_choice`. A CRM branch minted for a save that then bounces
         # off a duplicate name is a row nobody can see from here to clean up.
         if not errors and not form_errors:
             form_errors = _apply_crm_choice(b, request.POST)
         if not errors and not form_errors:
-            with transaction.atomic():
-                b.save()
-                branch_register.save_history(b, history)
+            b.save()
             return redirect("backoffice:branch_list")
         context = {
             "active": "branches",
             "branch_obj": b,
-            "history": history,
-            **_register_form_context(),
             "mode": "new",
             "payment_errors": errors,
             "form_errors": form_errors,
@@ -6991,8 +6900,6 @@ def branch_new(request):
     context = {
         "active": "branches",
         "branch_obj": blank,
-        "history": branch_register.history_rows(blank),
-        **_register_form_context(),
         "mode": "new",
         "payment_errors": errors,
         "form_errors": form_errors,

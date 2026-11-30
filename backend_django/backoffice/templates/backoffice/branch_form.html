@@ -127,83 +127,7 @@
           <input type="checkbox" name="active" {% if branch_obj.active %}checked{% endif %}>
           Offer this branch on the till's sign-in screen
         </label>
-        <span class="hint">Turning it off keeps the branch and its history; tills just stop listing it.
-          Tills also hide it before its open date and after its close date (Branch register below).</span>
-        {% if branch_obj.pk and branch_obj.active and branch_obj.outside_dates %}
-        <span class="hint" style="color:var(--warn,#b45309)">Hidden on the tills right now: today is
-          {% if branch_obj.register_status == 'Upcoming' %}before its open date{% else %}after its close date{% endif %}.</span>
-        {% endif %}
-      </div>
-    </div>
-  </div>
-
-  {% comment %}
-    Branch register — the BRANCH_MASTER columns from the shopify admin.
-    Status is worked out from the open/close dates and is not editable.
-    The hidden marker tells the server this panel was on the form.
-  {% endcomment %}
-  <div class="panel" style="margin-top:16px" id="register">
-    <input type="hidden" name="register_panel" value="1">
-    <div class="panel-h">
-      Branch register
-      <div class="spacer"></div>
-      {% with st=branch_obj.register_status %}
-      {% if st == 'Active' %}<span class="tag t-ok">Active</span>
-      {% elif st == 'Upcoming' %}<span class="tag t-info">Upcoming</span>
-      {% elif st == 'Closed' %}<span class="tag t-out">Closed</span>
-      {% else %}<span class="tag t-out">No open date</span>{% endif %}
-      {% endwith %}
-    </div>
-    <div class="form-grid">
-      <div class="field">
-        <label for="f-brcode">Branch code</label>
-        <input id="f-brcode" type="text" name="branch_code" value="{{ branch_obj.branch_code }}"
-               placeholder="e.g. BR-2026-0001" maxlength="32">
-        <span class="hint">The register's ID for this branch. Separate from the short code above.</span>
-      </div>
-      <div class="field">
-        <label for="f-silom">Silom branch ID</label>
-        <input id="f-silom" type="text" name="silom_branch_id" value="{{ branch_obj.silom_branch_id }}"
-               placeholder="Optional" maxlength="50">
-      </div>
-      <div class="field">
-        <label for="f-region">Region</label>
-        <select id="f-region" name="region">
-          <option value="">—</option>
-          {% for v, l in register_choices.region %}<option value="{{ v }}" {% if branch_obj.region == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="field">
-        <label for="f-brtype">Branch type</label>
-        <select id="f-brtype" name="branch_type">
-          <option value="">—</option>
-          {% for v, l in register_choices.branch_type %}<option value="{{ v }}" {% if branch_obj.branch_type == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="field">
-        <label for="f-loctype">Location type</label>
-        <select id="f-loctype" name="location_type">
-          <option value="">—</option>
-          {% for v, l in register_choices.location_type %}<option value="{{ v }}" {% if branch_obj.location_type == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="field">
-        <label for="f-delivery">Delivery platform</label>
-        <select id="f-delivery" name="delivery_platform">
-          <option value="">—</option>
-          {% for v, l in register_choices.delivery_platform %}<option value="{{ v }}" {% if branch_obj.delivery_platform == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="field">
-        <label for="f-opendate">Open date</label>
-        <input id="f-opendate" type="date" name="open_date" value="{{ branch_obj.open_date|date:'Y-m-d' }}">
-      </div>
-      <div class="field">
-        <label for="f-closedate">Close date</label>
-        <input id="f-closedate" type="date" name="close_date" value="{{ branch_obj.close_date|date:'Y-m-d' }}">
-        <span class="hint">Status follows these dates: Upcoming before the open date, Active
-          through the close date, Closed after. Tills list the branch only from the open date
-          through the close date; leave a date blank and that side has no limit.</span>
+        <span class="hint">Turning it off keeps the branch and its history; tills just stop listing it.</span>
       </div>
     </div>
   </div>
@@ -223,116 +147,6 @@
         </span>
       </div>
     </div>
-  </div>
-
-  {% comment %}
-    History tables (shopify's BranchDetail / BranchManager / BranchPos
-    inlines). Rows post as parallel lists (loc__id, loc__floor, …), one entry
-    per row. Saved rows can be edited but never removed: a manager or POS that
-    changes gets an end date. Only a row added and not yet saved has an ✕.
-  {% endcomment %}
-  <div class="panel" style="margin-top:16px" id="locations">
-    <div class="panel-h">Location history <span class="sm">floor and zone in the mall</span>
-      <div class="spacer"></div>
-      <button type="button" class="btn btn-sm" data-add-row="loc"><svg><use href="#i-plus"/></svg> Add row</button>
-    </div>
-    <table class="tbl hist-tbl">
-      <thead><tr><th style="width:90px">Floor</th><th>Zone</th><th style="width:160px">Open date</th><th style="width:160px">Close date</th><th style="width:44px"></th></tr></thead>
-      <tbody id="rows-loc">
-        {% for r in history.loc %}
-        <tr>
-          <td><input type="hidden" name="loc__id" value="{% if not r.is_new and r.pk %}{{ r.pk }}{% endif %}">
-              <input class="inp" type="text" name="loc__floor" value="{{ r.floor }}" maxlength="10" placeholder="G, 1, 2"></td>
-          <td><input class="inp" type="text" name="loc__zone" value="{{ r.zone }}" maxlength="100" placeholder="e.g. Public Market"></td>
-          <td><input class="inp" type="date" name="loc__open_date" value="{{ r.open_date|date:'Y-m-d' }}"></td>
-          <td><input class="inp" type="date" name="loc__close_date" value="{{ r.close_date|date:'Y-m-d' }}"></td>
-          <td>{% if r.is_new %}<button type="button" class="btn btn-sm btn-danger" data-drop-row title="Remove this unsaved row">✕</button>{% endif %}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    <template id="tpl-loc"><tr>
-      <td><input type="hidden" name="loc__id" value="">
-          <input class="inp" type="text" name="loc__floor" maxlength="10" placeholder="G, 1, 2"></td>
-      <td><input class="inp" type="text" name="loc__zone" maxlength="100" placeholder="e.g. Public Market"></td>
-      <td><input class="inp" type="date" name="loc__open_date"></td>
-      <td><input class="inp" type="date" name="loc__close_date"></td>
-      <td><button type="button" class="btn btn-sm btn-danger" data-drop-row title="Remove this unsaved row">✕</button></td>
-    </tr></template>
-    <div class="hist-empty" {% if history.loc %}hidden{% endif %}>No location history yet.</div>
-  </div>
-
-  <div class="panel" style="margin-top:16px" id="managers">
-    <div class="panel-h">Managers <span class="sm">who runs this branch, and when</span>
-      <div class="spacer"></div>
-      <button type="button" class="btn btn-sm" data-add-row="mgr"><svg><use href="#i-plus"/></svg> Add row</button>
-    </div>
-    <table class="tbl hist-tbl">
-      <thead><tr><th>Name</th><th>Email</th><th style="width:140px">Phone</th><th style="width:150px">Start date</th><th style="width:150px">End date</th><th style="width:44px"></th></tr></thead>
-      <tbody id="rows-mgr">
-        {% for r in history.mgr %}
-        <tr>
-          <td><input type="hidden" name="mgr__id" value="{% if not r.is_new and r.pk %}{{ r.pk }}{% endif %}">
-              <input class="inp" type="text" name="mgr__manager_name" value="{{ r.manager_name }}" maxlength="100"></td>
-          <td><input class="inp" type="email" name="mgr__manager_email" value="{{ r.manager_email }}" maxlength="254"></td>
-          <td><input class="inp" type="tel" name="mgr__manager_phone" value="{{ r.manager_phone }}" maxlength="20"></td>
-          <td><input class="inp" type="date" name="mgr__start_date" value="{{ r.start_date|date:'Y-m-d' }}"></td>
-          <td><input class="inp" type="date" name="mgr__end_date" value="{{ r.end_date|date:'Y-m-d' }}"></td>
-          <td>{% if r.is_new %}<button type="button" class="btn btn-sm btn-danger" data-drop-row title="Remove this unsaved row">✕</button>{% endif %}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    <template id="tpl-mgr"><tr>
-      <td><input type="hidden" name="mgr__id" value="">
-          <input class="inp" type="text" name="mgr__manager_name" maxlength="100"></td>
-      <td><input class="inp" type="email" name="mgr__manager_email" maxlength="254"></td>
-      <td><input class="inp" type="tel" name="mgr__manager_phone" maxlength="20"></td>
-      <td><input class="inp" type="date" name="mgr__start_date"></td>
-      <td><input class="inp" type="date" name="mgr__end_date"></td>
-      <td><button type="button" class="btn btn-sm btn-danger" data-drop-row title="Remove this unsaved row">✕</button></td>
-    </tr></template>
-    <div class="hist-empty" {% if history.mgr %}hidden{% endif %}>No manager recorded yet.</div>
-  </div>
-
-  <div class="panel" style="margin-top:16px" id="pos-history">
-    <div class="panel-h">POS history <span class="sm">which POS this branch rings up on</span>
-      <div class="spacer"></div>
-      <button type="button" class="btn btn-sm" data-add-row="pos"><svg><use href="#i-plus"/></svg> Add row</button>
-    </div>
-    <table class="tbl hist-tbl">
-      <thead><tr><th>POS name</th><th style="width:150px">POS type</th><th style="width:160px">Start date</th><th style="width:160px">End date</th><th style="width:44px"></th></tr></thead>
-      <tbody id="rows-pos">
-        {% for r in history.pos %}
-        <tr>
-          <td><input type="hidden" name="pos__id" value="{% if not r.is_new and r.pk %}{{ r.pk }}{% endif %}">
-              <input class="inp" type="text" name="pos__pos_name" value="{{ r.pos_name }}" maxlength="200" placeholder="Name on the POS"></td>
-          <td><select class="inp" name="pos__pos_type">
-                <option value="">—</option>
-                {% for v, l in pos_type_choices %}<option value="{{ v }}" {% if r.pos_type == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
-              </select></td>
-          <td><input class="inp" type="date" name="pos__start_date" value="{{ r.start_date|date:'Y-m-d' }}"></td>
-          <td><input class="inp" type="date" name="pos__end_date" value="{{ r.end_date|date:'Y-m-d' }}"></td>
-          <td>{% if r.is_new %}<button type="button" class="btn btn-sm btn-danger" data-drop-row title="Remove this unsaved row">✕</button>{% endif %}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    <template id="tpl-pos"><tr>
-      <td><input type="hidden" name="pos__id" value="">
-          <input class="inp" type="text" name="pos__pos_name" maxlength="200" placeholder="Name on the POS"></td>
-      <td><select class="inp" name="pos__pos_type">
-            <option value="">—</option>
-            {% for v, l in pos_type_choices %}<option value="{{ v }}">{{ l }}</option>{% endfor %}
-          </select></td>
-      <td><input class="inp" type="date" name="pos__start_date"></td>
-      <td><input class="inp" type="date" name="pos__end_date"></td>
-      <td><button type="button" class="btn btn-sm btn-danger" data-drop-row title="Remove this unsaved row">✕</button></td>
-    </tr></template>
-    <div class="hist-empty" {% if history.pos %}hidden{% endif %}>No POS history yet.</div>
-  </div>
-  <div class="hint" style="margin:10px 4px 0;font-size:12px;color:var(--mut)">
-    History rows are kept for good. To end one, set its end date; to fix one, edit it.
   </div>
 
   {% comment %}
@@ -445,10 +259,7 @@
   </div>
   {% endif %}
 
-  {% comment %}Payment is managed on the server only — see BRANCH_FORM_PAYMENT.{% endcomment %}
-  {% if show_payment_panel %}
   {% include "backoffice/_payment_fields.html" with payment_scope='branch' %}
-  {% endif %}
 
   <div class="panel" style="margin-top:16px">
     <div class="form-actions">
@@ -461,43 +272,7 @@
 </form>
 {% endblock %}
 
-{% block extra_head %}
-<style>
-  .hist-tbl td { padding-top: 8px; padding-bottom: 8px; vertical-align: middle; }
-  .hist-tbl .inp { height: 36px; width: 100%; padding: 0 10px; font-size: 13px; }
-  .hist-tbl input[type="date"] { font-family: var(--mono); }
-  .hist-empty { padding: 14px 20px; font-size: 13px; color: var(--mut2); }
-</style>
-{% endblock %}
-
 {% block extra_scripts %}
-<script>
-// History tables: "+ Add row" clones the table's <template>; ✕ only exists on
-// rows that were never saved, so removing one drops nothing from the database.
-(function () {
-  document.querySelectorAll("[data-add-row]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var key = btn.dataset.addRow;
-      var body = document.getElementById("rows-" + key);
-      var tpl = document.getElementById("tpl-" + key);
-      body.appendChild(tpl.content.cloneNode(true));
-      var empty = body.closest(".panel").querySelector(".hist-empty");
-      if (empty) empty.hidden = true;
-      var first = body.lastElementChild.querySelector("input:not([type=hidden]), select");
-      if (first) first.focus();
-    });
-  });
-  document.addEventListener("click", function (e) {
-    var drop = e.target.closest("[data-drop-row]");
-    if (!drop) return;
-    var tr = drop.closest("tr");
-    var body = tr.parentNode;
-    tr.remove();
-    var empty = body.closest(".panel").querySelector(".hist-empty");
-    if (empty) empty.hidden = body.children.length > 0;
-  });
-})();
-</script>
 <script>
   // A value another branch already holds, caught while the cursor is still in
   // the box rather than after a save round trip.

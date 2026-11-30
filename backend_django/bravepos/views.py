@@ -290,7 +290,7 @@ def auth_login(request):
         return Response({'detail': 'Invalid credentials.'}, status=401)
 
     try:
-        branch = Branch.objects.on_till().get(id=branch_id)
+        branch = Branch.objects.get(id=branch_id, active=True)
     except Branch.DoesNotExist:
         return Response({'detail': 'Branch not found.'}, status=404)
 
@@ -344,7 +344,7 @@ def auth_switch_branch(request):
     if not branch_id:
         return Response({'detail': 'Branch is required.'}, status=400)
     try:
-        branch = Branch.objects.on_till().get(id=branch_id)
+        branch = Branch.objects.get(id=branch_id, active=True)
     except Branch.DoesNotExist:
         return Response({'detail': 'Branch not found.'}, status=404)
 
@@ -445,7 +445,7 @@ def auth_branch_users(request):
     if not branch_id:
         return Response({'detail': 'branch_id is required.'}, status=400)
     try:
-        branch = Branch.objects.on_till().get(id=branch_id)
+        branch = Branch.objects.get(id=branch_id, active=True)
     except (Branch.DoesNotExist, ValueError):
         return Response({'detail': 'Branch not found.'}, status=404)
 
@@ -482,7 +482,7 @@ def auth_pin_login(request):
         return Response({'detail': 'Invalid PIN.'}, status=401)
 
     try:
-        branch = Branch.objects.on_till().get(id=branch_id)
+        branch = Branch.objects.get(id=branch_id, active=True)
     except (Branch.DoesNotExist, ValueError):
         return Response({'detail': 'Branch not found.'}, status=404)
 
@@ -828,9 +828,7 @@ class BranchViewSet(viewsets.ModelViewSet):
             to_attr='cashiers_by_age',
         ))
         if self.request.query_params.get('active') == 'true':
-            # The till's feed (sign-in screen + Settings → Branch): till login
-            # on and today inside the branch's open/close dates.
-            qs = qs.on_till()
+            qs = qs.filter(active=True)
         return qs
 
     def _require_settings_perm(self):
