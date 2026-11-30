@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 
 from decimal import Decimal
+from unittest import mock
 
 from django.test import Client, TestCase
 from django.urls import reverse
@@ -703,6 +704,9 @@ class CataloguePageWeightTests(HostileDataMixin, TestCase):
                          "saving a deferred row wiped the photo")
 
 
+# The branch form's Payment panel is off in the backoffice (payment is managed
+# on the server); these tests keep that code path working for when it is on.
+@mock.patch("backoffice.views.BRANCH_FORM_PAYMENT", True)
 class PaymentIsAdminOnlyTests(HostileDataMixin, TestCase):
     """Where the money lands is admin-only, to read and to write.
 
@@ -772,9 +776,10 @@ class PaymentIsAdminOnlyTests(HostileDataMixin, TestCase):
         self.assertContains(response, "payment_mode")
 
     def test_the_branches_list_hides_the_lane_from_a_cashier(self):
-        cashier_page = self.as_cashier().get(reverse("backoffice:branch_list"))
+        # The lane column is on the Sales tab (Directory is the default tab).
+        cashier_page = self.as_cashier().get(reverse("backoffice:branch_list"), {"tab": "sales"})
         self.assertNotContains(cashier_page, "Payment lane")
-        admin_page = self.as_admin().get(reverse("backoffice:branch_list"))
+        admin_page = self.as_admin().get(reverse("backoffice:branch_list"), {"tab": "sales"})
         self.assertContains(admin_page, "Payment lane")
 
     # ── Writing ─────────────────────────────────────────────────────────

@@ -1,0 +1,133 @@
+{% load backoffice_ui %}
+{% comment %}
+  Branches → Directory tab. The branch register as a table, filtered the way
+  the shopify BRANCH_MASTER admin is (region, type, location, delivery,
+  status), plus the current manager and POS from the history tables.
+  Status comes from the open/close dates (Branch.register_status); "Till
+  login" is the separate on/off switch that lists a branch on the tills.
+{% endcomment %}
+<form method="get" class="filters br-filters" style="margin-bottom:14px">
+  <input type="hidden" name="tab" value="directory">
+  <div class="ctl ctl-search">
+    <svg><use href="#i-search"/></svg>
+    <input type="search" name="q" value="{{ f.q }}" placeholder="Code, name or Silom ID" autocomplete="off">
+  </div>
+
+  <div class="ctl"><select name="region" onchange="this.form.submit()" title="Region">
+    <option value="">All regions</option>
+    {% for v, l in choices.region %}<option value="{{ v }}" {% if f.region == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
+    <option value="none" {% if f.region == 'none' %}selected{% endif %}>Region not set</option>
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+
+  <div class="ctl"><select name="branch_type" onchange="this.form.submit()" title="Branch type">
+    <option value="">All types</option>
+    {% for v, l in choices.branch_type %}<option value="{{ v }}" {% if f.branch_type == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
+    <option value="none" {% if f.branch_type == 'none' %}selected{% endif %}>Type not set</option>
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+
+  <div class="ctl"><select name="location_type" onchange="this.form.submit()" title="Location type">
+    <option value="">All locations</option>
+    {% for v, l in choices.location_type %}<option value="{{ v }}" {% if f.location_type == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
+    <option value="none" {% if f.location_type == 'none' %}selected{% endif %}>Location not set</option>
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+
+  <div class="ctl"><select name="delivery_platform" onchange="this.form.submit()" title="Delivery platform">
+    <option value="">All delivery</option>
+    {% for v, l in choices.delivery_platform %}<option value="{{ v }}" {% if f.delivery_platform == v %}selected{% endif %}>Delivery: {{ l }}</option>{% endfor %}
+    <option value="none" {% if f.delivery_platform == 'none' %}selected{% endif %}>Delivery not set</option>
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+
+  <div class="ctl"><select name="status" onchange="this.form.submit()" title="Status (from open/close dates)">
+    <option value="">All statuses</option>
+    {% for v, l in choices.status %}<option value="{{ v }}" {% if f.status == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
+    <option value="none" {% if f.status == 'none' %}selected{% endif %}>No open date</option>
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+
+  <div class="ctl"><select name="pos_type" onchange="this.form.submit()" title="Current POS">
+    <option value="">All POS</option>
+    {% for v, l in choices.pos_type %}<option value="{{ v }}" {% if f.pos_type == v %}selected{% endif %}>POS: {{ l }}</option>{% endfor %}
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+
+  <div class="ctl"><select name="manager" onchange="this.form.submit()" title="Current manager">
+    <option value="">All managers</option>
+    {% for m in managers %}<option value="{{ m }}" {% if f.manager == m %}selected{% endif %}>{{ m }}</option>{% endfor %}
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+
+  <div class="ctl"><select name="year" onchange="this.form.submit()" title="Opened in">
+    <option value="">Any open year</option>
+    {% for y in years %}<option value="{{ y }}" {% if f.year == y|stringformat:'s' %}selected{% endif %}>Opened {{ y }}</option>{% endfor %}
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+
+  <div class="ctl"><select name="till" onchange="this.form.submit()" title="Listed on the till sign-in screen">
+    <option value="">Till login: any</option>
+    <option value="on" {% if f.till == 'on' %}selected{% endif %}>Till login: on (listed today)</option>
+    <option value="off" {% if f.till == 'off' %}selected{% endif %}>Till login: off</option>
+    <option value="dates" {% if f.till == 'dates' %}selected{% endif %}>Till login: hidden by dates</option>
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+
+  {% if filter_count or f.q %}
+  <a class="btn btn-sm" href="?tab=directory">Clear filters</a>
+  {% endif %}
+</form>
+
+<div class="panel">
+  <div class="panel-h">
+    Branch register <span class="sm">{{ rows|length }} branch{{ rows|length|pluralize:"es" }}</span>
+    <div class="spacer"></div>
+    <a class="btn btn-sm" href="?{% qs_replace request format='csv' %}">
+      <svg><use href="#i-dl"/></svg> Export CSV</a>
+  </div>
+  <div class="br-scroll">
+  <table class="tbl br-tbl">
+    <thead>
+      <tr>
+        <th>Code</th><th>Branch</th><th>Region</th><th>Type</th><th>Location</th>
+        <th>Delivery</th><th>Open</th><th>Close</th><th>Status</th>
+        <th>Floor · zone</th><th>Manager</th><th>POS</th><th>Silom ID</th>
+        <th>Till login</th><th class="r"></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in rows %}
+      <tr>
+        <td class="money">{{ b.branch_code|default:"—" }}</td>
+        <td class="wrap">
+          <a href="{% url 'backoffice:branch_detail' b.id %}"><b style="font-weight:620;color:var(--txt)">{{ b.name }}</b></a>
+          {% if b.code %}<div class="sub">{{ b.code }}</div>{% endif %}
+        </td>
+        <td>{{ b.region|default:"—" }}</td>
+        <td>{{ b.branch_type|default:"—" }}</td>
+        <td>{% if b.location_type %}{{ b.get_location_type_display }}{% else %}—{% endif %}</td>
+        <td>{{ b.delivery_platform|default:"—" }}</td>
+        <td class="money">{{ b.open_date|date:"Y-m-d"|default:"—" }}</td>
+        <td class="money">{{ b.close_date|date:"Y-m-d"|default:"—" }}</td>
+        <td>
+          {% with st=b.register_status %}
+          {% if st == 'Active' %}<span class="tag t-ok">Active</span>
+          {% elif st == 'Upcoming' %}<span class="tag t-info">Upcoming</span>
+          {% elif st == 'Closed' %}<span class="tag t-out">Closed</span>
+          {% else %}<span class="br-mut">—</span>{% endif %}
+          {% endwith %}
+        </td>
+        <td>{% if b.location_now %}{{ b.location_now.floor|default:"—" }}{% if b.location_now.zone %} · {{ b.location_now.zone }}{% endif %}{% else %}<span class="br-mut">—</span>{% endif %}</td>
+        <td>
+          {% if b.manager_now %}{{ b.manager_now.manager_name|default:"—" }}
+            {% if b.manager_now.manager_phone %}<div class="sub">{{ b.manager_now.manager_phone }}</div>{% endif %}
+          {% else %}<span class="br-mut">—</span>{% endif %}
+        </td>
+        <td>
+          {% if b.pos_now %}{{ b.pos_now.pos_name|default:"—" }}
+            {% if b.pos_now.pos_type %}<div class="sub">{{ b.pos_now.pos_type }}</div>{% endif %}
+          {% else %}<span class="br-mut">—</span>{% endif %}
+        </td>
+        <td class="money br-mut" title="{{ b.silom_branch_id }}">{{ b.silom_branch_id|default:"—"|truncatechars:14 }}</td>
+        <td>{% if not b.active %}<span class="tag t-out">Off</span>{% elif b.outside_dates %}<span class="tag t-low" title="Till login is on, but today is outside the open/close dates, so tills don't list it">Hidden by dates</span>{% else %}<span class="tag t-ok">On</span>{% endif %}</td>
+        <td class="r"><a class="btn btn-sm" href="{% url 'backoffice:branch_detail' b.id %}">Edit</a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="15"><div class="empty">No branch matches these filters.</div></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>

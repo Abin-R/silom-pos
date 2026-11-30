@@ -1,0 +1,431 @@
+"""Branch register: master fields, history tables, the Branches list tabs and
+the shopify CSV importer.
+
+Run:
+    python manage.py test bravepos.tests.test_branch_register \
+        --settings=bravepos_api.settings_test
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+from datetime import date, timedelta
+from io import StringIO
+
+from django.core.management import call_command
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from bravepos.models import (
+    Branch, BranchLocation, BranchManager, BranchPosHistory, Settings, Staff,
+    branch_register_status,
+)
+
+
+class StatusRuleTests(TestCase):
+    def test_boundaries_are_inclusive(self):
+        d = date(2026, 3, 1)
+        self.assertEqual(branch_register_status(None, None, d), "")
+        self.assertEqual(branch_register_status(date(2026, 3, 2), None, d), "Upcoming")
+        self.assertEqual(branch_register_status(d, None, d), "Active")
+        self.assertEqual(branch_register_status(date(2026, 1, 1), d, d), "Active")
+        self.assertEqual(branch_register_status(date(2026, 1, 1), date(2026, 2, 28), d), "Closed")
+
+    def test_queryset_filter_agrees_with_the_property(self):
+        today = timezone.localdate()
+        Branch.objects.create(name="R Up", open_date=today + timedelta(days=3))
+        Branch.objects.create(name="R Act", open_date=today, close_date=today)
+        Branch.objects.create(name="R Closed", open_date=today - timedelta(days=9),
+                              close_date=today - timedelta(days=1))
+        Branch.objects.create(name="R None")
+        for status in ("Upcoming", "Active", "Closed", ""):
+            names = set(Branch.objects.filter(name__startswith="R ")
+                        .with_register_status(status).values_list("name", flat=True))
+            expected = {b.name for b in Branch.objects.filter(name__startswith="R ")
+                        if b.register_status == status}
+            self.assertEqual(names, expected, status)
+
+
+class _Admin(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.password = "correct-horse-battery"
+        cls.admin = Staff(name="Reg Admin", username="regadmin", email="regadmin@therollingpinn.com",
+                          role="admin", active=True, backoffice_access=True)
+        cls.admin.set_password(cls.password)
+        cls.admin.save()
+        Settings.objects.get_or_create(id="shop")
+
+    def setUp(self):
+        self.assertTrue(self.client.login(username="regadmin", password=self.password))
+
+
+class BranchFormHistoryTests(_Admin):
+    def setUp(self):
+        super().setUp()
+        self.b = Branch.objects.create(name="Reg Bio", code="BIO")
+
+    def _form(self, **extra):
+        data = {
+            "name": "Reg Bio", "code": "BIO", "tax_id": "", "pos_id": "",
+            "address": "", "phone": "", "logo_url": "",
+            "open_time": "09:00", "close_time": "22:00",
+            "peak_account_code": "BSV003", "active": "on",
+            "payment_mode": "test", "beam_merchant_id": "", "beam_api_key": "",
+            "beam_card_fee_percent": "3.65", "omise_public_key": "",
+            "omise_secret_key": "", "omise_fee_percent": "3.65",
+            "register_panel": "1", "branch_code": "BR-2026-0001", "region": "BKK",
+            "branch_type": "Pop-Up", "location_type": "Community_Mall",
+            "delivery_platform": "Grab", "open_date": "2026-01-05", "close_date": "",
+            "silom_branch_id": "abc123",
+        }
+        data.update(extra)
+        return data
+
+    def _post(self, data):
+        return self.client.post(reverse("backoffice:branch_detail", args=[self.b.id]), data)
+
+    def test_register_fields_and_new_history_rows_save(self):
+        r = self._post(self._form(**{
+            "loc__id": [""], "loc__floor": ["2"], "loc__zone": ["Public Market"],
+            "loc__open_date": ["2026-01-05"], "loc__close_date": [""],
+            "mgr__id": ["", ""], "mgr__manager_name": ["Kai", ""], "mgr__manager_email": ["kai@x.com", ""],
+            "mgr__manager_phone": ["0812345678", ""], "mgr__start_date": ["2026-01-05", ""],
+            "mgr__end_date": ["", ""],
+            "pos__id": [""], "pos__pos_name": ["Bio"], "pos__pos_type": ["BravePOS"],
+            "pos__start_date": ["2026-01-05"], "pos__end_date": [""],
+        }))
+        self.assertEqual(r.status_code, 302, getattr(r, "context", None) and r.context.get("form_errors"))
+        self.b.refresh_from_db()
+        self.assertEqual(self.b.branch_code, "BR-2026-0001")
+        self.assertEqual(self.b.location_type, "Community_Mall")
+        self.assertEqual(self.b.open_date, date(2026, 1, 5))
+        self.assertEqual(self.b.code, "BIO")  # existing field untouched
+        self.assertEqual(BranchLocation.objects.filter(branch=self.b).count(), 1)
+        self.assertEqual(BranchManager.objects.filter(branch=self.b).count(), 1)  # blank row skipped
+        self.assertEqual(BranchPosHistory.objects.get(branch=self.b).pos_type, "BravePOS")
+
+    def test_saved_row_is_updated_and_a_missing_row_is_kept(self):
+        keep = BranchManager.objects.create(branch=self.b, manager_name="Ploy")
+        edit = BranchManager.objects.create(branch=self.b, manager_name="Kai")
+        r = self._post(self._form(**{
+            "mgr__id": [str(edit.pk)], "mgr__manager_name": ["Kai B"], "mgr__manager_email": [""],
+            "mgr__manager_phone": [""], "mgr__start_date": [""], "mgr__end_date": ["2026-02-01"],
+        }))
+        self.assertEqual(r.status_code, 302)
+        edit.refresh_from_db()
+        self.assertEqual((edit.manager_name, edit.end_date), ("Kai B", date(2026, 2, 1)))
+        self.assertTrue(BranchManager.objects.filter(pk=keep.pk).exists())
+
+    def test_emptying_a_saved_row_is_refused(self):
+        row = BranchPosHistory.objects.create(branch=self.b, pos_name="Bio", pos_type="SilomPOS")
+        r = self._post(self._form(**{
+            "pos__id": [str(row.pk)], "pos__pos_name": [""], "pos__pos_type": [""],
+            "pos__start_date": [""], "pos__end_date": [""],
+        }))
+        self.assertEqual(r.status_code, 200)
+        row.refresh_from_db()
+        self.assertEqual(row.pos_name, "Bio")
+
+    def test_a_bad_row_rolls_back_the_whole_save(self):
+        r = self._post(self._form(**{
+            "branch_code": "BR-NEW",
+            "mgr__id": [""], "mgr__manager_name": ["Kai"], "mgr__manager_email": ["not-an-email"],
+            "mgr__manager_phone": [""], "mgr__start_date": ["2026-03-01"], "mgr__end_date": ["2026-02-01"],
+        }))
+        self.assertEqual(r.status_code, 200)
+        self.b.refresh_from_db()
+        self.assertEqual(self.b.branch_code, "")
+        self.assertFalse(BranchManager.objects.filter(branch=self.b).exists())
+        errors = " ".join(r.context["form_errors"])
+        self.assertIn("not a valid email", errors)
+        self.assertIn("end date is before", errors)
+
+    def test_another_branchs_row_id_is_refused(self):
+        other = Branch.objects.create(name="Reg Other")
+        row = BranchManager.objects.create(branch=other, manager_name="Not yours")
+        r = self._post(self._form(**{
+            "mgr__id": [str(row.pk)], "mgr__manager_name": ["Hijack"], "mgr__manager_email": [""],
+            "mgr__manager_phone": [""], "mgr__start_date": [""], "mgr__end_date": [""],
+        }))
+        self.assertEqual(r.status_code, 200)
+        row.refresh_from_db()
+        self.assertEqual(row.manager_name, "Not yours")
+
+    def test_duplicate_branch_code_is_a_form_error(self):
+        Branch.objects.create(name="Reg Other", branch_code="BR-2026-0001")
+        r = self._post(self._form())
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("already belongs to Reg Other", " ".join(r.context["form_errors"]))
+
+    def test_a_post_without_the_register_panel_leaves_the_fields_alone(self):
+        self.b.branch_code, self.b.region = "BR-KEEP", "BKK"
+        self.b.save()
+        data = self._form()
+        del data["register_panel"]
+        data.update(branch_code="", region="")
+        self.assertEqual(self._post(data).status_code, 302)
+        self.b.refresh_from_db()
+        self.assertEqual((self.b.branch_code, self.b.region), ("BR-KEEP", "BKK"))
+
+    def test_edit_page_renders_history(self):
+        BranchManager.objects.create(branch=self.b, manager_name="Kai")
+        r = self.client.get(reverse("backoffice:branch_detail", args=[self.b.id]))
+        self.assertContains(r, "Branch register")
+        self.assertContains(r, 'value="Kai"')
+
+
+class BranchListTabTests(_Admin):
+    def setUp(self):
+        super().setUp()
+        today = timezone.localdate()
+        self.a = Branch.objects.create(name="Tab Alpha", branch_code="BR-1", region="BKK",
+                                       branch_type="Pop-Up", location_type="Mall",
+                                       open_date=today - timedelta(days=10))
+        self.b = Branch.objects.create(name="Tab Beta", branch_code="BR-2", region="Upcountry",
+                                       branch_type="Permanent", open_date=today + timedelta(days=5),
+                                       active=False)
+        BranchManager.objects.create(branch=self.a, manager_name="Kai", start_date=today - timedelta(days=10))
+        BranchManager.objects.create(branch=self.b, manager_name="Ploy", start_date=today - timedelta(days=90),
+                                     end_date=today - timedelta(days=30))
+        BranchPosHistory.objects.create(branch=self.a, pos_name="Alpha", pos_type="BravePOS")
+
+    def _names(self, **params):
+        r = self.client.get(reverse("backoffice:branch_list"), params)
+        self.assertEqual(r.status_code, 200)
+        return [row.name for row in r.context["rows"] if row.name.startswith("Tab ")]
+
+    def test_directory_is_the_default_tab(self):
+        r = self.client.get(reverse("backoffice:branch_list"))
+        self.assertEqual(r.context["tab"], "directory")
+        self.assertContains(r, "Tab Alpha")
+
+    def test_directory_filters(self):
+        self.assertEqual(self._names(region="BKK"), ["Tab Alpha"])
+        self.assertEqual(self._names(branch_type="Permanent"), ["Tab Beta"])
+        self.assertEqual(self._names(location_type="Mall"), ["Tab Alpha"])
+        self.assertEqual(self._names(status="Upcoming"), ["Tab Beta"])
+        self.assertEqual(self._names(status="Active"), ["Tab Alpha"])
+        self.assertEqual(self._names(pos_type="BravePOS"), ["Tab Alpha"])
+        self.assertEqual(self._names(manager="Kai"), ["Tab Alpha"])
+        self.assertEqual(self._names(manager="Ploy"), [])  # Ploy's assignment has ended
+        self.assertEqual(self._names(till="off"), ["Tab Beta"])
+        self.assertEqual(self._names(q="br-2"), ["Tab Beta"])
+
+    def test_directory_csv(self):
+        r = self.client.get(reverse("backoffice:branch_list"), {"region": "BKK", "format": "csv"})
+        body = r.content.decode("utf-8-sig")
+        self.assertIn("Tab Alpha", body)
+        self.assertIn("Kai", body)
+        self.assertNotIn("Tab Beta", body)
+
+    def test_history_tabs(self):
+        r = self.client.get(reverse("backoffice:branch_list"), {"tab": "managers"})
+        self.assertEqual({x.manager_name for x in r.context["rows"]}, {"Kai", "Ploy"})
+        r = self.client.get(reverse("backoffice:branch_list"), {"tab": "managers", "current": "1"})
+        self.assertEqual({x.manager_name for x in r.context["rows"]}, {"Kai"})
+        r = self.client.get(reverse("backoffice:branch_list"), {"tab": "pos", "pos_type": "BravePOS"})
+        self.assertEqual([x.pos_name for x in r.context["rows"]], ["Alpha"])
+        r = self.client.get(reverse("backoffice:branch_list"), {"tab": "managers", "format": "csv"})
+        self.assertIn("Ploy", r.content.decode("utf-8-sig"))
+
+    def test_sales_tab_still_renders_and_old_date_links_land_on_it(self):
+        r = self.client.get(reverse("backoffice:branch_list"), {"from": "2026-11-01", "to": "2026-11-28"})
+        self.assertEqual(r.context["tab"], "sales")
+        self.assertContains(r, "Net sales")
+        self.assertContains(r, "Cash variance")
+        names = [b.name for b in r.context["branches_all"]]
+        self.assertIn("Tab Alpha", names)
+        self.assertNotIn("Tab Beta", names)  # till login off and no sales
+
+
+class ImporterTests(TestCase):
+    def setUp(self):
+        Settings.objects.get_or_create(id="shop")
+        self.dir = tempfile.mkdtemp()
+        self.existing = Branch.objects.create(name="Central World", code="CW", region="BKK")
+
+    def _csv(self, name, text):
+        path = os.path.join(self.dir, name)
+        with open(path, "w", encoding="utf-8-sig") as fh:
+            fh.write(text)
+        return path
+
+    def _run(self, apply):
+        args = [
+            "--master", self._csv("m.csv",
+                "Branch code,Branch name,Branch region,Branch type,Location type,Delivery platform,"
+                "Open date,Close date,Status,Silom branch id\n"
+                "BR-1,CentralWorld,Upcountry,Pop-Up,Community Mall,Grab,2026-01-05,,Active,s1\n"
+                "BR-2,Mega Bangna,BKK,Permanent,Mall,No,2025-11-01,2026-01-31,Closed,s2\n"),
+            "--details", self._csv("d.csv",
+                "Branch ID,Branch name,Floor,Zone,Open date,Close date\n"
+                "BR-1,CentralWorld,2,Public Market,2026-01-05,\n"),
+            "--managers", self._csv("mg.csv",
+                "Branch ID,Branch name,Manager name,Manager email,Manager phone,Start date,End date\n"
+                "BR-1,CentralWorld,Kai,kai@x.com,0811111111,2026-01-05,\n"
+                "BR-2,Mega Bangna,Ploy,,,2025-11-01,2026-01-31\n"),
+            "--pos", self._csv("p.csv",
+                "Branch ID,Branch name,Pos name,Pos type,Start date,End date\n"
+                "BR-1,CentralWorld,Central World,BravePOS,2026-03-01,\n"
+                "BR-9,Ghost,Ghost,SilomPOS,,\n"),
+        ]
+        if apply:
+            args.append("--apply")
+        out = StringIO()
+        call_command("import_branch_register", *args, stdout=out)
+        return out.getvalue()
+
+    def test_dry_run_writes_nothing(self):
+        before = Branch.objects.count()
+        out = self._run(apply=False)
+        self.assertIn("Dry run", out)
+        self.assertEqual(Branch.objects.count(), before)
+        self.existing.refresh_from_db()
+        self.assertEqual(self.existing.branch_code, "")
+        self.assertFalse(BranchManager.objects.exists())
+
+    def test_apply_matches_fills_blanks_creates_and_never_overwrites(self):
+        out = self._run(apply=True)
+        self.existing.refresh_from_db()
+        # Matched by the BravePOS POS name; blank fields filled, existing kept.
+        self.assertEqual(self.existing.branch_code, "BR-1")
+        self.assertEqual(self.existing.location_type, "Community_Mall")
+        self.assertEqual(self.existing.region, "BKK")
+        self.assertEqual((self.existing.name, self.existing.code, self.existing.active),
+                         ("Central World", "CW", True))
+        self.assertIn("region is \"BKK\" here", out)
+        # Unmatched → created, till login off.
+        mega = Branch.objects.get(branch_code="BR-2")
+        self.assertEqual((mega.name, mega.active, mega.register_status), ("Mega Bangna", False, "Closed"))
+        self.assertEqual(BranchManager.objects.get(branch=mega).manager_name, "Ploy")
+        self.assertEqual(BranchLocation.objects.get(branch=self.existing).zone, "Public Market")
+        self.assertIn("BR-9", out)  # history row for an unknown branch reported
+
+    def test_rerun_adds_nothing_twice(self):
+        self._run(apply=True)
+        counts = (Branch.objects.count(), BranchManager.objects.count(),
+                  BranchPosHistory.objects.count(), BranchLocation.objects.count())
+        self._run(apply=True)
+        self.assertEqual(counts, (Branch.objects.count(), BranchManager.objects.count(),
+                                  BranchPosHistory.objects.count(), BranchLocation.objects.count()))
+
+
+class PaymentPanelHiddenTests(_Admin):
+    """With the branch form's Payment panel off, payment is managed on the
+    server only: the page doesn't show it and a POST can't change it."""
+
+    def setUp(self):
+        super().setUp()
+        self.b = Branch.objects.create(name="Pay Hidden")
+        Branch.objects.filter(pk=self.b.pk).update(
+            beam_merchant_id="m_live_1", beam_api_key="live-key", beam_sandbox=False,
+            omise_public_key="pkey_abc", omise_secret_key="skey_abc")
+        self.b.refresh_from_db()
+
+    def _base(self):
+        return {"name": "Pay Hidden", "code": "", "tax_id": "", "pos_id": "", "address": "",
+                "phone": "", "logo_url": "", "open_time": "09:00", "close_time": "22:00",
+                "peak_account_code": "BSV003", "active": "on"}
+
+    def test_the_edit_page_has_no_payment_panel(self):
+        r = self.client.get(reverse("backoffice:branch_detail", args=[self.b.id]))
+        self.assertNotContains(r, 'name="payment_mode"')
+        self.assertNotContains(r, 'name="beam_api_key"')
+
+    def test_saving_without_payment_fields_keeps_the_config(self):
+        r = self.client.post(reverse("backoffice:branch_detail", args=[self.b.id]), self._base())
+        self.assertEqual(r.status_code, 302)
+        self.b.refresh_from_db()
+        self.assertEqual((self.b.beam_merchant_id, self.b.beam_api_key, self.b.beam_sandbox,
+                          self.b.omise_secret_key),
+                         ("m_live_1", "live-key", False, "skey_abc"))
+
+    def test_a_posted_payment_change_is_ignored(self):
+        data = self._base()
+        data.update(payment_mode="test", beam_merchant_id="attacker", beam_api_key="attacker-key",
+                    beam_api_key_clear="on", omise_secret_key="skey_test_x")
+        self.assertEqual(self.client.post(
+            reverse("backoffice:branch_detail", args=[self.b.id]), data).status_code, 302)
+        self.b.refresh_from_db()
+        self.assertEqual((self.b.beam_merchant_id, self.b.beam_api_key, self.b.beam_sandbox),
+                         ("m_live_1", "live-key", False))
+
+    def test_a_new_branch_still_gets_the_template_credentials(self):
+        s = Settings.objects.get(id="shop")
+        s.beam_merchant_id, s.beam_api_key, s.beam_sandbox = "m_tpl", "tpl-key", True
+        s.save()
+        data = self._base()
+        data["name"] = "Pay New"
+        self.assertEqual(self.client.post(reverse("backoffice:branch_new"), data).status_code, 302)
+        new = Branch.objects.get(name="Pay New")
+        self.assertEqual((new.beam_merchant_id, new.beam_api_key, new.beam_sandbox),
+                         ("m_tpl", "tpl-key", True))
+
+
+class TillFollowsTheDatesTests(_Admin):
+    """The till lists a branch, and lets staff sign in to it, only from its
+    open date through its close date. Nothing is written as the days pass."""
+
+    def setUp(self):
+        super().setUp()
+        t = timezone.localdate()
+        day = timedelta(days=1)
+        self.undated = Branch.objects.create(name="Till Undated")
+        self.open_today = Branch.objects.create(name="Till Opens Today", open_date=t)
+        self.last_day = Branch.objects.create(name="Till Last Day", open_date=t - 30 * day, close_date=t)
+        self.no_open = Branch.objects.create(name="Till Close Only", close_date=t + day)
+        self.closed = Branch.objects.create(name="Till Closed", open_date=t - 30 * day, close_date=t - day)
+        self.closed_no_open = Branch.objects.create(name="Till Closed No Open", close_date=t - day)
+        self.upcoming = Branch.objects.create(name="Till Upcoming", open_date=t + day)
+        self.off = Branch.objects.create(name="Till Off", active=False)
+
+    def _till_list(self):
+        r = self.client.get("/api/branches", {"active": "true"})
+        self.assertEqual(r.status_code, 200)
+        return {b["name"] for b in r.json() if b["name"].startswith("Till ")}
+
+    def test_till_list_follows_the_dates(self):
+        self.assertEqual(self._till_list(), {
+            "Till Undated", "Till Opens Today", "Till Last Day", "Till Close Only"})
+
+    def test_switch_is_not_written_and_moving_the_date_brings_it_back(self):
+        self.closed.refresh_from_db()
+        self.assertTrue(self.closed.active)
+        self.closed.close_date = timezone.localdate() + timedelta(days=7)
+        self.closed.save()
+        self.assertIn("Till Closed", self._till_list())
+
+    def test_the_unfiltered_feed_still_lists_every_branch(self):
+        r = self.client.get("/api/branches")
+        names = {b["name"] for b in r.json() if b["name"].startswith("Till ")}
+        self.assertIn("Till Closed", names)
+        self.assertIn("Till Upcoming", names)
+
+    def _cashier(self, branch):
+        return Staff.objects.filter(role="cashier", branches=branch).first()
+
+    def test_sign_in_is_refused_outside_the_dates(self):
+        for branch, ok in ((self.closed, False), (self.upcoming, False), (self.last_day, True)):
+            users = self.client.get("/api/auth/branch-users", {"branch_id": str(branch.id)})
+            self.assertEqual(users.status_code, 200 if ok else 404, branch.name)
+            cashier = self._cashier(branch)
+            r = self.client.post("/api/auth/pin-login", {
+                "staff_id": str(cashier.id), "pin": "0000", "branch_id": str(branch.id),
+            }, content_type="application/json")
+            if ok:
+                self.assertEqual(r.status_code, 200, r.content)
+            else:
+                self.assertEqual(r.status_code, 404, branch.name)
+
+    def test_backoffice_shows_hidden_by_dates(self):
+        r = self.client.get(reverse("backoffice:branch_list"), {"till": "dates"})
+        names = {b.name for b in r.context["rows"] if b.name.startswith("Till ")}
+        self.assertEqual(names, {"Till Closed", "Till Closed No Open", "Till Upcoming"})
+        self.assertContains(r, "Hidden by dates")
+        r = self.client.get(reverse("backoffice:branch_list"), {"till": "on"})
+        names = {b.name for b in r.context["rows"] if b.name.startswith("Till ")}
+        self.assertEqual(names, {"Till Undated", "Till Opens Today", "Till Last Day", "Till Close Only"})
+        page = self.client.get(reverse("backoffice:branch_detail", args=[self.closed.id]))
+        self.assertContains(page, "Hidden on the tills right now")
