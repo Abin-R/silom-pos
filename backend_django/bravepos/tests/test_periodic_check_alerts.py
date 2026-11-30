@@ -19,7 +19,7 @@ from bravepos import periodic_check_alerts as alerts
 from bravepos.models import Branch, PeriodicCheckWatch, PeriodicStockCheck
 from bravepos.tests.test_user_management_and_audit import make_user, sign_in
 
-from .factories import make_branch, make_product
+from .factories import make_branch, make_order, make_product
 
 TODAY = date(2026, 12, 20)
 MADE = set()
@@ -31,7 +31,12 @@ def checked(branch, on, by="Nok"):
     PeriodicStockCheck.objects.filter(pk=row.pk).update(created_at=at)
 
 
-def branch(name, region="", **register):
+def sold(branch, on, status="completed"):
+    make_order(branch, [], status=status,
+               created_at=timezone.make_aware(datetime.combine(on, time(12, 0))))
+
+
+def branch(name, region="", trading=True, **register):
     # Migrations seed a branch of their own; only the ones made here count.
     Branch.objects.exclude(name__in=MADE).update(active=False)
     MADE.add(name)
@@ -40,6 +45,8 @@ def branch(name, region="", **register):
     for k, v in register.items():
         setattr(b, k, v)
     b.save()
+    if trading:
+        sold(b, TODAY)  # inside every period the tests look at
     return b
 
 
@@ -51,41 +58,74 @@ class DeadlineTests(TestCase):
     def setUp(self):
         self.bkk = branch("Siam Paragon", "BKK")
         self.up = branch("Central Ayutthaya", "Upcountry")
-        self.other = branch("Pop-up Korat", "North")  # any non-BKK region → 30 days
+        self.blank = branch("Pop-up Siam")  # no region yet → 30 days
         # Watching since long ago, so only the checks below decide.
-        for b in (self.bkk, self.up, self.other):
+        for b in (self.bkk, self.up, self.blank):
             PeriodicCheckWatch.objects.create(branch=b, since=date(2026, 1, 1))
 
     def test_bkk_is_due_every_7_days(self):
         checked(self.bkk, TODAY - timedelta(days=7))
         checked(self.up, TODAY)
-        checked(self.other, TODAY)
+        checked(self.blank, TODAY)
         self.assertEqual(late_names(), [])          # due today: not late yet
         self.assertEqual(late_names(TODAY + timedelta(days=1)), ["Siam Paragon"])
 
     def test_other_regions_every_30_days(self):
         checked(self.bkk, TODAY)
         checked(self.up, TODAY - timedelta(days=30))
-        checked(self.other, TODAY - timedelta(days=31))
-        self.assertEqual(late_names(), ["Pop-up Korat"])
-        self.assertEqual(late_names(TODAY + timedelta(days=1)), ["Central Ayutthaya", "Pop-up Korat"])
+        checked(self.blank, TODAY - timedelta(days=31))
+        self.assertEqual(late_names(), ["Pop-up Siam"])
+        self.assertEqual(late_names(TODAY + timedelta(days=1)), ["Central Ayutthaya", "Pop-up Siam"])
 
     def test_the_latest_check_counts(self):
         checked(self.bkk, TODAY - timedelta(days=40))
         checked(self.bkk, TODAY - timedelta(days=2))
         checked(self.up, TODAY)
-        checked(self.other, TODAY)
+        checked(self.blank, TODAY)
         self.assertEqual(late_names(), [])
 
-    def test_a_branch_with_no_region_is_not_watched(self):
-        branch("test branch (TH)")                 # not in the branch register
+    def test_a_test_branch_is_not_watched(self):
+        branch("test branch (TH)", "BKK", is_test=True)
         PeriodicCheckWatch.objects.update(since=date(2026, 1, 1))
-        checked(self.bkk, TODAY)
-        checked(self.up, TODAY)
-        checked(self.other, TODAY)
+        for b in (self.bkk, self.up, self.blank):
+            checked(b, TODAY)
         self.assertEqual(late_names(TODAY + timedelta(days=400)),
-                         ["Central Ayutthaya", "Pop-up Korat", "Siam Paragon"])
+                         ["Central Ayutthaya", "Pop-up Siam", "Siam Paragon"])
         self.assertFalse(PeriodicCheckWatch.objects.filter(branch__name="test branch (TH)").exists())
+
+
+class NoSalesTests(TestCase):
+    """A shop that took no order since its clock started is not reported."""
+
+    def setUp(self):
+        self.shop = branch("Siam Paragon", "BKK", trading=False)
+        PeriodicCheckWatch.objects.create(branch=self.shop, since=date(2026, 1, 1))
+        checked(self.shop, TODAY - timedelta(days=10))      # due 17/12, late on 20/12
+
+    def test_no_order_at_all(self):
+        self.assertEqual(late_names(), [])
+
+    def test_only_orders_before_the_last_check(self):
+        sold(self.shop, TODAY - timedelta(days=11))
+        self.assertEqual(late_names(), [])
+
+    def test_cancelled_orders_do_not_count(self):
+        sold(self.shop, TODAY - timedelta(days=3), status="cancel")
+        self.assertEqual(late_names(), [])
+
+    def test_one_order_since_the_check_counts(self):
+        sold(self.shop, TODAY - timedelta(days=10))          # the day of the check
+        self.assertEqual(late_names(), ["Siam Paragon"])
+
+
+class BranchFormTests(TestCase):
+    def test_the_test_branch_tick_saves(self):
+        from backoffice.views import _apply_branch_form
+        b = make_branch(name="Pop-up Siam")
+        _apply_branch_form(b, {"name": "Pop-up Siam", "active": "on", "is_test": "on"})
+        self.assertTrue(b.is_test)
+        _apply_branch_form(b, {"name": "Pop-up Siam", "active": "on"})
+        self.assertFalse(b.is_test)
 
 
 class WatchTests(TestCase):
@@ -138,6 +178,7 @@ class RunTests(TestCase):
         alerts.run(TODAY)                                   # missed 17/12
         checked(self.bkk, TODAY + timedelta(days=2))        # 22/12 → due 29/12
         checked(self.up, TODAY + timedelta(days=2))
+        sold(self.bkk, TODAY + timedelta(days=5))
         self.assertEqual(alerts.run(TODAY + timedelta(days=9)), (None, False))   # 29/12
         text, _sent = alerts.run(TODAY + timedelta(days=10))                      # 30/12
         self.assertIn("Siam Paragon", text)

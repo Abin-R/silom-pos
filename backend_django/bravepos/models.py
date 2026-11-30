@@ -423,6 +423,10 @@ class Branch(models.Model):
     silom_branch_id = models.CharField(max_length=50, blank=True, default="")
 
     active = models.BooleanField(default=True)
+    # A branch kept for trying things out, not a shop ("test branch (IND)",
+    # "test branch (TH)").  Ticked on the branch edit page.  Alerts that are
+    # about how a shop is run leave it out — see periodic_check_alerts.
+    is_test = models.BooleanField("Test branch", default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True, null=True)
 

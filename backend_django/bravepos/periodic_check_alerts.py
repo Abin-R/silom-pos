@@ -2,8 +2,7 @@
 
 Each branch must save a Periodic stock check (backoffice → Inventory
 management) every ``period_days``: 7 days in Bangkok (``Branch.region`` "BKK"),
-30 days in any other region.  A branch with no region is not in the branch
-register (the test branches) and is not watched.  A branch is late once the day
+30 days anywhere else, blank region included.  A branch is late once the day
 after its deadline begins: checked on the 1st, a BKK branch is due by the 8th
 and reported from the 9th.
 
@@ -11,12 +10,14 @@ and reported from the 9th.
 one message listing the branches that became late since the last run.  Each
 missed deadline is reported once only: no daily reminder.  The branch is
 reported again only after it saves a check and then misses the next deadline.
-Only open shops are watched: ``Branch.active``, a region set, and not
-Upcoming or Closed in the branch register.
+Only open shops are watched: ``Branch.active``, not a test branch
+(``Branch.is_test``), and not Upcoming or Closed in the branch register.  A
+branch with no order since its clock started is not reported: a shop that
+sold nothing has nothing to count.
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from django.conf import settings
 from django.db.models import Max, Q
@@ -26,7 +27,7 @@ from django.utils import timezone
 from . import seatalk
 from .models import (
     BRANCH_STATUS_CLOSED, BRANCH_STATUS_UPCOMING, Branch, PeriodicCheckWatch,
-    PeriodicStockCheck,
+    Order, PeriodicStockCheck,
 )
 
 BKK_PERIOD_DAYS = 7
@@ -44,18 +45,25 @@ def period_days(branch) -> int:
 
 
 def watched_branches(today):
-    """Open shops: till login on, a region set in the branch register (the
-    test branches have none), and not Upcoming / Closed."""
+    """Open shops: till login on, not a test branch, and not Upcoming /
+    Closed in the register."""
     upcoming = Branch.objects.with_register_status(BRANCH_STATUS_UPCOMING, today)
     closed = Branch.objects.with_register_status(BRANCH_STATUS_CLOSED, today)
-    return (Branch.objects.filter(active=True).exclude(region="")
+    return (Branch.objects.filter(active=True, is_test=False)
             .exclude(Q(pk__in=upcoming) | Q(pk__in=closed))
             .order_by("name"))
 
 
+def sold_since(branch, start) -> bool:
+    """Any order (cancelled ones aside) from the first day of ``start`` on."""
+    since = timezone.make_aware(datetime.combine(start, time.min))
+    return (Order.objects.filter(branch=branch, created_at__gte=since)
+            .exclude(status="cancel").exists())
+
+
 def late_branches(today=None):
     """``[(branch, watch, last_check or None, due_date)]`` for every branch
-    whose deadline has passed.  Starts the watch of a branch seen for the
+    whose deadline has passed and that took an order since its clock started.  Starts the watch of a branch seen for the
     first time, so its clock runs from ``today``."""
     today = today or timezone.localdate()
     branches = list(watched_branches(today))
@@ -70,7 +78,7 @@ def late_branches(today=None):
         last_at = latest.get(b.pk)
         start = timezone.localtime(last_at).date() if last_at else watch.since
         due = start + timedelta(days=period_days(b))
-        if today > due:
+        if today > due and sold_since(b, start):
             last = (PeriodicStockCheck.objects.filter(branch=b).order_by("-created_at").first()
                     if last_at else None)
             late.append((b, watch, last, due))

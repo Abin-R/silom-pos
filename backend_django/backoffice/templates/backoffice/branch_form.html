@@ -141,6 +141,14 @@
           {% if branch_obj.register_status == 'Upcoming' %}before its open date{% else %}after its close date{% endif %}.</span>
         {% endif %}
       </div>
+      <div class="field wide">
+        <label class="check">
+          <input type="checkbox" name="is_test" {% if branch_obj.is_test %}checked{% endif %}>
+          Test branch
+        </label>
+        <span class="hint">For trying things out, not a real shop. A test branch is left out of the
+          periodic stock check overdue alert.</span>
+      </div>
     </div>
   </div>
 
