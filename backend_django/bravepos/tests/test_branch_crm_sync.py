@@ -373,7 +373,7 @@ class CrmRolloutAllowlistTests(TestCase):
         self.assertNotContains(page, "None of the above")
         self.assertNotContains(page, 'name="crm_branch"')
         # The rest of the branch form is exactly as it was.
-        self.assertContains(page, "Offer this branch on the till's sign-in screen")
+        self.assertContains(page, "Branch active")
 
     def test_the_name_is_matched_case_insensitively(self):
         self._allow("TEST BRANCH")

@@ -12,6 +12,7 @@ Two rules are load-bearing enough to pin down here:
 from __future__ import annotations
 
 from decimal import Decimal
+from unittest import mock
 
 from django.test import TestCase
 from django.urls import reverse
@@ -169,6 +170,9 @@ class BackfillMigrationTests(TestCase):
 
 
 # ─── Backoffice form ─────────────────────────────────────────────────────────
+# The branch form's Payment panel is off in the backoffice (payment is managed
+# on the server); these tests keep that code path working for when it is on.
+@mock.patch("backoffice.views.BRANCH_FORM_PAYMENT", True)
 class BranchPaymentFormTests(TestCase):
     def setUp(self):
         self.shop = _shop_with_keys()
@@ -254,6 +258,9 @@ class BranchPaymentFormTests(TestCase):
         self.assertEqual(self.branch.beam_card_fee_percent, Decimal("3.65"))
 
 
+# The branch form's Payment panel is off in the backoffice (payment is managed
+# on the server); these tests keep that code path working for when it is on.
+@mock.patch("backoffice.views.BRANCH_FORM_PAYMENT", True)
 class OmiseLaneValidationTests(TestCase):
     """Both halves of this fired on the live system before the check existed.
 
@@ -362,6 +369,9 @@ class OmiseLaneValidationTests(TestCase):
         self.assertEqual(payment_errors(self.branch), [])
 
 
+# The branch form's Payment panel is off in the backoffice (payment is managed
+# on the server); these tests keep that code path working for when it is on.
+@mock.patch("backoffice.views.BRANCH_FORM_PAYMENT", True)
 class AddBranchFormTests(TestCase):
     """Creating a branch through the backoffice must yield one that can trade."""
 

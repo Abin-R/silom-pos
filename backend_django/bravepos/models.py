@@ -198,6 +198,88 @@ class BranchSession(models.Model):
 
 
 # ─── Branches ───────────────────────────────────────────────────────────────
+# The branch register (region, type, open/close dates, …) came over from the
+# BRANCH_MASTER sheet that the shopify_django_app admin kept.  Choice values are
+# copied from there verbatim so an export from either side lines up.
+BRANCH_REGION_CHOICES = [("BKK", "BKK"), ("Upcountry", "Upcountry")]
+BRANCH_TYPE_CHOICES = [("Permanent", "Permanent"), ("Pop-Up", "Pop-Up")]
+BRANCH_LOCATION_TYPE_CHOICES = [
+    ("Mall", "Mall"),
+    ("Community_Mall", "Community Mall"),
+    ("Stand_Alone", "Stand Alone"),
+    ("Cafe_Sharing", "Cafe Sharing"),
+]
+BRANCH_DELIVERY_CHOICES = [("No", "No"), ("Grab", "Grab")]
+BRANCH_POS_TYPE_CHOICES = [("SilomPOS", "SilomPOS"), ("BravePOS", "BravePOS"), ("-", "- (no POS)")]
+
+BRANCH_STATUS_UPCOMING = "Upcoming"
+BRANCH_STATUS_ACTIVE = "Active"
+BRANCH_STATUS_CLOSED = "Closed"
+BRANCH_STATUS_CHOICES = [
+    (BRANCH_STATUS_UPCOMING, "Upcoming"),
+    (BRANCH_STATUS_ACTIVE, "Active"),
+    (BRANCH_STATUS_CLOSED, "Closed"),
+]
+
+
+def branch_register_status(open_date, close_date, today=None) -> str:
+    """Upcoming / Active / Closed from a branch's open and close dates.
+
+    The same rule the BRANCH_MASTER sheet and shopify's ``PosBranch`` use:
+    inclusive at both ends, so a branch is Active on its open date and still
+    Active on its close date.  No open date → "" (undated).
+
+    Worked out on every read rather than stored, so it can never go stale as
+    the days pass.  It says nothing about ``Branch.active``, which is the till
+    login switch and is set by hand.
+    """
+    if not open_date:
+        return ""
+    today = today or timezone.localdate()
+    if today < open_date:
+        return BRANCH_STATUS_UPCOMING
+    if close_date and today > close_date:
+        return BRANCH_STATUS_CLOSED
+    return BRANCH_STATUS_ACTIVE
+
+
+class BranchQuerySet(models.QuerySet):
+    def with_register_status(self, status, today=None):
+        """Branches whose date-derived status is ``status`` ("" = undated)."""
+        today = today or timezone.localdate()
+        if status == BRANCH_STATUS_UPCOMING:
+            return self.filter(open_date__gt=today)
+        if status == BRANCH_STATUS_CLOSED:
+            return self.filter(open_date__lte=today, close_date__lt=today)
+        if status == BRANCH_STATUS_ACTIVE:
+            return self.filter(open_date__lte=today).filter(
+                models.Q(close_date__isnull=True) | models.Q(close_date__gte=today))
+        if status == "":
+            return self.filter(open_date__isnull=True)
+        return self
+
+    def on_till(self, today=None):
+        """Branches the tills list and accept sign-ins for.
+
+        Till login on, and today inside the open/close dates (inclusive).  A
+        blank date doesn't limit that side, so an undated branch is governed by
+        the till login switch alone.  Nothing is written as the dates pass:
+        the branch drops off the tills the day after its close date and comes
+        back if the close date is moved later.
+        """
+        return self.filter(active=True).filter(current_history_q("open_date", "close_date", today))
+
+
+def current_history_q(start_field: str, end_field: str, today=None, prefix: str = "") -> models.Q:
+    """History rows in force today: started (or undated) and not yet ended."""
+    today = today or timezone.localdate()
+    s, e = prefix + start_field, prefix + end_field
+    return (
+        (models.Q(**{f"{s}__isnull": True}) | models.Q(**{f"{s}__lte": today}))
+        & (models.Q(**{f"{e}__isnull": True}) | models.Q(**{f"{e}__gte": today}))
+    )
+
+
 class Branch(models.Model):
     """A physical shop location.  Each tablet/POS terminal is assigned to one
     branch at login time.  Sales, shifts, etc. will eventually carry a branch
@@ -322,12 +404,60 @@ class Branch(models.Model):
     omise_secret_key = models.CharField(max_length=128, blank=True, default="")
     omise_fee_percent = models.DecimalField(max_digits=5, decimal_places=2, default=3.65)
 
+    # ── Branch register ────────────────────────────────────────────────
+    # Master data from the BRANCH_MASTER sheet (shopify_django_app's
+    # BranchMaster).  All optional: branches that predate it start blank.
+    # ``branch_code`` is its own field, not ``code``: ``code`` is already the
+    # staff-login slug and the consolidation key, and must not change under them.
+    branch_code = models.CharField(max_length=32, blank=True, default="")   # BR-2026-0001
+    region = models.CharField(max_length=20, choices=BRANCH_REGION_CHOICES, blank=True, default="")
+    branch_type = models.CharField(max_length=20, choices=BRANCH_TYPE_CHOICES, blank=True, default="")
+    location_type = models.CharField(
+        max_length=20, choices=BRANCH_LOCATION_TYPE_CHOICES, blank=True, default="")
+    delivery_platform = models.CharField(
+        max_length=50, choices=BRANCH_DELIVERY_CHOICES, blank=True, default="")
+    open_date = models.DateField(null=True, blank=True)
+    close_date = models.DateField(null=True, blank=True)
+    # The SilomPOS branch objectId.  Silom reuses a branch for the next
+    # location, so the id moves with it — hence unique-when-set, not a key.
+    silom_branch_id = models.CharField(max_length=50, blank=True, default="")
+
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True, null=True)
+
+    objects = BranchQuerySet.as_manager()
+
+    @property
+    def register_status(self) -> str:
+        return branch_register_status(self.open_date, self.close_date)
+
+    @property
+    def outside_dates(self) -> bool:
+        """Today is before the open date or after the close date — the till
+        hides this branch whatever the till login switch says (on_till)."""
+        today = timezone.localdate()
+        return bool((self.open_date and today < self.open_date)
+                    or (self.close_date and today > self.close_date))
+
+    @property
+    def shows_on_till(self) -> bool:
+        return bool(self.active) and not self.outside_dates
 
     class Meta:
         ordering = ["name"]
         constraints = [
+            # The register's key — the BR-code the other sheets join on.
+            models.UniqueConstraint(
+                fields=["branch_code"],
+                condition=~models.Q(branch_code=""),
+                name="branch_code_register_unique_when_set",
+            ),
+            models.UniqueConstraint(
+                fields=["silom_branch_id"],
+                condition=~models.Q(silom_branch_id=""),
+                name="branch_silom_id_unique_when_set",
+            ),
             # The POS ID is the machine number the Revenue Department issues to
             # one till, and it is printed on that till's tax invoices — two
             # branches sharing one would be filing each other's sales.  Blank is
@@ -359,6 +489,95 @@ class Branch(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class BranchHistoryQuerySet(models.QuerySet):
+    def current(self, today=None):
+        model = self.model
+        return self.filter(current_history_q(model.START_FIELD, model.END_FIELD, today))
+
+
+class BranchLocation(models.Model):
+    """Where in the mall a branch sits (the BRANCH_DETAILS sheet tab).
+
+    Dated, so a branch that moves floor gets a new row rather than an
+    overwrite.  Rows are never deleted from the backoffice — history is closed
+    with a close date instead.
+    """
+    START_FIELD, END_FIELD = "open_date", "close_date"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE, related_name="locations")
+    floor = models.CharField(max_length=10, blank=True, default="")     # G, 1, 2 or "-"
+    zone = models.CharField(max_length=100, blank=True, default="")     # "Public Market"
+    open_date = models.DateField(null=True, blank=True)
+    close_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = BranchHistoryQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["branch__name", "open_date", "created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.branch_id} floor {self.floor or '-'}"
+
+
+class BranchManager(models.Model):
+    """Who runs a branch, and when (the BRANCH_MANAGERS sheet tab).
+
+    One manager covers several branches and a branch changes manager over
+    time, so each row is one assignment bounded by start/end date.  Not a
+    login: till and backoffice accounts are ``Staff``.  Never deleted from the
+    backoffice — an assignment that ends gets an end date.
+    """
+    START_FIELD, END_FIELD = "start_date", "end_date"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE, related_name="managers")
+    manager_name = models.CharField(max_length=100, blank=True, default="")
+    manager_email = models.EmailField(max_length=254, blank=True, default="")
+    manager_phone = models.CharField(max_length=20, blank=True, default="")
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = BranchHistoryQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["branch__name", "start_date", "created_at"]
+        indexes = [models.Index(fields=["manager_email"])]
+
+    def __str__(self) -> str:
+        return f"{self.branch_id} {self.manager_name or '-'}"
+
+
+class BranchPosHistory(models.Model):
+    """Which POS a branch rings up on, and the name it carries there (the
+    BRANCH_POS sheet tab) — e.g. "Central World" on SilomPOS until the move to
+    BravePOS.  Unrelated to ``Branch.pos_id`` (the Revenue Department number).
+    """
+    START_FIELD, END_FIELD = "start_date", "end_date"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE, related_name="pos_history")
+    pos_name = models.CharField(max_length=200, blank=True, default="", db_index=True)
+    pos_type = models.CharField(max_length=20, choices=BRANCH_POS_TYPE_CHOICES, blank=True, default="")
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = BranchHistoryQuerySet.as_manager()
+
+    class Meta:
+        verbose_name_plural = "branch POS history"
+        ordering = ["branch__name", "start_date", "created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.branch_id} {self.pos_type or '-'}: {self.pos_name or '-'}"
 
 
 # ─── Shop directory ──────────────────────────────────────────────────────────
