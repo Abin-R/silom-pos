@@ -223,9 +223,9 @@
           shop these numbers are, which is the only job left.
         {% endcomment %}
         {% if branches|length > 1 %}
-        <div class="ctl">
+        <div class="ctl spick">
           <svg><use href="#i-store"/></svg>
-          <select name="branch" form="filterForm" aria-label="Branch"
+          <select name="branch" form="filterForm" aria-label="Branch" data-spick
                   onchange="this.form.submit()">
             {% for b in branches %}
               <option value="{{ b.id }}" {% if branch and b.id == branch.id %}selected{% endif %}>{{ b.name }}</option>
@@ -385,6 +385,7 @@
       // 2. The chip around a field: hand the click to the field.
       var chip = target.closest('.ctl');
       if (!chip || chip.classList.contains('is-static')) return;
+      if (chip.classList.contains('spick')) return;  // opens its own searchable list (below)
       if (chip.matches('label, summary')) return;  // the browser forwards these already
       if (target.closest(CONTROL)) return;          // a real control took the click
 
@@ -402,6 +403,101 @@
       });
       open(best);
     });
+  })();
+
+  // The header branch picker with a search box. Fifty-odd branches don't fit
+  // a plain dropdown, so the chip opens its own list: type to filter, ↑/↓ to
+  // move, Enter to pick, Esc to close. The real select element stays under it and
+  // is what gets submitted, so pages behave exactly as before.
+  (function () {
+    var select = document.querySelector('select[data-spick]');
+    if (!select) return;
+    var chip = select.closest('.ctl');
+    var pop = null, input, list, rows, active = -1;
+
+    function norm(s) { return (s || '').toLowerCase(); }
+
+    function render() {
+      var q = norm(input.value).trim();
+      list.innerHTML = '';
+      rows = [];
+      Array.prototype.forEach.call(select.options, function (o) {
+        if (q && norm(o.text).indexOf(q) === -1) return;
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'spick-opt' + (o.selected ? ' is-sel' : '');
+        b.textContent = o.text;
+        b.addEventListener('click', function (e) { e.stopPropagation(); choose(o.value); });
+        list.appendChild(b);
+        rows.push(b);
+      });
+      if (!rows.length) {
+        var none = document.createElement('div');
+        none.className = 'spick-none';
+        none.textContent = 'No branch matches';
+        list.appendChild(none);
+      }
+      setActive(q ? 0 : rows.findIndex(function (r) { return r.classList.contains('is-sel'); }));
+    }
+
+    function setActive(i) {
+      if (active >= 0 && rows[active]) rows[active].classList.remove('is-act');
+      active = rows.length ? Math.max(0, Math.min(i, rows.length - 1)) : -1;
+      if (active >= 0) { rows[active].classList.add('is-act'); rows[active].scrollIntoView({ block: 'nearest' }); }
+    }
+
+    function choose(value) {
+      close();
+      if (value === select.value) return;
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    }
+
+    function openPop() {
+      if (pop) return;
+      pop = document.createElement('div');
+      pop.className = 'spick-pop';
+      pop.addEventListener('click', function (e) { e.stopPropagation(); });
+      input = document.createElement('input');
+      input.type = 'search';
+      input.placeholder = 'Search branches';
+      input.autocomplete = 'off';
+      input.className = 'spick-q';
+      list = document.createElement('div');
+      list.className = 'spick-list';
+      pop.appendChild(input);
+      pop.appendChild(list);
+      chip.appendChild(pop);
+      chip.classList.add('is-open');
+      input.addEventListener('input', render);
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); setActive(active + 1); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(active - 1); }
+        else if (e.key === 'Enter') { e.preventDefault(); if (rows[active]) rows[active].click(); }
+        else if (e.key === 'Escape') { e.preventDefault(); close(); select.focus(); }
+      });
+      render();
+      input.focus();
+    }
+
+    function close() {
+      if (!pop) return;
+      pop.remove();
+      pop = null;
+      chip.classList.remove('is-open');
+    }
+
+    // mousedown is when the browser would open its own list — stop it there.
+    select.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    select.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); openPop(); }
+    });
+    chip.addEventListener('click', function (e) {
+      if (pop && pop.contains(e.target)) return;
+      e.stopPropagation();
+      pop ? close() : openPop();
+    });
+    document.addEventListener('click', close);
   })();
 </script>
 {% block extra_scripts %}{% endblock %}
