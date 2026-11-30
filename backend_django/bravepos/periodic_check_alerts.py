@@ -2,7 +2,8 @@
 
 Each branch must save a Periodic stock check (backoffice → Inventory
 management) every ``period_days``: 7 days in Bangkok (``Branch.region`` "BKK"),
-30 days anywhere else, blank region included.  A branch is late once the day
+30 days in any other region.  A branch with no region is not in the branch
+register (the test branches) and is not watched.  A branch is late once the day
 after its deadline begins: checked on the 1st, a BKK branch is due by the 8th
 and reported from the 9th.
 
@@ -10,8 +11,8 @@ and reported from the 9th.
 one message listing the branches that became late since the last run.  Each
 missed deadline is reported once only: no daily reminder.  The branch is
 reported again only after it saves a check and then misses the next deadline.
-Only open branches are watched: ``Branch.active`` and not Upcoming or Closed
-in the branch register.
+Only open shops are watched: ``Branch.active``, a region set, and not
+Upcoming or Closed in the branch register.
 """
 from __future__ import annotations
 
@@ -43,10 +44,11 @@ def period_days(branch) -> int:
 
 
 def watched_branches(today):
-    """Open branches: till login on, and not Upcoming / Closed in the register."""
+    """Open shops: till login on, a region set in the branch register (the
+    test branches have none), and not Upcoming / Closed."""
     upcoming = Branch.objects.with_register_status(BRANCH_STATUS_UPCOMING, today)
     closed = Branch.objects.with_register_status(BRANCH_STATUS_CLOSED, today)
-    return (Branch.objects.filter(active=True)
+    return (Branch.objects.filter(active=True).exclude(region="")
             .exclude(Q(pk__in=upcoming) | Q(pk__in=closed))
             .order_by("name"))
 

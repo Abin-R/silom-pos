@@ -51,31 +51,41 @@ class DeadlineTests(TestCase):
     def setUp(self):
         self.bkk = branch("Siam Paragon", "BKK")
         self.up = branch("Central Ayutthaya", "Upcountry")
-        self.blank = branch("Pop-up Siam")  # no region yet → 30 days
+        self.other = branch("Pop-up Korat", "North")  # any non-BKK region → 30 days
         # Watching since long ago, so only the checks below decide.
-        for b in (self.bkk, self.up, self.blank):
+        for b in (self.bkk, self.up, self.other):
             PeriodicCheckWatch.objects.create(branch=b, since=date(2026, 1, 1))
 
     def test_bkk_is_due_every_7_days(self):
         checked(self.bkk, TODAY - timedelta(days=7))
         checked(self.up, TODAY)
-        checked(self.blank, TODAY)
+        checked(self.other, TODAY)
         self.assertEqual(late_names(), [])          # due today: not late yet
         self.assertEqual(late_names(TODAY + timedelta(days=1)), ["Siam Paragon"])
 
     def test_other_regions_every_30_days(self):
         checked(self.bkk, TODAY)
         checked(self.up, TODAY - timedelta(days=30))
-        checked(self.blank, TODAY - timedelta(days=31))
-        self.assertEqual(late_names(), ["Pop-up Siam"])
-        self.assertEqual(late_names(TODAY + timedelta(days=1)), ["Central Ayutthaya", "Pop-up Siam"])
+        checked(self.other, TODAY - timedelta(days=31))
+        self.assertEqual(late_names(), ["Pop-up Korat"])
+        self.assertEqual(late_names(TODAY + timedelta(days=1)), ["Central Ayutthaya", "Pop-up Korat"])
 
     def test_the_latest_check_counts(self):
         checked(self.bkk, TODAY - timedelta(days=40))
         checked(self.bkk, TODAY - timedelta(days=2))
         checked(self.up, TODAY)
-        checked(self.blank, TODAY)
+        checked(self.other, TODAY)
         self.assertEqual(late_names(), [])
+
+    def test_a_branch_with_no_region_is_not_watched(self):
+        branch("test branch (TH)")                 # not in the branch register
+        PeriodicCheckWatch.objects.update(since=date(2026, 1, 1))
+        checked(self.bkk, TODAY)
+        checked(self.up, TODAY)
+        checked(self.other, TODAY)
+        self.assertEqual(late_names(TODAY + timedelta(days=400)),
+                         ["Central Ayutthaya", "Pop-up Korat", "Siam Paragon"])
+        self.assertFalse(PeriodicCheckWatch.objects.filter(branch__name="test branch (TH)").exists())
 
 
 class WatchTests(TestCase):
