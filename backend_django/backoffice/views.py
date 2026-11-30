@@ -6901,9 +6901,11 @@ def branch_detail(request, branch_id):
             and picked is not None and picked.id != b.id):
         return redirect("backoffice:branch_detail", branch_id=picked.id)
     # The picker shows the branch being edited, not whichever one the reports
-    # were last scoped to — an archived branch isn't in the list, so leave it.
-    if any(x.id == b.id for x in topbar["branches"]):
-        topbar["branch"] = b
+    # were last scoped to.  An inactive branch isn't in the list, so on its own
+    # page it's added — otherwise the header named a different branch.
+    if not any(x.id == b.id for x in topbar["branches"]):
+        topbar["branches"] = sorted(topbar["branches"] + [b], key=lambda x: x.name)
+    topbar["branch"] = b
     errors, form_errors = [], []
     history = branch_register.history_rows(b)
     if request.method == "POST":

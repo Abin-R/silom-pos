@@ -429,3 +429,14 @@ class TillFollowsTheDatesTests(_Admin):
         self.assertEqual(names, {"Till Undated", "Till Opens Today", "Till Last Day", "Till Close Only"})
         page = self.client.get(reverse("backoffice:branch_detail", args=[self.closed.id]))
         self.assertContains(page, "Hidden on the tills right now")
+
+
+class EditPagePickerTests(_Admin):
+    def test_inactive_branch_is_the_one_shown_in_the_header(self):
+        live = Branch.objects.create(name="Picker Live")
+        gone = Branch.objects.create(name="Picker Inactive", active=False)
+        self.client.get(reverse("backoffice:branch_list"), {"branch": str(live.id), "tab": "sales"})
+        r = self.client.get(reverse("backoffice:branch_detail", args=[gone.id]))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.context["branch"].id, gone.id)
+        self.assertIn(gone.id, [b.id for b in r.context["branches"]])
