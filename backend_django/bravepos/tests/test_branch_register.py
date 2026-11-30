@@ -478,3 +478,55 @@ class SyncBranchActiveTests(TestCase):
         out = StringIO()
         call_command("sync_branch_active", stdout=out)
         self.assertIn("0 switched on, 0 switched off", out.getvalue())
+
+
+class UntickActiveWithDatesTests(_Admin):
+    """Unticking "Branch active" while the dates cover today would be undone by
+    the nightly switch, so the save is refused unless the dates go too."""
+
+    def setUp(self):
+        super().setUp()
+        self.b = Branch.objects.create(name="Reg Bio", code="BIO")
+
+    _form = BranchFormHistoryTests._form
+    _post = BranchFormHistoryTests._post
+
+    def _untick(self, **extra):
+        data = self._form(**extra)
+        del data["active"]
+        return data
+
+    def test_untick_with_dates_covering_today_is_refused(self):
+        t = timezone.localdate()
+        r = self._post(self._untick(open_date=str(t - timedelta(days=3)), close_date=str(t + timedelta(days=3))))
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(any("switched back on tonight" in e for e in r.context["form_errors"]))
+        self.b.refresh_from_db()
+        self.assertTrue(self.b.active)
+
+    def test_untick_with_no_close_date_is_refused_too(self):
+        r = self._post(self._untick(open_date=str(timezone.localdate()), close_date=""))
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(any("switched back on tonight" in e for e in r.context["form_errors"]))
+
+    def test_proceed_anyway_clears_the_dates_and_saves_inactive(self):
+        r = self._post(self._untick(open_date="", close_date=""))
+        self.assertEqual(r.status_code, 302)
+        self.b.refresh_from_db()
+        self.assertFalse(self.b.active)
+        self.assertIsNone(self.b.open_date)
+        self.assertIsNone(self.b.close_date)
+
+    def test_untick_outside_the_dates_saves(self):
+        t = timezone.localdate()
+        r = self._post(self._untick(open_date=str(t - timedelta(days=30)), close_date=str(t - timedelta(days=1))))
+        self.assertEqual(r.status_code, 302)
+        self.b.refresh_from_db()
+        self.assertFalse(self.b.active)
+        self.assertEqual(self.b.close_date, t - timedelta(days=1))
+
+    def test_edit_page_carries_the_dialog(self):
+        r = self.client.get(reverse("backoffice:branch_detail", args=[self.b.id]))
+        self.assertContains(r, 'id="activeDlg"')
+        self.assertContains(r, 'data-today="%s"' % timezone.localdate().isoformat())
+        self.assertContains(r, "Proceed anyway")

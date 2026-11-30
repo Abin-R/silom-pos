@@ -25,7 +25,7 @@
 </div>
 {% endif %}
 
-<form method="post" style="max-width:880px">
+<form method="post" style="max-width:880px" id="branchForm">
   {% csrf_token %}
 
   <div class="panel">
@@ -124,7 +124,7 @@
       </div>
       <div class="field wide">
         <label class="check">
-          <input type="checkbox" name="active" {% if branch_obj.active %}checked{% endif %}>
+          <input type="checkbox" name="active" id="f-active" {% if branch_obj.active %}checked{% endif %}>
           Branch active
         </label>
         <span class="hint">Inactive branches are hidden from the tills, the branch picker, the
@@ -475,6 +475,31 @@
     </div>
   </div>
 </form>
+
+{% comment %}
+  Asked on Save when "Branch active" is unticked but the dates keep the branch
+  active today: the nightly switch would turn it back on. See the script below.
+{% endcomment %}
+<dialog class="ad-dlg" id="activeDlg" aria-labelledby="activeDlgTitle" data-today="{% now 'Y-m-d' %}">
+  <div class="ad-dlg-h">
+    <b id="activeDlgTitle">This branch is switched on by its dates</b>
+    <button type="button" class="ico-btn" data-dlg-close aria-label="Close"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <div class="ad-dlg-b">
+    <p>Its dates run <b id="activeDlgRange"></b>, which includes today. Every night a dated
+      branch is switched on from its open date through its close date, so unticking
+      <b>Branch active</b> on its own would be undone tonight.</p>
+    <p><b>Change the dates</b> to take it off the tills properly, for example set the close
+      date to its last trading day.</p>
+    <p><b>Proceed anyway</b> clears the open and close dates and saves the branch as
+      inactive. It then stays off until someone ticks it again.</p>
+  </div>
+  <div class="ad-dlg-f">
+    <button type="button" class="btn btn-danger" id="activeDlgProceed">Proceed anyway</button>
+    <button type="button" class="btn btn-blue" id="activeDlgDates">
+      <svg><use href="#i-cal"/></svg> Change the dates</button>
+  </div>
+</dialog>
 {% endblock %}
 
 {% block extra_head %}
@@ -483,10 +508,78 @@
   .hist-tbl .inp { height: 36px; width: 100%; padding: 0 10px; font-size: 13px; }
   .hist-tbl input[type="date"] { font-family: var(--mono); }
   .hist-empty { padding: 14px 20px; font-size: 13px; color: var(--mut2); }
+  dialog.ad-dlg {
+    border: 0; border-radius: 14px; padding: 0; width: min(520px, calc(100vw - 32px));
+    box-shadow: 0 24px 60px rgba(16, 42, 99, .25); background: var(--card); color: var(--txt);
+  }
+  dialog.ad-dlg::backdrop { background: rgba(17, 24, 39, .45); }
+  .ad-dlg-h { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+  .ad-dlg-h b { font-size: 16px; flex: 1; }
+  .ad-dlg-b { padding: 6px 20px; font-size: 13.5px; line-height: 1.55; }
+  .ad-dlg-b p { margin: 10px 0; }
+  .ad-dlg-f { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--line); }
+  .field input.date-flag { border-color: var(--warn, #b45309); box-shadow: 0 0 0 3px rgba(180, 83, 9, .15); }
 </style>
 {% endblock %}
 
 {% block extra_scripts %}
+<script>
+// Unticking "Branch active" on a branch whose dates cover today: the nightly
+// switch (sync_branch_active) would turn it back on, so Save stops and asks.
+// "Change the dates" takes them to the date fields; "Proceed anyway" clears
+// both dates and saves it inactive.  The server refuses the same combination
+// (register_errors), so this is the friendly half, not the only check.
+(function () {
+  var form = document.getElementById("branchForm");
+  var active = document.getElementById("f-active");
+  var openInp = document.getElementById("f-opendate");
+  var closeInp = document.getElementById("f-closedate");
+  var dlg = document.getElementById("activeDlg");
+  if (!form || !active || !openInp || !closeInp || !dlg || !dlg.showModal) return;
+  var today = dlg.dataset.today;
+  var confirmed = false;
+
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function fmt(iso) {  // "2026-07-01" -> "1 Jul 2026"
+    var p = iso.split("-");
+    return parseInt(p[2], 10) + " " + MONTHS[parseInt(p[1], 10) - 1] + " " + p[0];
+  }
+  function datesKeepActive() {
+    var open = openInp.value, close = closeInp.value;
+    return !!open && open <= today && (!close || today <= close);
+  }
+
+  form.addEventListener("submit", function (e) {
+    if (confirmed || active.checked || !datesKeepActive()) return;
+    e.preventDefault();
+    document.getElementById("activeDlgRange").textContent =
+      fmt(openInp.value) + " to " + (closeInp.value ? fmt(closeInp.value) : "no close date");
+    dlg.showModal();
+  });
+
+  dlg.querySelectorAll("[data-dlg-close]").forEach(function (b) {
+    b.addEventListener("click", function () { dlg.close(); });
+  });
+  document.getElementById("activeDlgDates").addEventListener("click", function () {
+    dlg.close();
+    [openInp, closeInp].forEach(function (i) { i.classList.add("date-flag"); });
+    closeInp.scrollIntoView({ block: "center", behavior: "smooth" });
+    closeInp.focus({ preventScroll: true });
+  });
+  [openInp, closeInp].forEach(function (i) {
+    i.addEventListener("input", function () {
+      openInp.classList.remove("date-flag"); closeInp.classList.remove("date-flag");
+    });
+  });
+  document.getElementById("activeDlgProceed").addEventListener("click", function () {
+    openInp.value = "";
+    closeInp.value = "";
+    confirmed = true;
+    dlg.close();
+    if (form.requestSubmit) form.requestSubmit(); else form.submit();
+  });
+})();
+</script>
 <script>
 // History tables: "+ Add row" clones the table's <template>; ✕ only exists on
 // rows that were never saved, so removing one drops nothing from the database.

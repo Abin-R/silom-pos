@@ -86,6 +86,14 @@ def register_errors(b: Branch) -> list[str]:
             errors.append(f'Silom branch ID "{b.silom_branch_id}" already belongs to {clash.name}.')
     if b.open_date and b.close_date and b.close_date < b.open_date:
         errors.append("Close date is before the open date.")
+    # The nightly sync_branch_active switches a dated branch on from its open
+    # date through its close date, so an untick alone would be undone tonight.
+    # The edit page asks first and clears the dates on "Proceed anyway"; this
+    # catches a save that didn't go through that dialog.
+    elif b.open_date and not b.active and not b.outside_dates:
+        errors.append("Branch active is unticked, but the open and close dates keep this "
+                      "branch active, so it would be switched back on tonight. Change the "
+                      "dates, or clear both to keep it inactive.")
     return errors
 
 
