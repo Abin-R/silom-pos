@@ -2288,6 +2288,41 @@ class StockDocumentImage(models.Model):
         ordering = ["created_at", "id"]
 
 
+class PeriodicStockCheck(models.Model):
+    """One save of the backoffice Periodic stock check page.
+
+    The stock it moved lives on the Stock In / Stock Out it filed; this row is
+    the proof the branch counted at all — a count where everything matched
+    files no document, and still counts.  ``periodic_check_alerts`` reads the
+    latest one per branch."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE, related_name="periodic_checks")
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.CharField(max_length=120, blank=True, default="")
+    counted = models.PositiveIntegerField(default=0)  # products with a count typed
+    stock_in = models.ForeignKey(StockDocument, on_delete=models.SET_NULL,
+                                 null=True, blank=True, related_name="+")
+    stock_out = models.ForeignKey(StockDocument, on_delete=models.SET_NULL,
+                                  null=True, blank=True, related_name="+")
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["branch", "-created_at"])]
+
+
+class PeriodicCheckWatch(models.Model):
+    """The overdue-check job's memory of one branch.
+
+    ``since`` is the day the job first saw the branch open — a branch that has
+    never counted is measured from then, not from the beginning of time, so
+    the first run doesn't report every branch at once.  ``last_alerted_on``
+    keeps a second run on the same day from posting again."""
+    branch = models.OneToOneField(Branch, on_delete=models.CASCADE,
+                                  related_name="periodic_check_watch")
+    since = models.DateField()
+    last_alerted_on = models.DateField(null=True, blank=True)
+
+
 # ─── Production requests (branch → central kitchen) ─────────────────────────
 class ProductionLeadTime(models.Model):
     """An append-only, effective-dated lead time for one branch.

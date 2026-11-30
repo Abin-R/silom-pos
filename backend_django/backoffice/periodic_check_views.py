@@ -28,7 +28,7 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 
-from bravepos.models import PERIODIC_CHECK_TYPE, Product
+from bravepos.models import PERIODIC_CHECK_TYPE, PeriodicStockCheck, Product
 from bravepos.views import (
     find_duplicate_stock_document, lock_branch_stock_documents,
     save_stock_in_document, save_stock_out_document,
@@ -126,6 +126,11 @@ def _save(request, branch):
             branch, ups, reason=PERIODIC_CHECK_TYPE, created_by=created_by) if ups else None
         doc_out = save_stock_out_document(
             branch, downs, PERIODIC_CHECK_TYPE, created_by=created_by) if downs else None
+        # Recorded even when every count matched: it is what the overdue
+        # alert (periodic_check_alerts) looks for.
+        PeriodicStockCheck.objects.create(
+            branch=branch, created_by=created_by, counted=len(counts),
+            stock_in=doc_in, stock_out=doc_out)
     return _summary(counts, doc_in, doc_out), None
 
 
