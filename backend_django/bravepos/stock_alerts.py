@@ -120,6 +120,7 @@ def notify_document(document_id, day, document_count, using="default"):
         if not seatalk.is_configured():
             log.warning("Stock document alert not sent: SeaTalk is not configured")
             return
-        seatalk.send_group_text_async(group_id(), build_alert(document, day, document_count))
+        seatalk.send_group_text_async(seatalk.group_for(document.branch, group_id()),
+                                      build_alert(document, day, document_count))
     except Exception:
         log.exception("Stock document alert failed for %s", document_id)

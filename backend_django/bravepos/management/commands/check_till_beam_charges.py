@@ -132,7 +132,8 @@ class Command(BaseCommand):
                     # Sandbox branches take test payments; their alerts would
                     # only be noise in the live group.
                     sent = dry or row.branch.beam_sandbox or seatalk.send_group_text(
-                        seatalk.beam_group_id(), build_alert(row, candidates))
+                        seatalk.group_for(row.branch, seatalk.beam_group_id()),
+                        build_alert(row, candidates))
                     if sent:
                         alerted += 1
                         row.alerted_at = now

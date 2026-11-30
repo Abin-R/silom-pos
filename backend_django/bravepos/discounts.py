@@ -69,7 +69,7 @@ def alert_other_discounts(order):
     if not lines:
         return None
     return seatalk.send_group_text_async(
-        seatalk.discount_group_id(), build_alert(order, lines))
+        seatalk.group_for(branch, seatalk.discount_group_id()), build_alert(order, lines))
 
 
 def describe_buys(d, limit: int = 3) -> str:

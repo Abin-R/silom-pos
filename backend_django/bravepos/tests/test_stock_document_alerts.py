@@ -72,6 +72,18 @@ class StockDocumentAlertTests(TestCase):
             self.assertEqual(daily.document_count, 4)
             self.assertIsNotNone(daily.triggered_at)
 
+    def test_a_test_branch_alerts_bot_testing_not_the_stock_group(self):
+        test = make_branch(name="test branch (TH)")
+        test.is_test = True
+        test.save()
+        with mock.patch.dict("os.environ", {"SEATALK_STOCK_GROUP_ID": "STOCK"}):
+            self.create("in", branch=test)
+            self.create("in", branch=test)
+            self.assertEqual(self.send.call_args.args[0], BOT_TESTING_GROUP_ID)
+            self.create("in")
+            self.create("in")
+            self.assertEqual(self.send.call_args.args[0], "STOCK")
+
     def test_group_comes_from_env_and_falls_back_to_bot_testing(self):
         with mock.patch.dict("os.environ", {"SEATALK_STOCK_GROUP_ID": " STOCK-AUDIT "}):
             self.create()

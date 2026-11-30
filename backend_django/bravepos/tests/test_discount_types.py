@@ -144,6 +144,13 @@ class AlertTests(TillTestCase):
         self.assertIn("฿20.00 (10%)", text)
         self.assertIn("Ploy", text)
 
+    def test_a_test_branch_alerts_bot_testing_not_the_real_group(self, send):
+        self.branch.is_test = True
+        self.branch.save()
+        with mock.patch.dict("os.environ", {"SEATALK_DISCOUNT_GROUP_ID": "grp"}):
+            self.sell({"discount_label": "Other", "discount_reason": "x"})
+        self.assertEqual(send.call_args[0][0], seatalk.BOT_TESTING_GROUP_ID)
+
     def test_no_alert_when_branch_switched_off(self, send):
         self.branch.discount_types_enabled = False
         self.branch.save()

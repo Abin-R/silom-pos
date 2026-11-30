@@ -52,6 +52,17 @@ def _app() -> tuple:
             os.environ.get("SEATALK_APP_SECRET") or "")
 
 
+# Bot Testing.  A group ID, not a credential.
+BOT_TESTING_GROUP_ID = "MzM0NzQ2MjIyOTM5"
+
+
+def group_for(branch, group_id: str) -> str:
+    """Where an alert about ``branch`` goes: ``group_id``, or Bot Testing when
+    it is a test branch (``Branch.is_test``), so the real groups only ever
+    hear about shops."""
+    return BOT_TESTING_GROUP_ID if branch is not None and branch.is_test else group_id
+
+
 def discount_group_id() -> str:
     return (os.environ.get("SEATALK_DISCOUNT_GROUP_ID") or "").strip()
 

@@ -43,7 +43,10 @@ class Command(BaseCommand):
             text = discounts.build_alert(order, lines)
             if opts["dry_run"]:
                 self.stdout.write(text + "\n" + "-" * 30)
-            elif seatalk.send_group_text(group, text):
+            # --group sends everything there; otherwise test branches go to
+            # Bot Testing, as the live alert does.
+            elif seatalk.send_group_text(
+                    group if opts["group"] else seatalk.group_for(order.branch, group), text):
                 sent += 1
             else:
                 self.stderr.write(f"failed: {order.order_number}")

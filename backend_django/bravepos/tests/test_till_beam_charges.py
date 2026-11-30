@@ -120,9 +120,11 @@ class CheckTillBeamChargesTests(TestCase):
         self.branch.beam_sandbox = False
         self.branch.save()
         self.sent = []
+        self.groups = []
         self.send_ok = True
 
         def fake_send(group_id, text):
+            self.groups.append(group_id)
             self.sent.append(text)
             return self.send_ok
 
@@ -211,6 +213,14 @@ class CheckTillBeamChargesTests(TestCase):
         row.refresh_from_db()
         self.assertTrue(row.done)
         self.assertEqual(self.sent, [])
+
+    def test_a_test_branch_alerts_bot_testing_not_the_beam_group(self):
+        self.branch.is_test = True
+        self.branch.save()
+        row = self._row()
+        with mock.patch.dict('os.environ', {'SEATALK_BEAM_GROUP_ID': 'BEAM'}):
+            self._paid_twice(row)
+        self.assertEqual(self.groups, [seatalk.BOT_TESTING_GROUP_ID])
 
     def test_unbilled_paid_charge_alerts_once_with_candidate_bill(self):
         row = self._row()
