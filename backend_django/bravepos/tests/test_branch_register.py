@@ -440,3 +440,41 @@ class EditPagePickerTests(_Admin):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.context["branch"].id, gone.id)
         self.assertIn(gone.id, [b.id for b in r.context["branches"]])
+
+
+class SyncBranchActiveTests(TestCase):
+    """Nightly: a dated branch is active from its open date through its close
+    date; an undated branch is left exactly as it is."""
+
+    def setUp(self):
+        self.t = timezone.localdate()
+        d = timedelta(days=1)
+        self.open_off = Branch.objects.create(name="S Open Off", active=False, open_date=self.t - d, close_date=self.t + d)
+        self.opens_today = Branch.objects.create(name="S Opens Today", active=False, open_date=self.t)
+        self.last_day = Branch.objects.create(name="S Last Day", active=True, open_date=self.t - 9 * d, close_date=self.t)
+        self.closed_on = Branch.objects.create(name="S Closed On", active=True, open_date=self.t - 9 * d, close_date=self.t - d)
+        self.upcoming_on = Branch.objects.create(name="S Upcoming On", active=True, open_date=self.t + d)
+        self.undated_off = Branch.objects.create(name="S Undated Off", active=False)
+        self.undated_on = Branch.objects.create(name="S Undated On", active=True, close_date=self.t - d)
+
+    def _state(self):
+        return {b.name: b.active for b in Branch.objects.filter(name__startswith="S ")}
+
+    def test_dates_set_the_switch(self):
+        out = StringIO()
+        call_command("sync_branch_active", stdout=out)
+        self.assertEqual(self._state(), {
+            "S Open Off": True, "S Opens Today": True, "S Last Day": True,
+            "S Closed On": False, "S Upcoming On": False,
+            "S Undated Off": False, "S Undated On": True,
+        })
+        self.assertIn("2 switched on, 2 switched off", out.getvalue())
+
+    def test_dry_run_writes_nothing_and_a_rerun_changes_nothing(self):
+        before = self._state()
+        call_command("sync_branch_active", "--dry-run", stdout=StringIO())
+        self.assertEqual(self._state(), before)
+        call_command("sync_branch_active", stdout=StringIO())
+        out = StringIO()
+        call_command("sync_branch_active", stdout=out)
+        self.assertIn("0 switched on, 0 switched off", out.getvalue())

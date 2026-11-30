@@ -132,6 +132,10 @@
           history are kept.
           Tills also hide an active branch before its open date and after its close date
           (Branch register below).</span>
+        {% if branch_obj.open_date %}
+        <span class="hint"><b>Set by the dates:</b> every night this branch is switched on from its
+          open date through its close date, and off outside them. To change it, change the dates.</span>
+        {% endif %}
         {% if branch_obj.pk and branch_obj.active and branch_obj.outside_dates %}
         <span class="hint" style="color:var(--warn,#b45309)">Hidden on the tills right now: today is
           {% if branch_obj.register_status == 'Upcoming' %}before its open date{% else %}after its close date{% endif %}.</span>
