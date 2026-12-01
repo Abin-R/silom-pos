@@ -70,8 +70,8 @@ CREATE_TIMEOUT = 20.0
 
 # The loyalty calls are made with a cashier standing at a counter, so they get
 # shorter fuses than the branch form's.  A CRM that has stopped answering must
-# cost the queue a few seconds, not twenty — and ``Branch.crm_loyalty_enabled``
-# is there to stop it costing anything at all.
+# cost the queue a few seconds, not twenty — and dropping the branch from
+# ``CRM_BRANCHES`` is there to stop it costing anything at all.
 MEMBER_TIMEOUT = 6.0
 ORDER_TIMEOUT = 8.0
 # Minting a viewer link happens with a customer waiting to be shown something,

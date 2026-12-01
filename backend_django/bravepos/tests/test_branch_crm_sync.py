@@ -101,10 +101,7 @@ class BranchFormCrmTests(TestCase):
             "payment_mode": "test", "beam_merchant_id": "", "beam_api_key": "",
             "beam_card_fee_percent": "3.65", "omise_public_key": "",
             "omise_secret_key": "", "omise_fee_percent": "3.65",
-            # The real panel always carries both: `crm_panel` is the marker
-            # that says it was rendered, and `crm_loyalty` is absent unless the
-            # box is ticked (an unticked checkbox submits nothing).
-            "crm_panel": "1", "crm_branch": "",
+            "crm_branch": "",
         }
         data.update(overrides)
         return data
@@ -234,72 +231,17 @@ class BranchFormCrmTests(TestCase):
         self.assertEqual(self.existing.crm_branch_id, 4)
         self.assertEqual(self.existing.phone, "021234567")
 
-    # ── The loyalty switch ──────────────────────────────────────────────
-    # The per-branch rollout control *and* kill switch: the till's loyalty
-    # calls run inside a checkout, so this is what gets a slow CRM out of a
-    # cashier's way without a deploy.
+    # ── No loyalty switch ───────────────────────────────────────────────
+    # Removed 2026-12-01: a linked branch does loyalty, CRM_BRANCHES is the
+    # rollout list and the kill switch.
 
-    def test_the_switch_is_off_on_a_new_branch(self):
-        response = self.client.post(
-            reverse("backoffice:branch_new"), self._form(crm_branch="1"))
-        self.assertEqual(response.status_code, 302)
-        self.assertFalse(Branch.objects.get(name="Siam Paragon").crm_loyalty_enabled)
-
-    def test_ticking_it_turns_loyalty_on_for_that_branch(self):
-        response = self.client.post(
-            reverse("backoffice:branch_new"),
-            self._form(crm_branch="1", crm_loyalty="on"))
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(Branch.objects.get(name="Siam Paragon").crm_loyalty_enabled)
-
-    def test_unticking_it_turns_loyalty_back_off(self):
-        self.existing.crm_branch_id = 4
-        self.existing.crm_loyalty_enabled = True
-        self.existing.save()
-        # An unticked checkbox submits nothing at all — only `crm_panel` says
-        # the form had one to untick.
-        response = self.client.post(
-            reverse("backoffice:branch_detail", args=[self.existing.id]),
-            self._form(name="Khlong San", crm_branch="4"))
-        self.assertEqual(response.status_code, 302)
-        self.existing.refresh_from_db()
-        self.assertFalse(self.existing.crm_loyalty_enabled)
-
-    def test_a_post_without_the_panel_leaves_the_switch_alone(self):
-        """A form that never rendered the CRM panel says nothing about it, and
-        must not read its own silence as "switch loyalty off"."""
-        self.existing.crm_branch_id = 4
-        self.existing.crm_loyalty_enabled = True
-        self.existing.save()
-        form = self._form(name="Khlong San")
-        del form["crm_panel"]
-        del form["crm_branch"]
-        response = self.client.post(
-            reverse("backoffice:branch_detail", args=[self.existing.id]), form)
-        self.assertEqual(response.status_code, 302)
-        self.existing.refresh_from_db()
-        self.assertTrue(self.existing.crm_loyalty_enabled)
-        self.assertEqual(self.existing.crm_branch_id, 4)
-
-    def test_the_switch_survives_a_bounced_save(self):
-        """A form refused for something else comes back with the box as the
-        admin left it, not as the database still has it."""
-        self.existing.crm_branch_id = 1
-        self.existing.save()
-        response = self.client.post(
-            reverse("backoffice:branch_new"),
-            self._form(crm_branch="1", crm_loyalty="on"))
-        self.assertEqual(response.status_code, 200)  # refused: id already held
-        self.assertRegex(response.content.decode(),
-                         r'name="crm_loyalty"[^>]*\bchecked')
-
-    def test_the_switch_still_renders_when_the_branch_list_fails_to_load(self):
-        """It is the panel's one control that has to survive a CRM outage —
-        turning loyalty off is exactly what an outage calls for."""
-        self.listing.side_effect = CrmError("Couldn't reach the CRM (ConnectError).")
-        response = self.client.get(reverse("backoffice:branch_new"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'name="crm_loyalty"')
+    def test_the_form_has_no_loyalty_tick(self):
+        for page in (self.client.get(reverse("backoffice:branch_new")),
+                     self.client.get(reverse("backoffice:branch_detail",
+                                             args=[self.existing.id]))):
+            self.assertEqual(page.status_code, 200)
+            self.assertNotContains(page, 'name="crm_loyalty"')
+            self.assertContains(page, 'name="crm_branch"')
 
 
 class CrmRolloutAllowlistTests(TestCase):
@@ -414,14 +356,6 @@ class CrmRolloutAllowlistTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.live_branch.refresh_from_db()
         self.assertIsNone(self.live_branch.crm_branch_id)
-
-    def test_an_excluded_branch_cannot_have_loyalty_switched_on(self):
-        self._allow("test branch")
-        self.client.post(
-            reverse("backoffice:branch_detail", args=[self.live_branch.id]),
-            self._form(name="Silom", crm_panel="1", crm_loyalty="on"))
-        self.live_branch.refresh_from_db()
-        self.assertFalse(self.live_branch.crm_loyalty_enabled)
 
     def test_an_excluded_branch_never_reaches_the_crm(self):
         self._allow("test branch")

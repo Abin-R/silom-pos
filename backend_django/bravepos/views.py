@@ -1334,7 +1334,7 @@ def orders_list_create(request):
     # cashier ticked.  Deliberately last, and deliberately unable to raise: the
     # sale is committed and the customer has paid, so nothing about a marketing
     # system may change what this endpoint returns.  Off at every branch until
-    # `crm_loyalty_enabled` is ticked — see bravepos.loyalty.
+    # it is linked to a CRM shop and in CRM_BRANCHES — see bravepos.loyalty.
     loyalty.record_sale(order, _reward_ids(payload.get('crm_reward_ids')))
     # A hand-entered ("Other") discount is reported to SeaTalk.  Same footing
     # as the CRM call above: after the sale, off the request thread, unable to

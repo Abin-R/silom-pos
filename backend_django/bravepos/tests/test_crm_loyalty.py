@@ -25,6 +25,7 @@ Run:
 """
 from __future__ import annotations
 
+import os
 from decimal import Decimal
 from unittest import mock
 
@@ -63,13 +64,17 @@ def voucher(vid, title="Free Americano", **extra):
 
 
 class LoyaltyGateTests(TestCase):
-    """Three things have to hold before a till talks to the CRM at all."""
+    """Three things have to hold before a till talks to the CRM at all: a key,
+    the branch inside CRM_BRANCHES, and a link to a CRM shop.  There is no
+    separate per-branch tick any more — a linked branch does loyalty."""
 
     def setUp(self):
         self.branch = make_branch()
         self.branch.crm_branch_id = 6
-        self.branch.crm_loyalty_enabled = True
         self.branch.save()
+        env = mock.patch.dict(os.environ, {"CRM_BRANCHES": str(self.branch.id)})
+        env.start()
+        self.addCleanup(env.stop)
 
     @override_settings()
     def _enabled(self):
@@ -83,12 +88,25 @@ class LoyaltyGateTests(TestCase):
         with mock.patch("bravepos.crm.is_configured", return_value=False):
             self.assertFalse(loyalty.enabled_for(self.branch))
 
-    def test_flag_off_means_no_loyalty(self):
-        """The rollout switch. A linked branch still does nothing until ticked."""
+    def test_branch_outside_crm_branches_means_no_loyalty(self):
+        """The rollout list.  A linked branch the server has not let in does
+        nothing — the backoffice cannot widen this, only the server's env."""
+        with mock.patch.dict(os.environ, {"CRM_BRANCHES": "Somewhere else"}), \
+                mock.patch("bravepos.crm.is_configured", return_value=True):
+            self.assertFalse(loyalty.enabled_for(self.branch))
+
+    def test_empty_crm_branches_means_no_loyalty(self):
+        """Fail-closed: a key with no rollout list opens no branch."""
+        with mock.patch.dict(os.environ, {"CRM_BRANCHES": ""}), \
+                mock.patch("bravepos.crm.is_configured", return_value=True):
+            self.assertFalse(loyalty.enabled_for(self.branch))
+
+    def test_the_retired_tick_is_not_read(self):
+        """A linked, allowed branch does loyalty whatever the old column says."""
         self.branch.crm_loyalty_enabled = False
         self.branch.save()
         with mock.patch("bravepos.crm.is_configured", return_value=True):
-            self.assertFalse(loyalty.enabled_for(self.branch))
+            self.assertTrue(loyalty.enabled_for(self.branch))
 
     def test_unlinked_branch_means_no_loyalty(self):
         """An order filed with no branch is attributed to no shop at all."""
@@ -97,8 +115,11 @@ class LoyaltyGateTests(TestCase):
         with mock.patch("bravepos.crm.is_configured", return_value=True):
             self.assertFalse(loyalty.enabled_for(self.branch))
 
-    def test_new_branches_default_to_off(self):
-        self.assertFalse(Branch.objects.create(name="Fresh").crm_loyalty_enabled)
+    def test_new_branches_are_off_until_linked(self):
+        fresh = Branch.objects.create(name="Fresh")
+        with mock.patch.dict(os.environ, {"CRM_BRANCHES": "*"}), \
+                mock.patch("bravepos.crm.is_configured", return_value=True):
+            self.assertFalse(loyalty.enabled_for(fresh))
 
 
 class ApiTestCase(TestCase):
@@ -108,7 +129,6 @@ class ApiTestCase(TestCase):
         make_shop()
         self.branch = make_branch()
         self.branch.crm_branch_id = 6
-        self.branch.crm_loyalty_enabled = True
         self.branch.save()
         self.product = make_product(self.branch, price="790.00")
         self.shift = open_shift(self.branch)
@@ -129,12 +149,21 @@ class ApiTestCase(TestCase):
             # the CRM keys a membership on.
             branch=self.branch, name="Ploy", phone="0812345678",
         )
-        # Every test runs as if a key is configured; the ones about *not*
-        # calling out turn the branch flag off instead, which is the control a
-        # shop actually has.
+        # Every test runs as if a key is configured and this branch is in
+        # CRM_BRANCHES; the ones about *not* calling out take it out of the
+        # list instead (``leave_rollout``), which is the control there is.
         patcher = mock.patch("bravepos.crm.is_configured", return_value=True)
         patcher.start()
         self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ, {"CRM_BRANCHES": str(self.branch.id)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def leave_rollout(self):
+        """Take this branch out of CRM_BRANCHES for the rest of the test."""
+        env = mock.patch.dict(os.environ, {"CRM_BRANCHES": "Somewhere else"})
+        env.start()
+        self.addCleanup(env.stop)
 
     def lookup(self, customer=None):
         return self.client.post(
@@ -293,8 +322,7 @@ class MemberLookupTests(ApiTestCase):
         look.assert_not_called()
 
     def test_branch_outside_the_rollout_never_calls_the_crm(self):
-        self.branch.crm_loyalty_enabled = False
-        self.branch.save()
+        self.leave_rollout()
         with mock.patch("bravepos.crm.lookup_member") as look:
             res = self.lookup()
         self.assertEqual(res.json(), {"enabled": False, "reason": "branch"})
@@ -412,8 +440,7 @@ class ViewerLinkTests(ApiTestCase):
 
     def test_branch_outside_the_rollout_never_calls_the_crm(self):
         """Same gate as every other loyalty call: not declined, not sent."""
-        self.branch.crm_loyalty_enabled = False
-        self.branch.save()
+        self.leave_rollout()
         with mock.patch("bravepos.crm._request") as req:
             res = self.link()
         self.assertEqual(res.status_code, 200)
@@ -488,24 +515,23 @@ class BranchFeedTests(ApiTestCase):
         self.assertTrue(row["crm_loyalty_enabled"])
 
     def test_a_branch_outside_the_rollout_reports_it(self):
-        self.branch.crm_loyalty_enabled = False
-        self.branch.save()
+        self.leave_rollout()
         res = self.client.get("/api/branches", **self.auth)
         row = next(r for r in res.json() if r["id"] == str(self.branch.id))
         self.assertFalse(row["crm_loyalty_enabled"])
 
     def test_a_till_cannot_switch_loyalty_on_for_itself(self):
-        """The rollout is the back office's call, not a tablet's. Read-only on
-        this feed, so a crafted PUT from a till can't opt a live branch in."""
-        self.branch.crm_loyalty_enabled = False
-        self.branch.save()
+        """The rollout is the server's call, not a tablet's. Computed on this
+        feed, so a crafted PUT from a till can't opt a branch in."""
+        self.leave_rollout()
         res = self.client.put(
             f"/api/branches/{self.branch.id}/",
             {"name": self.branch.name, "crm_loyalty_enabled": True},
             content_type="application/json", **self.auth)
         self.assertIn(res.status_code, (200, 403, 405))
-        self.branch.refresh_from_db()
-        self.assertFalse(self.branch.crm_loyalty_enabled)
+        res = self.client.get("/api/branches", **self.auth)
+        row = next(r for r in res.json() if r["id"] == str(self.branch.id))
+        self.assertFalse(row["crm_loyalty_enabled"])
 
     def test_the_payment_credentials_still_stay_off_the_feed(self):
         """Guard on the field list I edited: adding one must not have opened
@@ -627,8 +653,7 @@ class RecordSaleTests(ApiTestCase):
         rec.assert_not_called()
 
     def test_a_branch_outside_the_rollout_files_nothing(self):
-        self.branch.crm_loyalty_enabled = False
-        self.branch.save()
+        self.leave_rollout()
         with mock.patch("bravepos.crm.record_order") as rec:
             res = self.sell()
         self.assertEqual(res.status_code, 201)

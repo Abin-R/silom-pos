@@ -15,8 +15,9 @@ cashier is still building the basket) and never for the sale.
 Three things decide whether a branch takes part, and all three have to hold:
 
 1. ``CRM_API_KEY`` is set — otherwise there is no CRM to talk to at all.
-2. ``Branch.crm_loyalty_enabled`` — the per-branch rollout switch and kill
-   switch, off by default so this ships dark.
+2. ``CRM_BRANCHES`` lets the branch in (:func:`crm.branch_allowed`) — the
+   server-side rollout list, which no backoffice form can widen.  Emptying it
+   (or dropping a branch from it) and restarting is the kill switch.
 3. ``Branch.crm_branch_id`` — which CRM shop to file the sale against.  An
    order posted without one is attributed to nowhere, and the shop cannot tell
    afterwards where its loyalty trade came from.
@@ -33,7 +34,12 @@ runs inside the checkout POST, *after* the order has been committed, so a slow
 CRM adds to the cashier's wait but can never roll a sale back.  That is a
 deliberate trade against filing it in a background thread: a thread killed by a
 worker restart loses the points silently and nothing on either side would ever
-say so.  ``Branch.crm_loyalty_enabled`` is the answer if the wait ever bites.
+say so.  Taking the branch out of ``CRM_BRANCHES`` is the answer if the wait
+ever bites.
+
+A linked branch always does loyalty — there used to be a separate per-branch
+tick (``Branch.crm_loyalty_enabled``) and it was removed on 2026-12-01; the
+column is still there, unread.
 """
 from __future__ import annotations
 
@@ -59,9 +65,9 @@ def enabled_for(branch) -> bool:
     """
     return bool(
         branch is not None
-        and getattr(branch, "crm_loyalty_enabled", False)
         and getattr(branch, "crm_branch_id", None)
         and crm.is_configured()
+        and crm.branch_allowed(branch)
     )
 
 

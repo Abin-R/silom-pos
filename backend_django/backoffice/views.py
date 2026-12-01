@@ -6649,11 +6649,6 @@ def _crm_context(b: Branch, post=None) -> dict:
         "crm_create_choice": CRM_CREATE_CHOICE,
         "crm_neighborhood": neighborhood,
         "crm_linked_id": b.crm_branch_id,
-        # Whether this branch's till does loyalty.  Rendered from the POST on a
-        # bounced save so a rejected form comes back with the box as the admin
-        # left it, not as the database still has it.
-        "crm_loyalty": (post.get("crm_loyalty") == "on" if post is not None
-                        and "crm_panel" in post else b.crm_loyalty_enabled),
         # A branch linked to an id the CRM's list doesn't contain: either the
         # list didn't load, or that CRM branch is gone.  Saying so beats a
         # dropdown that silently sits on "Not linked" over a branch that is.
@@ -6671,19 +6666,12 @@ def _apply_crm_choice(b: Branch, post) -> list[str]:
     the CRM branch for a POS save that is then refused would leave a stray row
     over there, and every retry would leave another.
     """
-    # The loyalty switch, read first because it is the panel's one field that
-    # is still rendered when the branch list fails to load.  An unticked box
-    # posts nothing at all, so `crm_panel` — a hidden marker the panel always
-    # carries — is what tells "the admin unticked it" from "this form never
-    # showed the panel", the second of which must leave the setting alone.
     # The same two gates `_crm_context` renders behind, applied again on the
     # way in: hiding the panel stops honest mistakes, but a hand-made POST
-    # would otherwise still link — or start doing loyalty at — a branch the
-    # rollout deliberately excludes.
+    # would otherwise still link a branch the rollout deliberately excludes.
+    # Linking is what turns loyalty on at the till (see loyalty.enabled_for),
+    # so there is no separate switch to apply here.
     panel_live = crm.is_configured() and crm.branch_allowed(b)
-
-    if panel_live and "crm_panel" in post:
-        b.crm_loyalty_enabled = post.get("crm_loyalty") == "on"
 
     if not panel_live or "crm_branch" not in post:
         # No dropdown was rendered, so this POST says nothing about the link —

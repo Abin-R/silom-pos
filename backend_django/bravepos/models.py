@@ -367,6 +367,11 @@ class Branch(models.Model):
     # another, which is the same failure the pos_id constraint exists to stop.
     crm_branch_id = models.PositiveIntegerField(null=True, blank=True)
 
+    # RETIRED 2026-12-01 — nothing reads this column any more.  A linked
+    # branch inside CRM_BRANCHES always does loyalty (``loyalty.enabled_for``);
+    # the tick was removed from the backoffice.  Left in place rather than
+    # dropped by a migration.  What follows is the original rationale.
+    #
     # Loyalty at the till is a *separate* switch from the link above.
     # ``crm_branch_id`` states a fact — which CRM shop this is — and is true
     # whether or not a till ever calls the loyalty API.  This one says whether

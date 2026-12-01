@@ -3,7 +3,7 @@ existing frontend already sends and expects."""
 from django.db import transaction
 from rest_framework import serializers
 
-from . import add_ons, images, inventory_history
+from . import add_ons, images, inventory_history, loyalty
 from .customers import to_e164
 from .models import (
     Branch, Category, Product, StockMovement, Customer,
@@ -21,6 +21,10 @@ class BranchSerializer(serializers.ModelSerializer):
     # baked into the create flow; if admin manually assigns multiple, we just
     # show the first.
     cashier_email = serializers.SerializerMethodField()
+    # Not the old per-branch tick any more: whether this branch's till does
+    # loyalty, as the server decides it (linked to a CRM shop and inside
+    # CRM_BRANCHES).  Keeps the name the till app already reads.
+    crm_loyalty_enabled = serializers.SerializerMethodField()
     # Declared, and with no validators, purely to keep DRF's own uniqueness
     # machinery off this field: ``branch_pos_id_unique_when_set`` would
     # otherwise generate a UniqueValidator whose message ("branch with this pos
@@ -51,6 +55,9 @@ class BranchSerializer(serializers.ModelSerializer):
         # field it covers to be *required* on create — a new branch normally has
         # no machine number yet, so branch creation would start 400-ing.
         validators = []
+
+    def get_crm_loyalty_enabled(self, obj):
+        return loyalty.enabled_for(obj)
 
     def get_cashier_email(self, obj):
         # BranchViewSet prefetches these for list views; a lone branch (create,
