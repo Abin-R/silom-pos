@@ -1090,6 +1090,9 @@ body {
    load when one of its pages is the current one. */
 .nv-grp { flex: none; }
 .nv-grp > summary { list-style: none; cursor: pointer; user-select: none; }
+/* A long group name ("Product management") stays on one line: a little less
+   gap than a plain link buys the room the caret takes. */
+.nv-grp > summary { white-space: nowrap; gap: 9px; }
 .nv-grp > summary::-webkit-details-marker { display: none; }
 .nv-grp > summary .nv-caret { margin-left: auto; width: 15px; height: 15px; transition: transform .15s; }
 .nv-grp[open] > summary .nv-caret { transform: rotate(180deg); }
