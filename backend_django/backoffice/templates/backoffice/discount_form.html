@@ -341,9 +341,10 @@
         </select>
       </div>
       <div class="field" id="freeQtyField">
-        <label for="f-freeqty">Pieces free</label>
+        <label for="f-freeqty">Pieces free <span class="sm">per item bought</span></label>
         <input id="f-freeqty" type="number" name="free_qty" min="1" step="1" value="{{ dt.free_qty|default:1 }}">
-        <span class="hint">Given each time the cashier picks this discount. It is not added to the bill —
+        <span class="hint">Given for every item on the line the cashier picks this discount on — 3 cakes
+          with 1 piece free earn 3. It is not added to the bill —
           only taken out of stock when the bill is paid (shown as “Free item” in stock history).</span>
       </div>
     </div>

@@ -851,5 +851,136 @@
   "offered": {
    "latte": []
   }
+ },
+ {
+  "name": "free item per unit of the line: 3 cakes earn 3 candles",
+  "presets": [
+   {
+    "all_products": false,
+    "product_ids": [
+     "minicake"
+    ],
+    "id": "fc",
+    "name": "Free Spiral Candle",
+    "kind": "free",
+    "value": 0,
+    "applies_to": "products",
+    "free_product": {
+     "id": "candle",
+     "name": "Spiral Candle",
+     "price": 20
+    },
+    "free_qty": 1
+   }
+  ],
+  "cart": [
+   {
+    "product_id": "minicake",
+    "name": "Mini Cake",
+    "price": 150,
+    "qty": 3,
+    "discount_type_id": "fc"
+   },
+   {
+    "product_id": "latte",
+    "name": "Latte",
+    "price": 90,
+    "qty": 2
+   }
+  ],
+  "expect": [
+   {
+    "product_id": "minicake",
+    "name": "Mini Cake",
+    "price": 150,
+    "qty": 3,
+    "discount_type_id": "fc",
+    "discount_logic": "earned free Spiral Candle ×3"
+   },
+   {
+    "product_id": "latte",
+    "name": "Latte",
+    "price": 90,
+    "qty": 2
+   },
+   {
+    "product_id": "free:fc:minicake",
+    "real_product_id": "candle",
+    "free_of": "minicake",
+    "name": "Spiral Candle",
+    "price": 20,
+    "qty": 3,
+    "discount": 60,
+    "discount_type_id": "fc",
+    "discount_label": "Free Spiral Candle",
+    "is_free": true,
+    "discount_logic": "free item with Mini Cake"
+   }
+  ],
+  "offered": {
+   "minicake": [
+    "fc"
+   ],
+   "latte": []
+  }
+ },
+ {
+  "name": "free item per unit with 2 pieces each: 2 cakes earn 4 cookies",
+  "presets": [
+   {
+    "all_products": false,
+    "product_ids": [
+     "cake"
+    ],
+    "id": "f2",
+    "name": "Two cookies free",
+    "kind": "free",
+    "value": 0,
+    "applies_to": "products",
+    "free_product": {
+     "id": "cookie",
+     "name": "Cookie",
+     "price": 25
+    },
+    "free_qty": 2
+   }
+  ],
+  "cart": [
+   {
+    "product_id": "cake",
+    "name": "Cake",
+    "price": 120,
+    "qty": 2,
+    "discount_type_id": "f2"
+   }
+  ],
+  "expect": [
+   {
+    "product_id": "cake",
+    "name": "Cake",
+    "price": 120,
+    "qty": 2,
+    "discount_type_id": "f2",
+    "discount_logic": "earned free Cookie ×4"
+   },
+   {
+    "product_id": "free:f2:cake",
+    "real_product_id": "cookie",
+    "free_of": "cake",
+    "name": "Cookie",
+    "price": 25,
+    "qty": 4,
+    "discount": 100,
+    "discount_type_id": "f2",
+    "discount_label": "Two cookies free",
+    "is_free": true,
+    "discount_logic": "free item with Cake"
+   }
+  ],
+  "offered": {
+   "cake": [
+    "f2"
+   ]
+  }
  }
 ]

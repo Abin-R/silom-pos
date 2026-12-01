@@ -79,6 +79,12 @@ def is_free_line(l) -> bool:
     return bool(l.get("free_of"))
 
 
+def free_qty_for(p, line_qty) -> int:
+    """Pieces a free-item preset gives on a line of ``line_qty`` units:
+    ``free_qty`` per unit (lib/discountRules ``freeQtyFor``)."""
+    return max(1, p.get("free_qty") or 1) * max(1, math.floor(line_qty or 0) or 1)
+
+
 def free_line_key(preset_id: str, trigger_pid: str) -> str:
     return f"free:{preset_id}:{trigger_pid}"
 
@@ -208,7 +214,7 @@ def reconcile(cart, presets):
         fp = free_product_for(p, l)
         if not fp:
             continue
-        qty = max(1, p.get("free_qty") or 1)
+        qty = free_qty_for(p, l.get("qty"))
         key = free_line_key(p["id"], l["product_id"])
         wanted[key] = {
             "product_id": key,
@@ -295,7 +301,7 @@ def reconcile(cart, presets):
             parts.append(f"free item with {names.get(l['free_of']) or 'a product'}")
         elif is_free(p):
             fp = free_product_for(p, l)
-            parts.append(f"earned free {(fp or {}).get('name') or 'item'} ×{p.get('free_qty') or 1}")
+            parts.append(f"earned free {(fp or {}).get('name') or 'item'} ×{free_qty_for(p, l.get('qty'))}")
         else:
             v = f"{_num(p['value'])}% off" if p["kind"] == "percent" else f"{_baht(p['value'])} off"
             if is_combo(p):

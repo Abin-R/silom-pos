@@ -62,6 +62,7 @@ import {
   isCombo,
   isFree,
   isFreeLine,
+  freeQtyFor,
   picksFree,
   billBeforeDiscounts,
   meetsMinimum as meetsPromoMinimum,
@@ -4379,7 +4380,7 @@ function CartItemModal({
     if (isFree(p)) {
       const what =
         p.free_product?.name || tr("pos.discount_free_any", { category: p.free_category_name || "" });
-      return `${tr("pos.discount_free")} ${what} ×${p.free_qty || 1}`;
+      return `${tr("pos.discount_free")} ${what} ×${p.free_qty || 1} ${tr("pos.discount_free_each")}`;
     }
     const v = p.kind === "percent" ? `${p.value % 1 === 0 ? p.value : p.value.toFixed(2)}%` : THB(p.value);
     return isCombo(p) ? `${v} ${tr("pos.discount_off_set")}` : v;
@@ -4645,7 +4646,7 @@ function CartItemModal({
               <View style={styles.discReasonWrap}>
                 <Text style={styles.itemRowLabel}>
                   {tr("pos.discount_free_pick", {
-                    qty: preset.free_qty || 1,
+                    qty: freeQtyFor(preset, qty),
                     category: preset.free_category_name || "",
                   })}
                 </Text>
@@ -4678,7 +4679,7 @@ function CartItemModal({
           {preset && isFree(preset) && (freePick || preset.free_product) && (
             <View style={styles.itemDiscSummaryRow}>
               <Text style={styles.itemDiscSummaryText}>
-                {`+ ${freeProductFor(preset, { free_pick: freePick })?.name || ""} ×${preset.free_qty || 1} ${tr("pos.discount_free")}`}
+                {`+ ${freeProductFor(preset, { free_pick: freePick })?.name || ""} ×${freeQtyFor(preset, qty)} ${tr("pos.discount_free")}`}
               </Text>
             </View>
           )}

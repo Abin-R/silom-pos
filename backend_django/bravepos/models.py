@@ -1810,7 +1810,8 @@ class DiscountType(models.Model):
     KIND_FIXED = "fixed"
     # Free item: choosing the discount on a product gives ``free_qty`` pcs of
     # ``free_product`` — or of whichever ``free_category`` product the cashier
-    # picks at the till.  Not a bill line: the order only takes it out of
+    # picks at the till — for every unit on that line (since 2026-12-01; was
+    # once per line).  Not a bill line: the order only takes it out of
     # stock (a "Free item" stock-history line).  One-product discounts only.
     KIND_FREE = "free"
     KIND_CHOICES = [

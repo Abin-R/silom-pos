@@ -654,6 +654,7 @@ const en = {
     discount_free_any: "any %{category}",
     discount_free_pick: "Pick the free %{category} (%{qty})",
     discount_free_not_billed: "Free · not on the bill",
+    discount_free_each: "each",
     discount_free_line: "%{qty} free with %{product} (%{discount})",
     discount_free_line_remove: "Removing it also takes the free-item discount off that product.",
     discount_off_set: "off the set",

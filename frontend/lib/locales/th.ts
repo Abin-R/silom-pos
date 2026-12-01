@@ -648,6 +648,7 @@ const th = {
     discount_free_any: "%{category} ใดก็ได้",
     discount_free_pick: "เลือก%{category}ที่แถมฟรี (%{qty} ชิ้น)",
     discount_free_not_billed: "ของแถม · ไม่คิดเงิน",
+    discount_free_each: "ต่อชิ้น",
     discount_free_line: "ฟรี %{qty} ชิ้น เมื่อซื้อ %{product} (%{discount})",
     discount_free_line_remove: "ถ้าลบรายการนี้ ส่วนลดของแถมบนสินค้านั้นจะถูกยกเลิกด้วย",
     discount_off_set: "ของทั้งชุด",

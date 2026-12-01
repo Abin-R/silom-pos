@@ -12,7 +12,9 @@
  * - **Free item**: choosing the discount on a product adds a separate line of
  *   the free product, linked to the line that earned it — either the preset's
  *   `free_product`, or the one the cashier picked from `free_choices` (stored
- *   on the earning line as `free_pick`). The free line is a reminder in the
+ *   on the earning line as `free_pick`). The preset's `free_qty` is per unit
+ *   of the earning line: 3 cakes with "1 candle free" earn 3 candles
+ *   (`freeQtyFor`). The free line is a reminder in the
  *   cart only: it is kept out of the totals and the receipt, and the order
  *   sends it apart as `free_items`, which the backend only takes out of stock.
  *
@@ -154,6 +156,11 @@ export function freeProductFor(p: DiscountPreset, l: { free_pick?: string }) {
 
 /** A free-item line: a reminder in the cart, never part of the bill. */
 export const isFreeLine = (l: DiscountLine) => !!l.free_of;
+
+/** Pieces a free-item preset gives on a line of `lineQty` units: `free_qty`
+ *  per unit, so the free items keep step with what was bought. */
+export const freeQtyFor = (p: DiscountPreset, lineQty: number) =>
+  Math.max(1, p.free_qty || 1) * Math.max(1, Math.floor(lineQty) || 1);
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -300,7 +307,7 @@ export function reconcileDiscounts<T extends DiscountLine>(
     if (!isFree(p)) continue;
     const fp = freeProductFor(p!, l);
     if (!fp) continue; // a category preset whose pick has gone from the feed
-    const qty = Math.max(1, p!.free_qty || 1);
+    const qty = freeQtyFor(p!, l.qty);
     wanted.set(freeLineKey(p!.id, l.product_id), {
       product_id: freeLineKey(p!.id, l.product_id),
       real_product_id: fp.id,
@@ -399,7 +406,7 @@ export function reconcileDiscounts<T extends DiscountLine>(
     if (isFreeLine(l)) {
       parts.push(`free item with ${names.get(l.free_of!) || "a product"}`);
     } else if (isFree(p)) {
-      parts.push(`earned free ${freeProductFor(p, l)?.name || "item"} ×${p.free_qty || 1}`);
+      parts.push(`earned free ${freeProductFor(p, l)?.name || "item"} ×${freeQtyFor(p, l.qty)}`);
     } else {
       const v = p.kind === "percent" ? `${p.value}% off` : `${baht(p.value)} off`;
       if (isCombo(p)) {

@@ -391,7 +391,7 @@ def preview(branch, raw_items: list[dict]) -> dict:
     def option(p):
         if discount_rules.is_free(p):
             fp = p['free_product']
-            value = f"Free {fp['name']} ×{p.get('free_qty') or 1}"
+            value = f"Free {fp['name']} ×{p.get('free_qty') or 1} each"
         else:
             v = (f"{discount_rules._num(p['value'])}%" if p['kind'] == 'percent'
                  else discount_rules._baht(p['value']))
