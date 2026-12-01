@@ -1,21 +1,22 @@
 """Rolling Pinn CRM (crm.rollingpinn.com) integration.
 
-The CRM keeps its own list of shops — the one a customer sees in the loyalty
-app, with a neighbourhood, opening hours and a photo.  The POS keeps its own,
-because here a branch is what a till signs in to.  They are the *same* shops,
-so a POS branch records which CRM branch it is (``Branch.crm_branch_id``) and
-the two lists stop drifting apart: an order rung up on a till can be attributed
-to the right shop on the customer's side without matching on a typed name.
+BravePOS is the one place branches are managed (since 2026-12).  The CRM keeps
+a copy of each branch, which BravePOS creates and keeps in step
+(:mod:`bravepos.crm_branch_sync`); a POS branch records which CRM branch it is
+in ``Branch.crm_branch_id`` so an order rung up on a till is attributed to the
+right shop on the customer's side.
 
-Seven calls, all authenticated with ``X-API-Key``.  Two link the shops:
+Eight calls, all authenticated with ``X-API-Key``.  Three are the branch copy:
 
-* :func:`list_branches` — ``GET /branches/``.  The choices the branch form's
-  CRM dropdown is built from.
-* :func:`create_branch` — ``POST /branches/``.  Used for the dropdown's last
-  entry, when the shop being added has no CRM row yet; returns the
-  ``branch_id`` to store.
+* :func:`list_branches` — ``GET /branches/``.  What the CRM holds, for
+  ``manage.py sync_crm_branches`` to compare against.
+* :func:`create_branch` — ``POST /branches/``.  A new BravePOS branch; returns
+  the ``branch_id`` to store.  Carries the BravePOS id, so the CRM links an
+  existing branch of the same name rather than making a second one.
+* :func:`update_branch` — ``PATCH /branches/<id>/``.  A rename, or the branch
+  switched on or off.
 
-The other four are the customer loyalty programme, driven from the till by
+The other five are the customer loyalty programme, driven from the till by
 :mod:`bravepos.loyalty` — this module is only the wire, it holds no policy
 about when any of them should be called:
 
@@ -36,9 +37,9 @@ Money crosses the wire as decimal *strings* in both directions.  Amounts are
 sent as strings for the same reason they are parsed as :class:`~decimal.Decimal`
 here: a float baht total is a rounding bug waiting for a big enough bill.
 
-Config is two env vars.  ``CRM_API_KEY`` is required — with no key there is no
-dropdown and no loyalty at all, and both the branch form and the till behave
-exactly as they did before any of this existed.  ``CRM_API_BASE_URL`` defaults to production and is there so a dev box
+Config is two env vars.  ``CRM_API_KEY`` is required — with no key nothing is
+sent to the CRM and there is no loyalty, and both the branch form and the till
+behave exactly as they did before any of this existed.  ``CRM_API_BASE_URL`` defaults to production and is there so a dev box
 can be pointed at a local CRM.  The key is a secret and this repo is public, so
 it is never written down here.
 
@@ -59,14 +60,13 @@ import httpx
 
 DEFAULT_BASE_URL = "https://crm.rollingpinn.com/api"
 
-# The CRM answers in well under a second when it is up; the point of a short
-# timeout is that the branch form is rendered behind this call, so a CRM that
-# has stopped answering costs the admin a few seconds and a warning banner
-# rather than a hung page.
+# The CRM answers in well under a second when it is up.  A branch save waits on
+# the create / update, so a CRM that has stopped answering costs the admin a
+# few seconds and a warning, never a hung page — and the branch is saved here
+# either way.
 LIST_TIMEOUT = 8.0
-# Creating is a write, and the reply carries the new id we have to store, so it
-# is given longer than a read before we give up on it.
-CREATE_TIMEOUT = 20.0
+CREATE_TIMEOUT = 10.0
+UPDATE_TIMEOUT = 10.0
 
 # The loyalty calls are made with a cashier standing at a counter, so they get
 # shorter fuses than the branch form's.  A CRM that has stopped answering must
@@ -216,43 +216,29 @@ def _request(method: str, path: str, *, timeout: float,
 
 
 def list_branches() -> list[dict[str, Any]]:
-    """Every branch the CRM knows about, in the order it wants them shown.
-
-    Rows are passed through as the CRM sent them — ``id`` and ``name`` are the
-    two fields anything here relies on, and the rest (``neighborhood``,
-    ``hours_display``, ``active``) only decorate the dropdown, so a CRM that
-    adds or drops a field doesn't break the page.
-    """
+    """Every branch the CRM holds (id, name, active, phone_number,
+    bravepos_branch_id), in the CRM's order — the order they were created."""
     rows = _request("GET", "/branches/", timeout=LIST_TIMEOUT).get("branches")
     if not isinstance(rows, list):
         raise CrmError("The CRM's branch list came back in an unexpected shape.")
-
-    clean = [row for row in rows if isinstance(row, dict) and row.get("id") is not None]
-    # display_order is the CRM's own ordering; name is the tiebreak so a batch
-    # of branches sharing an order doesn't shuffle between page loads.
-    clean.sort(key=lambda row: (row.get("display_order") or 0, str(row.get("name") or "")))
-    return clean
+    return [row for row in rows if isinstance(row, dict) and row.get("id") is not None]
 
 
-def create_branch(name: str, *, neighborhood: str = "", hours_display: str = "",
-                  active: bool = True) -> int:
-    """Create a branch in the CRM and return its new ``id``.
+def create_branch(name: str, *, active: bool = True,
+                  bravepos_branch_id: str | None = None) -> int:
+    """Create the CRM copy of a BravePOS branch and return its ``id``.
 
-    Called only for the dropdown's "none of the above" choice, and only once
-    the rest of the branch form has already passed validation — a CRM branch
-    created for a POS save that is then refused would be a stray row nobody
-    asked for, and a second attempt would make another.
+    Safe to repeat: the CRM answers a ``bravepos_branch_id`` it already holds
+    with that branch, and links an unclaimed branch of the same name rather
+    than making a second one.
     """
     name = (name or "").strip()
     if not name:
         raise CrmError("A CRM branch needs a name.")
 
-    body = {
-        "name": name,
-        "neighborhood": (neighborhood or "").strip(),
-        "hours_display": (hours_display or "").strip(),
-        "active": bool(active),
-    }
+    body: dict[str, Any] = {"name": name, "active": bool(active)}
+    if bravepos_branch_id:
+        body["bravepos_branch_id"] = str(bravepos_branch_id)
     branch_id = _request(
         "POST", "/branches/", timeout=CREATE_TIMEOUT, json_body=body,
     ).get("branch_id")
@@ -261,9 +247,26 @@ def create_branch(name: str, *, neighborhood: str = "", hours_display: str = "",
     except (TypeError, ValueError):
         raise CrmError(
             "The CRM accepted the branch but didn't say what its id is, so "
-            "there is nothing to link to. Check the CRM and pick the branch "
-            "from the list instead."
+            "there is nothing to link to."
         ) from None
+
+
+def update_branch(crm_branch_id: int, *, name: str | None = None,
+                  active: bool | None = None) -> dict[str, Any]:
+    """Rename the CRM branch and/or switch it on or off.  Only the arguments
+    given are sent.  Returns the CRM's reply (``changed``, ``branch``)."""
+    body: dict[str, Any] = {}
+    if name is not None:
+        name = name.strip()
+        if not name:
+            raise CrmError("A CRM branch needs a name.")
+        body["name"] = name
+    if active is not None:
+        body["active"] = bool(active)
+    if not body:
+        return {"changed": []}
+    return _request("PATCH", f"/branches/{int(crm_branch_id)}/",
+                    timeout=UPDATE_TIMEOUT, json_body=body)
 
 
 # ─── Loyalty ────────────────────────────────────────────────────────────────
