@@ -27,6 +27,11 @@ import { setBusy } from "../lib/otaAutoUpdate";
 import { holdLock } from "../lib/appLock";
 import { useSelfOrderPrinting } from "../lib/useSelfOrderPrinting";
 import { useSuggestions, type Suggestion } from "../lib/useSuggestions";
+import {
+  addOnSlipLines, baseProductId, canAddIn, categoriesByProduct, cleanPicks, lineGross, lineKey,
+  parseAddOnFeed, pickedIn, toOrderItem, unmetCategory,
+  type AddOnCategory, type AddOnPick,
+} from "../lib/addOns";
 import { loadLocalPrinterConfig, loadPackerPrinterConfig, printerForSlip } from "../lib/localPrinterConfig";
 import { listJobs } from "../lib/printerQueue";
 import { AppShell, TopBar, isWideSize, railWidth, useDense } from "../components/AppShell";
@@ -133,6 +138,11 @@ type CartItem = {
   // On a line earning a category free item: the product the cashier picked.
   free_pick?: string;
   suggested?: boolean;
+  // Lines with add-ons (lib/addOns): `product_id` is a key built from the
+  // product and its picks, `base_product_id` the product itself, `add_ons`
+  // the picks (qty per unit of the line). Mapped back before the order POST.
+  base_product_id?: string;
+  add_ons?: AddOnPick[];
 };
 // A preset from the backoffice's Discounts page (GET /discount-types?v=3) —
 // see lib/discountRules for combinations and free items.
@@ -285,6 +295,17 @@ export default function POS() {
   const [activeCat, setActiveCat] = useState<string>("all");
   const [cart, setCart] = useState<CartItem[]>([]);
   const [editItem, setEditItem] = useState<CartItem | null>(null); // cart-item edit modal
+  // Add-on categories from the backoffice (lib/addOns), and the picker: the
+  // product being added (or the cart line being changed) and its categories.
+  const [addOnCats, setAddOnCats] = useState<AddOnCategory[]>([]);
+  const addOnsByProduct = useMemo(() => categoriesByProduct(addOnCats), [addOnCats]);
+  const [addOnPick, setAddOnPick] = useState<{
+    product: Product;
+    cats: AddOnCategory[];
+    suggested?: boolean;
+    /** Set when changing the add-ons of a line already in the cart. */
+    line?: CartItem;
+  } | null>(null);
   // The branch's discount presets, or null when the branch doesn't use them —
   // null keeps the cart-item modal's plain ฿/% box, exactly as before.
   const [discountPresets, setDiscountPresets] = useState<DiscountPreset[] | null>(null);
@@ -451,14 +472,18 @@ export default function POS() {
   const reloadPosData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [catsRes, prodsRes] = await Promise.all([
+      const [catsRes, prodsRes, addOnRes] = await Promise.all([
         apiFetch(`${API}/categories`),
         apiFetch(`${API}/products`),
+        // Fails open: a backend without add-ons (404) or a network blip
+        // leaves the till adding products exactly as before.
+        apiFetch(`${API}/add-on-categories`).catch(() => null),
       ]);
       const cats: Category[] = await catsRes.json();
       const prods: Product[] = await prodsRes.json();
       setCategories(Array.isArray(cats) ? cats : []);
       setProducts(Array.isArray(prods) ? prods : []);
+      setAddOnCats(addOnRes && addOnRes.ok ? parseAddOnFeed(await safeJson<unknown>(addOnRes, null)) : []);
     } catch (e) {
       console.error("Load failed", e);
     } finally {
@@ -530,14 +555,15 @@ export default function POS() {
   // common/order-level discount). A line discount is clamped to its line total.
   // A promotion's free item is not on the bill (it only leaves stock), so it
   // counts toward neither figure.
+  // A line's gross includes its add-ons (lib/addOns `lineGross`).
   const subtotal = useMemo(
-    () => cart.reduce((s, i) => (isFreeLine(i) ? s : s + i.price * i.qty), 0),
+    () => cart.reduce((s, i) => (isFreeLine(i) ? s : s + lineGross(i)), 0),
     [cart]
   );
   const discountAmount = useMemo(
     () =>
       cart.reduce(
-        (s, i) => (isFreeLine(i) ? s : s + Math.min(i.discount || 0, i.price * i.qty)),
+        (s, i) => (isFreeLine(i) ? s : s + Math.min(i.discount || 0, lineGross(i))),
         0,
       ),
     [cart]
@@ -560,7 +586,7 @@ export default function POS() {
   // problem here shows no chips and nothing else.  A branch with the feature
   // switched off gets an empty list from the server, so nothing renders.
   const cartProductIds = useMemo(
-    () => cart.map((i) => i.real_product_id || i.product_id),
+    () => cart.map((i) => i.real_product_id || baseProductId(i)),
     [cart],
   );
   const suggestions = useSuggestions(
@@ -574,27 +600,69 @@ export default function POS() {
   // a cashier who taps the chip and then bumps the qty on the cart line has
   // still opened that line from a suggestion, and erasing the attribution there
   // would quietly under-count the feature.
-  const addToCart = useCallback((p: Product, opts: { suggested?: boolean } = {}) => {
+  //
+  // A product with add-on categories opens the add-on picker first; the
+  // picker calls back here with ``opts.addOns`` (possibly empty).  The line
+  // is keyed by product + picks (lib/addOns), so the same picks merge into
+  // one line and different picks get their own.
+  const addToCart = useCallback((
+    p: Product,
+    opts: { suggested?: boolean; addOns?: AddOnPick[] } = {},
+  ) => {
+    const cats = addOnsByProduct.get(p.id);
+    if (cats?.length && !opts.addOns) {
+      setAddOnPick({ product: p, cats, suggested: opts.suggested });
+      return;
+    }
+    const picks = cleanPicks(opts.addOns || []);
+    const key = lineKey(p.id, picks);
     commitCart((c) => {
-      const ex = c.find((i) => i.product_id === p.id);
+      const ex = c.find((i) => i.product_id === key);
       if (ex)
         return c.map((i) =>
-          i.product_id === p.id
+          i.product_id === key
             ? { ...i, qty: i.qty + 1, suggested: i.suggested || opts.suggested }
             : i,
         );
       return [
         ...c,
         {
-          product_id: p.id,
+          product_id: key,
           name: p.name,
           price: p.price,
           qty: 1,
+          ...(picks.length ? { base_product_id: p.id, add_ons: picks } : {}),
           ...(opts.suggested ? { suggested: true } : {}),
         },
       ];
     });
-  }, [commitCart]);
+  }, [commitCart, addOnsByProduct]);
+
+  // Change the add-ons of a line already in the cart.  Its discount comes
+  // off (it was worked out on the old line); if another line already has
+  // these picks, the two merge.
+  const replaceAddOns = (line: CartItem, addOns: AddOnPick[]) => {
+    const pid = baseProductId(line);
+    const picks = cleanPicks(addOns);
+    const key = lineKey(pid, picks);
+    commitCart((c) => {
+      const rest = c.filter((i) => i.product_id !== line.product_id && i.free_of !== line.product_id);
+      const ex = rest.find((i) => i.product_id === key);
+      if (ex) return rest.map((i) => (i === ex ? { ...i, qty: i.qty + line.qty } : i));
+      const idx = c.findIndex((i) => i.product_id === line.product_id);
+      const next: CartItem = {
+        product_id: key,
+        name: line.name,
+        price: line.price,
+        qty: line.qty,
+        ...(picks.length ? { base_product_id: pid, add_ons: picks } : {}),
+        ...(line.suggested ? { suggested: true } : {}),
+      };
+      const out = [...rest];
+      out.splice(Math.min(idx, out.length), 0, next);
+      return out;
+    });
+  };
 
   const addSuggestion = useCallback(
     (s: Suggestion) => {
@@ -711,7 +779,9 @@ export default function POS() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          items: cart.filter((i) => !isFreeLine(i)).map(({ free_pick, ...i }) => i),
+          // A line with add-ons goes back to its real product, its picks in
+          // `add_ons` (lib/addOns `toOrderItem`).
+          items: cart.filter((i) => !isFreeLine(i)).map(({ free_pick, ...i }) => toOrderItem(i)),
           // A promotion's free items: not on the bill, only taken out of stock.
           // The line is keyed by a made-up id; the real product goes here.
           free_items: cart.filter(isFreeLine).map((i) => ({
@@ -788,11 +858,11 @@ export default function POS() {
           // the cashier's actually-selected branch.  Override with the
           // active branch so receipts carry the correct location.
           if (activeBranchName) shop.branch = activeBranchName;
-          const slipLine = (c: (typeof cart)[number]) => ({
-            name: c.name,
-            qty: c.qty,
-            price: isFreeLine(c) ? 0 : c.price,
-          });
+          // A line, then its add-ons indented under it (lib/addOns).
+          const slipLines = (c: (typeof cart)[number]) => [
+            { name: c.name, qty: c.qty, price: isFreeLine(c) ? 0 : c.price },
+            ...addOnSlipLines(c),
+          ];
           const receipt = {
             order_number: order.order_number,
             // Server-assigned, per branch per day.  Previously the receipt
@@ -803,7 +873,7 @@ export default function POS() {
             source: order.receipt_order_type,
             // This branch's RD machine number; blank omits the POS ID line.
             branch_pos_id: order.branch_pos_id || "",
-            items: cart.filter((c) => !isFreeLine(c)).map(slipLine),
+            items: cart.filter((c) => !isFreeLine(c)).flatMap(slipLines),
             subtotal,
             discount_amount: discountAmount,
             vat_amount: Number(order.vat_amount) || 0,
@@ -824,7 +894,7 @@ export default function POS() {
             const packerCfg = await loadPackerPrinterConfig();
             results.push(await printReceipt(
               printerForSlip("packer", cfg, packerCfg),
-              { ...receipt, doc_type: "packer" as const, items: cart.map(slipLine) },
+              { ...receipt, doc_type: "packer" as const, items: cart.flatMap(slipLines) },
               shop,
             ));
           }
@@ -1469,14 +1539,40 @@ export default function POS() {
         total={total}
         itemsCount={cart.length}
         cartCount={cartCount}
-        basket={cart.map((i) => ({ product: i.name, quantity: i.qty }))}
+        basket={cart.flatMap((i) => [
+          { product: i.name, quantity: i.qty },
+          ...addOnSlipLines(i).map((a) => ({ product: `+ ${a.name}`, quantity: a.qty })),
+        ])}
         onClose={() => setShowPayment(false)}
         onPay={handlePaySuccess}
       />
+      {addOnPick ? (
+        <AddOnPickerModal
+          pick={addOnPick}
+          onClose={() => setAddOnPick(null)}
+          onConfirm={(picks) => {
+            const p = addOnPick;
+            setAddOnPick(null);
+            if (p.line) replaceAddOns(p.line, picks);
+            else addToCart(p.product, { suggested: p.suggested, addOns: picks });
+          }}
+        />
+      ) : null}
       <CartItemModal
         item={editItem}
         presets={discountPresets}
         cart={cart}
+        addOnCats={editItem ? addOnsByProduct.get(baseProductId(editItem)) : undefined}
+        onEditAddOns={(line) => {
+          const cats = addOnsByProduct.get(baseProductId(line));
+          if (!cats?.length) return;
+          setEditItem(null);
+          setAddOnPick({
+            product: { id: baseProductId(line), name: line.name, price: line.price } as Product,
+            cats,
+            line,
+          });
+        }}
         onClose={() => setEditItem(null)}
         onSave={(pid, qty, discount, choice) => {
           applyItemEdit(pid, qty, discount, choice);
@@ -2244,6 +2340,13 @@ function CartSidebar({
               <Text style={styles.crowName} numberOfLines={2}>
                 {item.name}
               </Text>
+              {/* Add-ons: one short line each, priced per unit of the line. */}
+              {(item.add_ons || []).map((a) => (
+                <Text key={a.add_on_id} style={styles.crowAddOn} numberOfLines={1}
+                      testID={`cart-item-addon-${a.add_on_id}`}>
+                  {`+ ${a.qty > 1 ? `${a.qty}× ` : ""}${a.name}${a.price ? ` ${THB(a.price * a.qty)}` : ""}`}
+                </Text>
+              ))}
               {/* One secondary line, not two. A discount is the thing worth
                   saying; the unit price only earns the space when there is no
                   discount to report. */}
@@ -2284,7 +2387,7 @@ function CartSidebar({
             <Money style={[styles.crowLine, stacked && { width: "auto" }]}>
               {isFreeLine(item)
                 ? tr("pos.discount_free")
-                : THB(item.price * item.qty - (item.discount || 0))}
+                : THB(lineGross(item) - (item.discount || 0))}
             </Money>
 
             <TouchableOpacity
@@ -3653,6 +3756,148 @@ function PaymentModal({
   );
 }
 
+// ---- Add-on picker ----
+// Opens when a product with add-on categories is tapped (or a line's Add-ons
+// row is pressed).  One section per category; a category that allows only
+// one pick behaves like radio buttons, the rest use + / −.  Required
+// categories come first, and Add stays off until every minimum is met.  Picks are per unit of the line.
+function AddOnPickerModal({
+  pick,
+  onClose,
+  onConfirm,
+}: {
+  pick: { product: Product; cats: AddOnCategory[]; line?: CartItem };
+  onClose: () => void;
+  onConfirm: (picks: AddOnPick[]) => void;
+}) {
+  useT();
+  // Mounted only while open, so each opening starts from the line's picks.
+  const [picks, setPicks] = useState<AddOnPick[]>(
+    () => (pick.line?.add_ons || []).map((a) => ({ ...a })),
+  );
+
+  const qtyOf = (id: string) => picks.find((p) => p.add_on_id === id)?.qty || 0;
+  const setQtyOf = (cat: AddOnCategory, id: string, qty: number) => {
+    const a = cat.add_ons.find((x) => x.id === id)!;
+    setPicks((cur) => {
+      // A one-pick category: choosing one replaces the other.
+      let next = cat.max_select === 1 && qty > 0
+        ? cur.filter((p) => !cat.add_ons.some((x) => x.id === p.add_on_id))
+        : cur.filter((p) => p.add_on_id !== id);
+      if (qty > 0) next = [...next, { add_on_id: id, name: a.name, price: a.price, qty }];
+      return next;
+    });
+  };
+  // Required categories first (as Toast / Square prompt them), otherwise the
+  // backoffice order; Array.sort is stable.
+  const cats = [...pick.cats].sort((a, b) => Number(b.min_select > 0) - Number(a.min_select > 0));
+  const unmet = unmetCategory(cats, picks);
+  const unit = pick.product.price + picks.reduce((s, p) => s + p.price * p.qty, 0);
+  const rule = (c: AddOnCategory) =>
+    c.min_select > 0
+      ? c.max_select && c.max_select !== c.min_select
+        ? tr("pos.add_ons_required_range", { min: c.min_select, max: c.max_select })
+        : tr("pos.add_ons_required", { n: c.min_select })
+      : c.max_select
+        ? tr("pos.add_ons_up_to", { n: c.max_select })
+        : tr("pos.add_ons_optional");
+
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.overlay}>
+        <View style={[styles.itemModal, { maxWidth: 520, maxHeight: "90%" }]} testID="addon-picker">
+          <View style={styles.modalHeader}>
+            <TouchableOpacity onPress={onClose} testID="addon-picker-close">
+              <Ionicons name="chevron-back" size={26} color={C.brand} />
+            </TouchableOpacity>
+            <Text style={styles.modalTitle} numberOfLines={1}>
+              {pick.product.name}
+            </Text>
+            <View style={{ width: 26 }} />
+          </View>
+          <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 8 }}>
+            {cats.map((cat) => {
+              const full = !canAddIn(cat, picks);
+              const one = cat.max_select === 1;
+              return (
+                <View key={cat.id} style={styles.addOnSection}>
+                  <View style={styles.addOnSectionHead}>
+                    <Text style={styles.addOnSectionTitle} numberOfLines={1}>{cat.name}</Text>
+                    <Text
+                      style={[styles.addOnRule, cat.min_select > 0 && pickedIn(cat, picks) < cat.min_select && { color: C.danger }]}
+                    >
+                      {rule(cat)}
+                    </Text>
+                  </View>
+                  {cat.add_ons.map((a) => {
+                    const q = qtyOf(a.id);
+                    const price = a.price ? `+${THB(a.price)}` : tr("pos.discount_free");
+                    if (one) {
+                      return (
+                        <TouchableOpacity
+                          key={a.id}
+                          style={[styles.discOption, q > 0 && styles.discOptionOn]}
+                          onPress={() => setQtyOf(cat, a.id, q > 0 && cat.min_select === 0 ? 0 : 1)}
+                          testID={`addon-option-${a.id}`}
+                        >
+                          <Text style={[styles.discOptionText, { flex: 1 }, q > 0 && { color: C.brand }]} numberOfLines={2}>
+                            {a.name}
+                          </Text>
+                          <Text style={styles.discOptionDetail}>{price}</Text>
+                          {q > 0 && <Ionicons name="checkmark" size={18} color={C.brand} style={{ marginLeft: 8 }} />}
+                        </TouchableOpacity>
+                      );
+                    }
+                    return (
+                      <View key={a.id} style={[styles.discOption, q > 0 && styles.discOptionOn]}>
+                        <Text style={[styles.discOptionText, { flex: 1 }, q > 0 && { color: C.brand }]} numberOfLines={2}>
+                          {a.name}
+                        </Text>
+                        <Text style={[styles.discOptionDetail, { marginRight: 10 }]}>{price}</Text>
+                        <View style={styles.itemStepper}>
+                          <TouchableOpacity
+                            style={[styles.itemStepBtn, q === 0 && { opacity: 0.35 }]}
+                            disabled={q === 0}
+                            onPress={() => setQtyOf(cat, a.id, q - 1)}
+                            testID={`addon-dec-${a.id}`}
+                          >
+                            <Ionicons name="remove" size={18} color={C.ink} />
+                          </TouchableOpacity>
+                          <Text style={styles.itemStepVal}>{q}</Text>
+                          <TouchableOpacity
+                            style={[styles.itemStepBtn, full && { opacity: 0.35 }]}
+                            disabled={full}
+                            onPress={() => setQtyOf(cat, a.id, q + 1)}
+                            testID={`addon-inc-${a.id}`}
+                          >
+                            <Ionicons name="add" size={18} color={C.ink} />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              );
+            })}
+          </ScrollView>
+          <TouchableOpacity
+            style={[styles.doneBtn, unmet && { opacity: 0.45 }]}
+            disabled={!!unmet}
+            onPress={() => onConfirm(cleanPicks(picks))}
+            testID="addon-picker-confirm"
+          >
+            <Text style={styles.doneBtnText}>
+              {unmet
+                ? tr("pos.add_ons_choose_from", { name: unmet.name })
+                : `${pick.line ? tr("pos.add_ons_save") : tr("pos.add_ons_add")} · ${THB(unit)}`}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 // ---------- Cart Item Modal (per-line quantity + discount) ----------
 // With `presets` null (the branch doesn't use discount presets) this is the
 // plain ฿/% discount box. With presets it is a dropdown of the backoffice's
@@ -3662,6 +3907,8 @@ function CartItemModal({
   item,
   presets,
   cart,
+  addOnCats,
+  onEditAddOns,
   onClose,
   onSave,
   onRemove,
@@ -3669,6 +3916,9 @@ function CartItemModal({
   item: CartItem | null;
   presets: DiscountPreset[] | null;
   cart: CartItem[];
+  /** The add-on categories of this line's product; the Add-ons row shows only with some. */
+  addOnCats?: AddOnCategory[];
+  onEditAddOns: (line: CartItem) => void;
   onClose: () => void;
   onSave: (pid: string, qty: number, discount: number, choice: DiscountChoice) => void;
   onRemove: (pid: string) => void;
@@ -3762,11 +4012,11 @@ function CartItemModal({
       // Only once the rest of the combination is in the cart: offering one
       // the cashier can't complete would just be a dead entry.
       return (
-        p.conditions!.some((r) => r.product_ids.includes(item.product_id)) &&
+        p.conditions!.some((r) => r.product_ids.includes(baseProductId(item))) &&
         comboSetsWith(cartNow, p, item.product_id) > 0
       );
     }
-    return p.all_products || p.product_ids.includes(item.product_id);
+    return p.all_products || p.product_ids.includes(baseProductId(item));
   });
   const preset = offered.find((p) => p.id === choiceId);
   // The search narrows the presets only: "No discount" and "Other" stay put,
@@ -3775,7 +4025,8 @@ function CartItemModal({
   const shown = needle ? offered.filter((p) => p.name.toLowerCase().includes(needle)) : offered;
   const isOther = !usingPresets || choiceId === DISCOUNT_OTHER;
 
-  const gross = item.price * qty;
+  // Add-ons are part of the line (lib/addOns).
+  const gross = lineGross({ ...item, qty });
   const entered = Math.max(0, parseFloat(disc) || 0);
   // Resolve the choice into an absolute ฿ amount (the cart stores ฿).
   let discAmount: number;
@@ -3978,6 +4229,24 @@ function CartItemModal({
               </TouchableOpacity>
             </View>
           </View>
+
+          {addOnCats?.length ? (
+            <TouchableOpacity
+              style={styles.itemRow}
+              onPress={() => onEditAddOns(item)}
+              testID="item-modal-addons"
+            >
+              <Text style={styles.itemRowLabel}>{tr("pos.add_ons")}</Text>
+              <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 1, marginLeft: 12 }}>
+                <Text style={styles.discOptionDetail} numberOfLines={2}>
+                  {item.add_ons?.length
+                    ? item.add_ons.map((a) => (a.qty > 1 ? `${a.qty}× ${a.name}` : a.name)).join(", ")
+                    : tr("pos.add_ons_none")}
+                </Text>
+                <Ionicons name="chevron-forward" size={18} color={C.ink3} style={{ marginLeft: 6 }} />
+              </View>
+            </TouchableOpacity>
+          ) : null}
 
           {usingPresets ? (
             <>
@@ -4747,7 +5016,7 @@ function ParkedOrdersModal({
                   <Text style={styles.parkLabel}>{item.name}</Text>
                   <Text style={styles.parkSub}>
                     {item.items.length} {tr("pos.item_s")}{" "}
-                    {THB(item.items.reduce((s, i) => s + i.price * i.qty, 0))}
+                    {THB(item.items.reduce((s, i) => s + lineGross(i), 0))}
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -5100,6 +5369,11 @@ const styles = StyleSheet.create({
   },
   crowUnit: { fontSize: 13, color: C.ink2Soft, marginTop: 4 },
   crowDisc: { fontSize: 12.5, color: C.ok, marginTop: 3 },
+  crowAddOn: { fontSize: 12.5, color: C.ink2, marginTop: 2 },
+  addOnSection: { paddingHorizontal: 16, paddingTop: 14 },
+  addOnSectionHead: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", marginBottom: 8 },
+  addOnSectionTitle: { fontSize: 15, fontWeight: "700", color: C.ink, flexShrink: 1 },
+  addOnRule: { fontSize: 12.5, color: C.ink2Soft, marginLeft: 10 },
   qty: {
     flexDirection: "row",
     alignItems: "center",

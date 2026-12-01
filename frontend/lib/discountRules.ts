@@ -96,7 +96,13 @@ export function presetDetails(
 export function billBeforeDiscounts(lines: DiscountLine[]): number {
   return lines
     .filter((l) => !l.free_of)
-    .reduce((s, l) => s + l.price * l.qty, 0);
+    // Add-ons are on the bill, so they count toward a minimum order.  (The
+    // sum lib/addOns `lineGross` makes, inlined: the node tests load this
+    // file on its own and cannot follow an extensionless import.)
+    .reduce(
+      (s, l) => s + (l.price + (l.add_ons || []).reduce((a, x) => a + x.price * x.qty, 0)) * l.qty,
+      0,
+    );
 }
 
 /** Does the bill reach `p`'s minimum order (if it has one)? */
@@ -114,6 +120,10 @@ export type DiscountLine = {
   discount_reason?: string;
   /** Set on a free-item line: the real product, since `product_id` is a key. */
   real_product_id?: string;
+  /** Set on a line with add-ons (lib/addOns): the real product, since `product_id` is a key. */
+  base_product_id?: string;
+  /** The line's add-ons (lib/addOns AddOnPick). Promotions discount the product price only. */
+  add_ons?: { price: number; qty: number }[];
   /** Set on a free-item line: the `product_id` of the line that earned it. */
   free_of?: string;
   /** A free item given by a promotion — kept off the bill, stock only. */
@@ -173,9 +183,12 @@ export function matchCombo(
   const rows = combo.conditions || [];
   if (!rows.length) return { perLine, sets: 0 };
 
-  const avail = new Map<string, { price: number; left: number }>();
+  // Keyed by line (`product_id`), matched on the real product: one product
+  // can sit on several lines when they carry different add-ons.
+  const avail = new Map<string, { price: number; left: number; pid: string }>();
   for (const l of lines) {
-    if (eligible(l, combo.id) && l.qty > 0) avail.set(l.product_id, { price: l.price, left: l.qty });
+    if (eligible(l, combo.id) && l.qty > 0)
+      avail.set(l.product_id, { price: l.price, left: l.qty, pid: l.base_product_id || l.product_id });
   }
 
   // Fill one row from what is left, most expensive units first, into `take`.
@@ -183,8 +196,8 @@ export function matchCombo(
   const fill = (row: { product_ids: string[]; min_qty: number }, take: Map<string, number>) => {
     let need = Math.max(1, row.min_qty || 1);
     const got = new Map<string, number>();
-    const candidates = row.product_ids
-      .filter((pid) => avail.has(pid))
+    const candidates = [...avail.keys()]
+      .filter((key) => row.product_ids.includes(avail.get(key)!.pid))
       .sort((a, b) => avail.get(b)!.price - avail.get(a)!.price);
     for (const pid of candidates) {
       if (need === 0) break;

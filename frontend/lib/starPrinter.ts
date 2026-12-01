@@ -91,7 +91,9 @@ export type ReceiptOrder = {
   // ``Order.receipt_order_type`` — the order type at the top of the slip, which
   // tells orders apart on a shared queue.  Blank prints no line.
   source?: string;
-  items: Array<{ name: string; qty: number; price: number }>;
+  // ``addon``: an add-on chosen on the line above it (lib/addOns).  Printed
+  // indented under it and not counted as an item.
+  items: Array<{ name: string; qty: number; price: number; addon?: boolean }>;
   // ``subtotal`` is the gross sum of items BEFORE any discount.  ``total``
   // is the net the customer pays AFTER discount.  ``discount_amount`` is
   // the difference — rendered as its own line on the receipt so the

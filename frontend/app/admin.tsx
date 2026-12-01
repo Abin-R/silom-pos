@@ -1893,7 +1893,11 @@ function TransactionDetail({
     // The RD machine number of the branch this bill was rung up at — not the
     // shop-wide Settings value, which is one number for every branch.
     branch_pos_id: order.branch_pos_id || "",
-    items: order.items.map((it: any) => ({ name: it.name, qty: it.qty, price: it.price })),
+    // ``parent_id`` marks an add-on line (the server sends it right after
+    // its line); it prints indented under it.
+    items: order.items.map((it: any) => ({
+      name: it.name, qty: it.qty, price: it.price, ...(it.parent_id ? { addon: true } : {}),
+    })),
     subtotal: Number(order.subtotal) || 0,
     discount_amount: Number(order.discount_amount) || 0,
     total: order.total,
@@ -2106,8 +2110,22 @@ function TransactionDetail({
           </Text>
         )}
 
-        <Text style={styles.tdHeading}>{order.items.length} {order.items.length === 1 ? tr("common.item") : tr("common.items")}</Text>
+        {(() => {
+          // Add-on lines (``parent_id``) are extras on the line above, not items.
+          const n = order.items.filter((it: any) => !it.parent_id).length;
+          return <Text style={styles.tdHeading}>{n} {n === 1 ? tr("common.item") : tr("common.items")}</Text>;
+        })()}
         {order.items.map((it: any, i: number) => {
+          if (it.parent_id) {
+            return (
+              <View key={i} style={[styles.tdItemRow, { paddingLeft: 52 }]} testID={`td-addon-${i}`}>
+                <View style={styles.tdItemMid}>
+                  <Text style={styles.tdItemSub}>{`+ ${it.name}${it.qty > 1 ? ` ×${it.qty}` : ""}`}</Text>
+                </View>
+                <Text style={styles.tdItemSub}>{THB((Number(it.price) || 0) * (Number(it.qty) || 0))}</Text>
+              </View>
+            );
+          }
           const ref = it.product_id ? productMap[it.product_id] : undefined;
           const img = ref?.image;
           return (
@@ -6188,7 +6206,6 @@ function SettingsView({
     { key: "Sync", labelKey: "admin.sync", icon: "sync", color: "#06B6D4" },
     { key: "Loyalty", labelKey: "admin.loyalty", icon: "star", color: "#EAB308" },
     { key: "Suggestions", labelKey: "admin.suggestions", icon: "sparkles", color: "#0EA5E9" },
-    { key: "Add-ons", labelKey: "admin.add_ons", icon: "extension-puzzle", color: "#14B8A6" },
   ];
   // Must match a `sections` entry exactly — the panel below dispatches on this
   // string, so a name that isn't in the list renders the "not built yet"
