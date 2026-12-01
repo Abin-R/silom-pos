@@ -1045,9 +1045,9 @@ def _reward_ids(raw) -> list[int]:
 def crm_member(request):
     """The loyalty panel for a customer the cashier has just picked.
 
-    POST, not GET, because it can *create*: a customer the CRM has never seen
-    is signed up here, which is what makes the till's own customer list the
-    front door to the programme.
+    Read-only: a customer the CRM has never seen is answered ``member: null,
+    not_member: true`` and is not signed up (2026-12-01).  Still a POST so
+    older tills keep working.
 
     ``{"enabled": false}`` is the ordinary answer for a branch outside the
     rollout or a customer with no phone number, and the till draws nothing for
@@ -1116,10 +1116,7 @@ def crm_viewer_link(request):
         # the people in it never joined the loyalty programme.  Caught *before*
         # CrmError because it is one — a 502 here would tell an admin to retry
         # something that will never work, and they would keep retrying it.
-        # Deliberately not registered on the spot the way the till's member
-        # lookup does: that happens mid-sale with the customer at the counter,
-        # whereas enrolling somebody because an admin opened their profile is a
-        # side effect nobody asked for.
+        # Not registered: the POS never signs anyone up to the CRM.
         return Response({'enabled': False, 'reason': 'not_a_member'})
     except crm.CrmError as exc:
         return Response({'enabled': True, 'error': str(exc)},
@@ -1335,7 +1332,8 @@ def orders_list_create(request):
     # sale is committed and the customer has paid, so nothing about a marketing
     # system may change what this endpoint returns.  Off at every branch until
     # it is linked to a CRM shop and in CRM_BRANCHES — see bravepos.loyalty.
-    loyalty.record_sale(order, _reward_ids(payload.get('crm_reward_ids')))
+    # One reward per bill (2026-12-01): anything past the first is dropped.
+    loyalty.record_sale(order, _reward_ids(payload.get('crm_reward_ids'))[:1])
     # A hand-entered ("Other") discount is reported to SeaTalk.  Same footing
     # as the CRM call above: after the sale, off the request thread, unable to
     # raise.  Does nothing unless the branch has discount types switched on.

@@ -26,6 +26,10 @@ The customer is identified by phone number and nothing else.  A POS customer
 row with no phone simply has no loyalty: it is not an error and the till shows
 no reward panel for them.
 
+**The POS only reads the CRM** (2026-12-01): it never signs a customer up.  A
+phone the CRM does not know earns no points and has no rewards; the customer
+joins through the CRM's own app.
+
 Where the calls sit in a sale
 -----------------------------
 ``member_for_customer`` runs when the cashier picks a customer — early, while
@@ -50,12 +54,6 @@ from typing import Any
 from . import crm
 
 logger = logging.getLogger("bravepos")
-
-# POS gender values → the five the CRM accepts.  "unspecified" is deliberately
-# absent: the CRM has ``prefer_not_to_say``, but that is the customer declining
-# to answer, and ours means nobody was asked.  Unmapped values are dropped, not
-# guessed — the CRM refuses the whole registration over a bad one.
-_GENDER = {"male": "male", "female": "female"}
 
 
 def enabled_for(branch) -> bool:
@@ -123,7 +121,28 @@ def _reward(row: dict[str, Any], *, redeemable: bool) -> dict[str, Any]:
         # exactly that reason.  Null on every voucher live today; the feature
         # is new, so this path has never carried a real value yet.
         "min_order_amount": _threshold(row.get("min_order_amount")),
+        # What the reward is worth, so the till can put it on the bill:
+        # "free" (a free item, named only in the title — the cashier picks the
+        # product), "fixed" (baht off) or "percent" (per cent off, capped at
+        # ``max_discount_amount``).  Anything the CRM adds later that we do
+        # not know comes through as "other" and changes no price.
+        "kind": _kind(row),
+        "discount_value": _threshold(row.get("discount_value")),
+        "max_discount_amount": _threshold(row.get("max_discount_amount")),
     }
+
+
+def _kind(row: dict[str, Any]) -> str:
+    """The CRM's voucher_type/discount_type pair, as one word for the till."""
+    voucher_type = str(row.get("voucher_type") or "").strip().lower()
+    discount_type = str(row.get("discount_type") or "").strip().lower()
+    if voucher_type == "basic":
+        return "free"
+    if voucher_type == "discount" and discount_type == "fixed":
+        return "fixed"
+    if voucher_type == "discount" and discount_type.startswith("percent"):
+        return "percent"
+    return "other"
 
 
 def _rewards(member: dict[str, Any]) -> list[dict[str, Any]]:
@@ -153,18 +172,16 @@ def _summary(member: dict[str, Any]) -> dict[str, Any]:
 
 
 def member_for_customer(branch, customer) -> dict[str, Any]:
-    """The loyalty panel for one chosen customer, signing them up if needed.
+    """The loyalty panel for one chosen customer.  Read-only.
 
     Returns a dict the till renders directly.  ``enabled`` False means "show
     nothing" and is the answer for every ordinary reason a customer has no
     loyalty — the branch is not in the rollout, the customer has no phone on
     file — so the app has one thing to check and no error states to design for.
 
-    A number the CRM has never seen is registered on the spot, which is what
-    makes the till's own customer list the front door to the programme.  That
-    is safe to repeat: an existing membership comes back untouched.  It is
-    *not* safe to do with a made-up name, which is why a nameless customer row
-    is left alone rather than signed up as one.
+    A number the CRM has never seen is **not** signed up (since 2026-12-01 —
+    the till only reads the CRM).  The answer is ``member: None`` with
+    ``not_member: True``, and the till says the customer is not a member.
 
     Raises :class:`crm.CrmError` — unlike the sale-time calls below, this one
     reports upward.  It runs before any money has moved, the caller is a view
@@ -184,30 +201,12 @@ def member_for_customer(branch, customer) -> dict[str, Any]:
 
     body = crm.lookup_member(phone)
     member = body.get("member")
-    created = False
 
     if not isinstance(member, dict):
-        name = (getattr(customer, "name", "") or "").strip()
-        if not name:
-            return {"enabled": False, "reason": "no_name"}
-        reply = crm.register_member(
-            phone, name,
-            email=(getattr(customer, "email", "") or "").strip(),
-            birthday=(customer.birth_date.isoformat()
-                      if getattr(customer, "birth_date", None) else ""),
-            gender=_GENDER.get(getattr(customer, "gender", "") or "", ""),
-        )
-        member = reply.get("member")
-        created = bool(reply.get("created"))
-        if not isinstance(member, dict):
-            # Registered, but the CRM did not hand the membership back.  The
-            # customer is a member now and will look up fine next time; there
-            # is just nothing to draw this time round.
-            return {"enabled": True, "created": created, "member": None, "rewards": []}
+        return {"enabled": True, "not_member": True, "member": None, "rewards": []}
 
     return {
         "enabled": True,
-        "created": created,
         # Echo the CRM's normalised form rather than what the shop holds, so
         # the till shows the number the loyalty programme actually knows.
         "phone": body.get("phone_number") or phone,
@@ -311,18 +310,13 @@ def record_sale(order, reward_ids: list[int] | None = None) -> None:
         )
 
     try:
-        try:
-            reply = _file()
-        except crm.MemberNotFound:
-            # The customer was never looked up at the till (loyalty was
-            # switched on mid-basket, or the lookup failed), so sign them up
-            # from the row we hold and file once more.  A membership needs a
-            # name; without one there is nobody to file this against.
-            name = (order.customer_name or "").strip()
-            if not name:
-                return
-            crm.register_member(phone, name)
-            reply = _file()
+        reply = _file()
+    except crm.MemberNotFound:
+        # Not a member, and the till does not sign anyone up: nothing to earn
+        # points on.  Ordinary, so not a warning.
+        logger.info("CRM loyalty: order %s not filed — %s is not a member",
+                    order.order_number, phone)
+        return
     except crm.CrmError as exc:
         # The sale is already saved and the customer has already paid.  Losing
         # the points is a bad afternoon; losing the bill is a bad day.

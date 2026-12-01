@@ -25,10 +25,12 @@
  *     So the backend marks each reward `redeemable` and only those get a
  *     control — the rest are shown as information.
  *
- * Ticking a reward changes no price. It records that this bill consumed a
- * voucher the customer had already redeemed themselves, which the CRM
- * confirms when the sale is filed. Whatever the reward is worth was handed
- * over at the counter, not discounted off the total.
+ * One reward per bill, and it goes on the bill (2026-12-01): a baht or per-cent
+ * reward is taken off the total (`rewardDiscount`, spread over the lines by
+ * `spreadDiscount`), and a free-item reward puts the product the cashier picks
+ * in the cart at no charge. The CRM also confirms the voucher when the sale is
+ * filed. A reward and a shop promotion never share a bill — pos.tsx enforces
+ * that.
  *
  * The panel is a summary and stays one. "How many points do I have?" is
  * answered by `openViewer`, which asks the backend for a short-lived link and
@@ -40,6 +42,8 @@ import * as WebBrowser from "expo-web-browser";
 import { apiFetch, safeJson } from "./api";
 import { C } from "./theme";
 import { whileAway } from "./appLock";
+
+export { rewardDiscount, spreadDiscount } from "./crmReward";
 
 export type LoyaltyReward = {
   id: number;
@@ -61,7 +65,20 @@ export type LoyaltyReward = {
    * over and only finds out later that nothing recorded it.
    */
   min_order_amount: number | null;
+  /**
+   * What the reward is worth. "free": a free item named only in the title, so
+   * the cashier picks the product. "fixed": `discount_value` baht off.
+   * "percent": `discount_value` per cent off, at most `max_discount_amount`.
+   * "other": something the till does not understand — it changes no price.
+   * Absent from a backend older than 2026-12-01, which reads as "other".
+   */
+  kind?: "free" | "fixed" | "percent" | "other";
+  discount_value?: number | null;
+  max_discount_amount?: number | null;
 };
+
+/** The product a free-item reward is taken as. */
+export type FreePick = { id: string; name: string; price: number };
 
 export type LoyaltyMember = {
   id: number;
@@ -85,19 +102,34 @@ export type LoyaltyState =
   | { status: "off" }
   | { status: "loading" }
   | { status: "error" }
-  | { status: "ready"; member: LoyaltyMember | null; rewards: LoyaltyReward[] };
+  | {
+      status: "ready";
+      member: LoyaltyMember | null;
+      rewards: LoyaltyReward[];
+      /** The CRM does not know this phone number. The till never signs anyone
+       *  up, so there are no points and no rewards on this bill. */
+      notMember?: boolean;
+    };
 
 type ApiReply = {
   enabled?: boolean;
+  not_member?: boolean;
   member?: LoyaltyMember | null;
   rewards?: LoyaltyReward[];
 };
 
 export type Loyalty = {
   state: LoyaltyState;
-  /** Ids of the rewards the cashier ticked; sent with the order as `crm_reward_ids`. */
+  /** The ticked reward's id, or nothing — one reward per bill. Sent with the
+   *  order as `crm_reward_ids`. */
   selected: number[];
+  /** Tick a reward (replacing any other), or untick the one that is ticked. */
   toggle: (rewardId: number) => void;
+  /** The ticked reward itself, when there is one. */
+  reward: LoyaltyReward | null;
+  /** The product a free-item reward is taken as; null until the cashier picks. */
+  freePick: FreePick | null;
+  setFreePick: (p: FreePick | null) => void;
   /**
    * Ask the CRM again for the same customer.
    *
@@ -287,6 +319,7 @@ export function useLoyalty(
 ): Loyalty {
   const [state, setState] = useState<LoyaltyState>({ status: "off" });
   const [selected, setSelected] = useState<number[]>([]);
+  const [freePick, setFreePick] = useState<FreePick | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -303,6 +336,7 @@ export function useLoyalty(
   // stale list this button exists to fix.
   useEffect(() => {
     setSelected([]);
+    setFreePick(null);
   }, [customerId]);
 
   // Whether the next run is a manual refresh rather than a first look. A ref,
@@ -343,7 +377,12 @@ export function useLoyalty(
         const rewards = Array.isArray(body.rewards) ? body.rewards : [];
         setState(
           body.enabled
-            ? { status: "ready", member: body.member ?? null, rewards }
+            ? {
+                status: "ready",
+                member: body.member ?? null,
+                rewards,
+                notMember: !!body.not_member,
+              }
             : { status: "off" },
         );
         // Drop ticks for anything the CRM no longer offers. Between the first
@@ -366,10 +405,11 @@ export function useLoyalty(
     })();
   }, [allowed, customerId, attempt]);
 
+  // One reward per bill: ticking one replaces whatever was ticked, and the
+  // product picked for a free-item reward goes with the reward it was for.
   const toggle = useCallback((rewardId: number) => {
-    setSelected((ids) =>
-      ids.includes(rewardId) ? ids.filter((i) => i !== rewardId) : [...ids, rewardId],
-    );
+    setSelected((ids) => (ids.includes(rewardId) ? [] : [rewardId]));
+    setFreePick(null);
   }, []);
 
   const refresh = useCallback(() => {
@@ -379,10 +419,18 @@ export function useLoyalty(
 
   const { open: openViewer, opening: viewerOpening } = useCrmViewer(customerId);
 
+  const reward =
+    state.status === "ready" && selected.length
+      ? state.rewards.find((r) => r.id === selected[0] && r.redeemable) ?? null
+      : null;
+
   return {
     state,
     selected,
     toggle,
+    reward,
+    freePick,
+    setFreePick,
     refresh,
     refreshing,
     openViewer,
@@ -411,10 +459,10 @@ export function meetsMinimum(reward: LoyaltyReward, orderTotal: number): boolean
  */
 export function rewardsBelowMinimum(
   loyalty: Loyalty,
-  orderTotal: number,
+  bill: number,
 ): LoyaltyReward[] {
   if (loyalty.state.status !== "ready") return [];
   return loyalty.state.rewards.filter(
-    (r) => loyalty.selected.includes(r.id) && !meetsMinimum(r, orderTotal),
+    (r) => loyalty.selected.includes(r.id) && !meetsMinimum(r, bill),
   );
 }

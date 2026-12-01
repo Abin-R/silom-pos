@@ -264,52 +264,43 @@ class MemberLookupTests(ApiTestCase):
                 rewards = self.lookup().json()["rewards"]
             self.assertIsNone(rewards[0]["min_order_amount"], f"for {junk!r}")
 
-    def test_unknown_number_is_registered_on_the_spot(self):
-        """The till's customer list is the front door to the programme."""
+    def test_unknown_number_is_not_signed_up(self):
+        """The till only reads the CRM: a number it does not know is answered
+        as not a member, and nothing is created over there."""
         with mock.patch("bravepos.crm.lookup_member",
                         return_value={"ok": True, "member": None}), \
-             mock.patch("bravepos.crm.register_member") as reg:
-            reg.return_value = {"ok": True, "created": True,
-                                **member_body(points="0.00")}
+             mock.patch("bravepos.crm.register_member") as reg, \
+             mock.patch("bravepos.crm._request") as req:
             res = self.lookup()
 
         self.assertEqual(res.status_code, 200)
-        self.assertTrue(res.json()["created"])
-        reg.assert_called_once()
-        self.assertEqual(reg.call_args.args, ("+66812345678", "Ploy"))
+        self.assertEqual(res.json(), {"enabled": True, "not_member": True,
+                                      "member": None, "rewards": []})
+        reg.assert_not_called()
+        req.assert_not_called()
 
-    def test_customer_profile_is_carried_into_the_registration(self):
-        """A birthday only reaches the CRM if the shop actually holds one — it
-        is what the birthday voucher fires on, and the CRM refuses a malformed
-        one outright rather than dropping it."""
-        self.customer.birth_date = "1994-03-11"
-        self.customer.gender = "female"
-        self.customer.email = "ploy@example.com"
-        self.customer.save()
-
-        with mock.patch("bravepos.crm.lookup_member",
-                        return_value={"ok": True, "member": None}), \
-             mock.patch("bravepos.crm.register_member") as reg:
-            reg.return_value = {"ok": True, "created": True, **member_body()}
-            self.lookup()
-
-        self.assertEqual(reg.call_args.kwargs, {
-            "email": "ploy@example.com",
-            "birthday": "1994-03-11",
-            "gender": "female",
-        })
-
-    def test_unspecified_gender_is_dropped_rather_than_guessed(self):
-        """Ours means nobody asked; the CRM's `prefer_not_to_say` means the
-        customer declined.  They are not the same answer."""
-        self.customer.gender = "unspecified"
-        self.customer.save()
-        with mock.patch("bravepos.crm.lookup_member",
-                        return_value={"ok": True, "member": None}), \
-             mock.patch("bravepos.crm.register_member") as reg:
-            reg.return_value = {"ok": True, "created": True, **member_body()}
-            self.lookup()
-        self.assertEqual(reg.call_args.kwargs["gender"], "")
+    def test_each_reward_says_what_it_is_worth(self):
+        """The till puts the reward on the bill, so it needs its kind and value
+        in the CRM's own terms: a free item, baht off, or per cent off."""
+        body = member_body(to_confirm=[
+            voucher(1, "Free 1 of Small Cookie", voucher_type="basic",
+                    discount_type="", discount_value=None),
+            voucher(2, "Discount for 100 Baht", voucher_type="discount",
+                    discount_type="fixed", discount_value="100.00"),
+            voucher(3, "10% off", voucher_type="discount",
+                    discount_type="percentage", discount_value="10",
+                    max_discount_amount="200.00"),
+            voucher(4, "Mystery", voucher_type="lucky_draw", discount_type=""),
+        ])
+        with mock.patch("bravepos.crm.lookup_member", return_value=body):
+            rewards = {r["id"]: r for r in self.lookup().json()["rewards"]}
+        self.assertEqual(rewards[1]["kind"], "free")
+        self.assertIsNone(rewards[1]["discount_value"])
+        self.assertEqual((rewards[2]["kind"], rewards[2]["discount_value"]), ("fixed", 100.0))
+        self.assertEqual((rewards[3]["kind"], rewards[3]["discount_value"],
+                          rewards[3]["max_discount_amount"]), ("percent", 10.0, 200.0))
+        # Something the till does not understand changes no price.
+        self.assertEqual(rewards[4]["kind"], "other")
 
     def test_customer_with_no_phone_is_disabled_not_an_error(self):
         """Phone number *is* the identity in the CRM. A row without one has no
@@ -582,9 +573,10 @@ class RecordSaleTests(ApiTestCase):
         # record_order owns the value; assert on what actually crosses the wire.
         self.assertEqual(crm.POS_SOURCE, "retail")
 
-    def test_ticking_a_reward_changes_no_money(self):
-        """The reward was handed over at the counter, not discounted off the
-        bill.  The CRM only *confirms* that this sale consumed it."""
+    def test_the_server_does_not_price_a_reward(self):
+        """The till writes a reward's discount onto the lines it sends; the
+        reward id itself moves no money here.  The CRM only *confirms* that
+        this sale consumed it."""
         with mock.patch("bravepos.crm.record_order",
                         return_value={"ok": True, "order_id": 1}):
             plain = self.sell().json()
@@ -593,6 +585,40 @@ class RecordSaleTests(ApiTestCase):
             with_reward = self.sell(crm_reward_ids=[8812]).json()
         self.assertEqual(plain["total"], with_reward["total"])
         self.assertEqual(plain["paid_amount"], with_reward["paid_amount"])
+
+    def test_a_reward_on_the_bill_is_saved_like_a_promotion(self):
+        """The till writes a baht reward onto the lines and sends a free-item
+        reward as a free item, both labelled "CRM · <title>" with a
+        ``crm:<id>`` type that matches no shop promotion.  The bill saves, the
+        label is kept for reports, and the free item leaves stock."""
+        from bravepos.models import OrderItem, Product, StockMovement
+        cookie = make_product(self.branch, price="45.00")
+        stock_before = Product.objects.get(pk=cookie.pk).stock
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 9}) as rec:
+            res = self.sell(
+                items=[{"product_id": str(self.product.id), "name": self.product.name,
+                        "price": 790, "qty": 1, "discount": 100,
+                        "discount_type_id": "crm:5470",
+                        "discount_label": "CRM · Discount for 100 Baht"}],
+                free_items=[{"product_id": str(cookie.id), "name": cookie.name, "qty": 1,
+                             "discount_type_id": "crm:5471",
+                             "discount_label": "CRM · Free 1 of Small Cookie"}],
+                subtotal=790, discount_amount=100, total=690, paid_amount=700,
+                crm_reward_ids=[5470])
+        self.assertEqual(res.status_code, 201, res.content)
+        order = Order.objects.get(order_number=res.json()["order_number"])
+        self.assertEqual(order.total, Decimal("690.00"))
+        line = OrderItem.objects.get(order=order, product_id=self.product.id)
+        self.assertEqual(line.discount, Decimal("100"))
+        self.assertEqual(line.discount_label, "CRM · Discount for 100 Baht")
+        self.assertEqual(line.discount_code, "")
+        self.assertEqual(Product.objects.get(pk=cookie.pk).stock, stock_before - 1)
+        self.assertTrue(StockMovement.objects.filter(
+            document_no=order.order_number, product=cookie,
+            note__contains="CRM · Free 1 of Small Cookie").exists())
+        self.assertEqual(rec.call_args.kwargs["reward_ids"], [5470])
+        self.assertEqual(Decimal(str(rec.call_args.kwargs["amount"])), Decimal("690.00"))
 
     def test_a_crm_outage_never_costs_the_sale(self):
         """By the time this runs the customer has paid. Losing the points is a
@@ -614,19 +640,27 @@ class RecordSaleTests(ApiTestCase):
         self.assertIsNone(
             Order.objects.get(order_number=res.json()["order_number"]).crm_order_id)
 
-    def test_an_unknown_member_is_registered_then_the_sale_re_filed(self):
-        """Covers loyalty being switched on mid-basket, or a lookup that failed
-        — the till may never have signed this customer up."""
-        with mock.patch("bravepos.crm.record_order") as rec, \
+    def test_an_unknown_member_is_not_signed_up_and_nothing_is_filed(self):
+        """Read-only: a customer who is not a member earns nothing, and the
+        sale stands."""
+        with mock.patch("bravepos.crm.record_order",
+                        side_effect=MemberNotFound("not a member")) as rec, \
              mock.patch("bravepos.crm.register_member") as reg:
-            rec.side_effect = [MemberNotFound("not a member"),
-                               {"ok": True, "order_id": 777}]
             res = self.sell()
 
-        reg.assert_called_once_with("+66812345678", "Ploy")
-        self.assertEqual(rec.call_count, 2)
-        self.assertEqual(
-            Order.objects.get(order_number=res.json()["order_number"]).crm_order_id, 777)
+        self.assertEqual(res.status_code, 201)
+        reg.assert_not_called()
+        self.assertEqual(rec.call_count, 1)
+        self.assertIsNone(
+            Order.objects.get(order_number=res.json()["order_number"]).crm_order_id)
+
+    def test_only_one_reward_reaches_the_crm(self):
+        """One reward per bill: an older till that sends two has the second
+        dropped."""
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 1}) as rec:
+            self.sell(crm_reward_ids=[8812, 9001])
+        self.assertEqual(rec.call_args.kwargs["reward_ids"], [8812])
 
     def test_bad_reward_ids_are_dropped_rather_than_forwarded(self):
         """The CRM refuses a bare string outright and drops a bad id inside a
@@ -634,8 +668,8 @@ class RecordSaleTests(ApiTestCase):
         quietly failed to apply."""
         with mock.patch("bravepos.crm.record_order",
                         return_value={"ok": True, "order_id": 1}) as rec:
-            self.sell(crm_reward_ids=["8812", "nonsense", None, 9001])
-        self.assertEqual(rec.call_args.kwargs["reward_ids"], [8812, 9001])
+            self.sell(crm_reward_ids=["nonsense", None, "8812", 9001])
+        self.assertEqual(rec.call_args.kwargs["reward_ids"], [8812])
 
         with mock.patch("bravepos.crm.record_order",
                         return_value={"ok": True, "order_id": 2}) as rec:
