@@ -176,6 +176,33 @@
       {% endif %}
       {% endif %}
     </div>
+    <script>
+      // Every click in the rail loads a new page, and a fresh page starts the
+      // rail's own scroll at the top — so a link low in the list (Add-ons,
+      // Settings) vanished the moment it was clicked.  Keep the rail where it
+      // was, then make sure the current page's link is in view.  Runs here,
+      // right after the list, so the rail never paints at the top first.
+      (function () {
+        var nav = document.currentScript.previousElementSibling;
+        var KEY = 'bravepos.sidebar.scroll';
+        try {
+          var saved = parseInt(sessionStorage.getItem(KEY), 10);
+          if (saved > 0) nav.scrollTop = saved;
+        } catch (e) {}
+        var on = nav.querySelector('.nv.on');
+        if (on) {
+          var top = on.offsetTop - nav.offsetTop, bottom = top + on.offsetHeight;
+          if (top < nav.scrollTop || bottom > nav.scrollTop + nav.clientHeight) {
+            nav.scrollTop = top - (nav.clientHeight - on.offsetHeight) / 2;
+          }
+        }
+        function save() {
+          try { sessionStorage.setItem(KEY, String(nav.scrollTop)); } catch (e) {}
+        }
+        nav.addEventListener('click', save);
+        window.addEventListener('pagehide', save);
+      })();
+    </script>
 
     <div class="side-foot">
       <div class="side-sep"></div>
