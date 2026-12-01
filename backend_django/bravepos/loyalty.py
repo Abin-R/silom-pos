@@ -307,6 +307,10 @@ def record_sale(order, reward_ids: list[int] | None = None) -> None:
             branch_id=order.branch.crm_branch_id,
             staff_name=order.staff or "",
             reward_ids=reward_ids or [],
+            # The bill before any discount, for the CRM's minimum check.  A
+            # CRM reward never shares a bill with a shop promotion, so this is
+            # the bill before the reward.  Only sent with a reward to check.
+            amount_before_discount=(order.subtotal if reward_ids else None),
         )
 
     try:

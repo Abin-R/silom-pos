@@ -328,7 +328,8 @@ def register_member(phone: str, name: str, *, email: str = "",
 def record_order(*, phone: str, amount: Decimal | str, receipt_id: str,
                  branch_id: int | None = None, staff_name: str = "",
                  reward_ids: list[int] | None = None,
-                 notify: bool = True) -> dict[str, Any]:
+                 notify: bool = True,
+                 amount_before_discount: Decimal | str | None = None) -> dict[str, Any]:
     """File a finished sale against a membership.  Returns the CRM's reply.
 
     ``receipt_id`` is the whole of the retry safety: re-posting one the CRM has
@@ -340,6 +341,11 @@ def record_order(*, phone: str, amount: Decimal | str, receipt_id: str,
     one belonging to somebody else, one already spent — is dropped by the CRM
     *silently*, which is why the till is not allowed to offer them (see
     :func:`bravepos.loyalty.member_for_customer`).
+
+    ``amount_before_discount`` is the bill before the reward came off.  The
+    CRM checks a voucher's minimum against it when it is sent (a ฿550 bill
+    qualifies for "฿100 off, min ฿500" though ฿450 is paid); points are still
+    earned on ``amount``.  A CRM older than that change ignores the field.
 
     Raises :class:`MemberNotFound` when the phone has no membership.  Nothing
     is written in that case, and ``auto_create_customer`` is deliberately not
@@ -368,6 +374,8 @@ def record_order(*, phone: str, amount: Decimal | str, receipt_id: str,
     }
     if branch_id is not None:
         body["branch_id"] = int(branch_id)
+    if amount_before_discount is not None:
+        body["amount_before_discount"] = str(Decimal(str(amount_before_discount)))
     return _request("POST", "/orders/", timeout=ORDER_TIMEOUT, json_body=body)
 
 

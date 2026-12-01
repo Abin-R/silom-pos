@@ -54,15 +54,11 @@ test('no line is taken below zero, and an empty bill takes nothing', async () =>
   assert.deepEqual(spreadDiscount([50, 50], 0), [0, 0]);
 });
 
-test('a minimum is met by what the customer pays, as the CRM checks it', async () => {
-  const { billAfterReward } = await load();
-  const minimum = 500;
-  const r = { kind: 'fixed', discount_value: 100 };
-  // ฿550 bill: ฿450 paid, under ฿500 — the CRM would not confirm it.
-  assert.ok(billAfterReward(r, 550) < minimum);
-  // ฿600 bill: ฿500 paid — confirmed.
-  assert.ok(billAfterReward(r, 600) >= minimum);
-  // A free item takes nothing off, so the bill itself is what is checked.
-  assert.equal(billAfterReward({ kind: 'free' }, 480), 480);
-  assert.equal(billAfterReward({ kind: 'percent', discount_value: 10 }, 600), 540);
+test('a minimum is met by the bill before the reward comes off', async () => {
+  const { meetsMinimum } = await load();
+  const r = { min_order_amount: 500 };
+  assert.ok(meetsMinimum(r, 550)); // pays ฿450 after "฿100 off" — still qualifies
+  assert.ok(meetsMinimum(r, 500));
+  assert.ok(!meetsMinimum(r, 499.99));
+  assert.ok(meetsMinimum({ min_order_amount: null }, 0));
 });

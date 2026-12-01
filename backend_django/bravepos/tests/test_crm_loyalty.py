@@ -620,6 +620,39 @@ class RecordSaleTests(ApiTestCase):
         self.assertEqual(rec.call_args.kwargs["reward_ids"], [5470])
         self.assertEqual(Decimal(str(rec.call_args.kwargs["amount"])), Decimal("690.00"))
 
+    def test_the_bill_before_the_reward_is_sent_for_the_minimum(self):
+        """"฿100 off, min ฿500" on a ฿550 bill: the customer pays ฿450, and
+        the CRM is also sent ฿550 to check the minimum against."""
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 3}) as rec:
+            self.sell(
+                items=[{"product_id": str(self.product.id), "name": self.product.name,
+                        "price": 550, "qty": 1, "discount": 100,
+                        "discount_type_id": "crm:8812",
+                        "discount_label": "CRM · Discount for 100 Baht"}],
+                subtotal=550, discount_amount=100, total=450, paid_amount=500,
+                crm_reward_ids=[8812])
+        kwargs = rec.call_args.kwargs
+        self.assertEqual(Decimal(str(kwargs["amount"])), Decimal("450.00"))
+        self.assertEqual(Decimal(str(kwargs["amount_before_discount"])), Decimal("550.00"))
+
+    def test_no_reward_sends_no_before_discount_amount(self):
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 4}) as rec:
+            self.sell()
+        self.assertIsNone(rec.call_args.kwargs["amount_before_discount"])
+
+    def test_the_wire_carries_the_before_discount_amount_as_a_string(self):
+        with mock.patch("bravepos.crm._request", return_value={"ok": True}) as req:
+            crm.record_order(phone="+66812345678", amount=Decimal("450"),
+                             receipt_id="R1", reward_ids=[1],
+                             amount_before_discount=Decimal("550.00"))
+            body = req.call_args.kwargs["json_body"]
+            self.assertEqual(body["amount_before_discount"], "550.00")
+            crm.record_order(phone="+66812345678", amount=Decimal("450"),
+                             receipt_id="R2")
+            self.assertNotIn("amount_before_discount", req.call_args.kwargs["json_body"])
+
     def test_a_crm_outage_never_costs_the_sale(self):
         """By the time this runs the customer has paid. Losing the points is a
         bad afternoon; losing the bill is a bad day."""

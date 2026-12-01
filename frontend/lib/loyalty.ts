@@ -43,7 +43,8 @@ import { apiFetch, safeJson } from "./api";
 import { C } from "./theme";
 import { whileAway } from "./appLock";
 
-export { billAfterReward, rewardDiscount, spreadDiscount } from "./crmReward";
+import { meetsMinimum } from "./crmReward";
+export { meetsMinimum, rewardDiscount, spreadDiscount } from "./crmReward";
 
 export type LoyaltyReward = {
   id: number;
@@ -439,16 +440,6 @@ export function useLoyalty(
 }
 
 /**
- * Can this reward be spent on a bill of `orderTotal`?
- *
- * A voucher with no threshold always can — most have none, and `null` here
- * means "no minimum", never zero.
- */
-export function meetsMinimum(reward: LoyaltyReward, orderTotal: number): boolean {
-  return reward.min_order_amount == null || orderTotal >= reward.min_order_amount;
-}
-
-/**
  * Ticked rewards the bill is no longer big enough for.
  *
  * Checked again at checkout rather than trusting the tick, because the basket
@@ -457,16 +448,16 @@ export function meetsMinimum(reward: LoyaltyReward, orderTotal: number): boolean
  * The CRM would drop those voucher ids silently, so the reward would be handed
  * over with nothing recording it.
  *
- * `paid` is what the customer pays — the bill after the reward — because that
- * is the amount the CRM checks the minimum against (see crmReward
- * `billAfterReward`).
+ * `bill` is the bill before the reward comes off: "฿100 off, min ฿500" is
+ * good on a ฿550 bill. The backend sends the CRM that same figure as
+ * `amount_before_discount`, which the CRM checks the minimum against.
  */
 export function rewardsBelowMinimum(
   loyalty: Loyalty,
-  paid: number,
+  bill: number,
 ): LoyaltyReward[] {
   if (loyalty.state.status !== "ready") return [];
   return loyalty.state.rewards.filter(
-    (r) => loyalty.selected.includes(r.id) && !meetsMinimum(r, paid),
+    (r) => loyalty.selected.includes(r.id) && !meetsMinimum(r, bill),
   );
 }

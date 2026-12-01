@@ -16,6 +16,17 @@ export type RewardValue = {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
+ * Can this reward be spent on a bill of `orderTotal`?
+ *
+ * A voucher with no threshold always can — most have none, and `null` here
+ * means "no minimum", never zero.
+ */
+export function meetsMinimum(reward: { min_order_amount?: number | null }, orderTotal: number): boolean {
+  return reward.min_order_amount == null || orderTotal >= reward.min_order_amount;
+}
+
+
+/**
  * Baht a reward takes off a bill of `bill` (the bill before any discount).
  * Free-item and unknown rewards take nothing off — a free item is its own line.
  */
@@ -30,20 +41,6 @@ export function rewardDiscount(reward: RewardValue | null, bill: number): number
     return round2(Math.min(bill, cap != null && cap > 0 ? Math.min(off, cap) : off));
   }
   return 0;
-}
-
-/**
- * What the customer pays once this reward is off a bill of `bill`.
- *
- * A reward's minimum is checked against this, not against the bill before the
- * reward: the CRM checks it against the amount the till files, which is what
- * the customer paid (shopify_django_app crm/pos.py `_confirm_rewards` →
- * crm/vouchers.py `qualifies(reward, order.total_amount)`), and a voucher
- * under its minimum is quietly left unconfirmed. So "฿100 off, min ฿500"
- * needs a ฿600 bill.
- */
-export function billAfterReward(reward: RewardValue | null, bill: number): number {
-  return round2(bill - rewardDiscount(reward, bill));
 }
 
 /**
