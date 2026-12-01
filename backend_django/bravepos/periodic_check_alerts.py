@@ -10,8 +10,9 @@ and reported from the 9th.
 one message listing the branches that became late since the last run.  Each
 missed deadline is reported once only: no daily reminder.  The branch is
 reported again only after it saves a check and then misses the next deadline.
-Only open shops are watched: ``Branch.active``, not a test branch
-(``Branch.is_test``), and not Upcoming or Closed in the branch register.  A
+Only active shops are watched: ``Branch.active``, status Active in the
+branch register (a branch with no open date is not), and not a test branch
+(``Branch.is_test``).  A
 branch with no order since its clock started is not reported: a shop that
 sold nothing has nothing to count.
 """
@@ -20,14 +21,13 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta
 
 from django.conf import settings
-from django.db.models import Max, Q
+from django.db.models import Max
 from django.urls import reverse
 from django.utils import timezone
 
 from . import seatalk
 from .models import (
-    BRANCH_STATUS_CLOSED, BRANCH_STATUS_UPCOMING, Branch, PeriodicCheckWatch,
-    Order, PeriodicStockCheck,
+    BRANCH_STATUS_ACTIVE, Branch, Order, PeriodicCheckWatch, PeriodicStockCheck,
 )
 
 BKK_PERIOD_DAYS = 7
@@ -45,12 +45,11 @@ def period_days(branch) -> int:
 
 
 def watched_branches(today):
-    """Open shops: till login on, not a test branch, and not Upcoming /
-    Closed in the register."""
-    upcoming = Branch.objects.with_register_status(BRANCH_STATUS_UPCOMING, today)
-    closed = Branch.objects.with_register_status(BRANCH_STATUS_CLOSED, today)
-    return (Branch.objects.filter(active=True, is_test=False)
-            .exclude(Q(pk__in=upcoming) | Q(pk__in=closed))
+    """Active shops only: "Branch active" ticked, status Active in the branch
+    register (today between its open and close dates), and not a test branch.
+    A branch with no open date, Upcoming or Closed is never alerted."""
+    return (Branch.objects.with_register_status(BRANCH_STATUS_ACTIVE, today)
+            .filter(active=True, is_test=False)
             .order_by("name"))
 
 

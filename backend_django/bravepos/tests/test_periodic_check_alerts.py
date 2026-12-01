@@ -42,6 +42,7 @@ def branch(name, region="", trading=True, **register):
     MADE.add(name)
     b = make_branch(name=name)
     b.region = region
+    register.setdefault("open_date", date(2024, 1, 1))  # Active in the register
     for k, v in register.items():
         setattr(b, k, v)
     b.save()
@@ -136,15 +137,17 @@ class WatchTests(TestCase):
         self.assertEqual(late_names(TODAY + timedelta(days=7)), [])
         self.assertEqual(late_names(TODAY + timedelta(days=8)), ["Siam Paragon"])
 
-    def test_closed_upcoming_and_switched_off_branches_are_not_watched(self):
+    def test_only_active_branches_are_watched(self):
         branch("Old Shop", "BKK", open_date=date(2024, 1, 1), close_date=TODAY - timedelta(days=1))
         branch("New Shop", "BKK", open_date=TODAY + timedelta(days=5))
         branch("Off", "BKK", active=False)
+        branch("No Dates", "BKK", open_date=None)          # not Active in the register
+        branch("Closes Today", "BKK", close_date=TODAY)     # still Active today
         branch("Open Shop", "BKK", open_date=date(2024, 1, 1))
         PeriodicCheckWatch.objects.update(since=date(2026, 1, 1))
         alerts.late_branches(TODAY)
         PeriodicCheckWatch.objects.update(since=date(2026, 1, 1))
-        self.assertEqual(late_names(), ["Open Shop"])
+        self.assertEqual(late_names(), ["Closes Today", "Open Shop"])
 
 
 @mock.patch("bravepos.seatalk.send_group_text", return_value=True)
