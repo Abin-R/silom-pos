@@ -43,7 +43,7 @@ import { apiFetch, safeJson } from "./api";
 import { C } from "./theme";
 import { whileAway } from "./appLock";
 
-export { rewardDiscount, spreadDiscount } from "./crmReward";
+export { billAfterReward, rewardDiscount, spreadDiscount } from "./crmReward";
 
 export type LoyaltyReward = {
   id: number;
@@ -456,13 +456,17 @@ export function meetsMinimum(reward: LoyaltyReward, orderTotal: number): boolean
  * quantity, and a bill that cleared the threshold a moment ago no longer does.
  * The CRM would drop those voucher ids silently, so the reward would be handed
  * over with nothing recording it.
+ *
+ * `paid` is what the customer pays — the bill after the reward — because that
+ * is the amount the CRM checks the minimum against (see crmReward
+ * `billAfterReward`).
  */
 export function rewardsBelowMinimum(
   loyalty: Loyalty,
-  bill: number,
+  paid: number,
 ): LoyaltyReward[] {
   if (loyalty.state.status !== "ready") return [];
   return loyalty.state.rewards.filter(
-    (r) => loyalty.selected.includes(r.id) && !meetsMinimum(r, bill),
+    (r) => loyalty.selected.includes(r.id) && !meetsMinimum(r, paid),
   );
 }

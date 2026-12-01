@@ -48,6 +48,7 @@ import {
   meetsMinimum,
   rewardDiscount,
   rewardsBelowMinimum,
+  billAfterReward,
   spreadDiscount,
   type FreePick,
   type Loyalty,
@@ -783,8 +784,9 @@ export default function POS() {
       setShowFreePick(true);
       return;
     }
-    // The minimum is on the bill before any discount, like a shop promotion's.
-    const stranded = rewardsBelowMinimum(loyalty, subtotal);
+    // The minimum is on what the customer pays, after the reward — the amount
+    // the CRM is sent and checks it against (lib/crmReward billAfterReward).
+    const stranded = rewardsBelowMinimum(loyalty, total);
     if (stranded.length) {
       const r = stranded[0];
       showToast(
@@ -1931,7 +1933,8 @@ function LoyaltyPanel({
 }: {
   loyalty: Loyalty;
   /** The bill before any discount. Some rewards cannot be spent below a
-   *  minimum, and the cashier has to be told before they hand one over. */
+   *  minimum — on what the customer pays once the reward is off — and the
+   *  cashier has to be told before they hand one over. */
   orderTotal: number;
   /** A shop promotion is on the bill: one promotion per bill, so no reward. */
   shopPromotionOn: boolean;
@@ -2111,7 +2114,7 @@ function LoyaltyPanel({
                   key={r.id}
                   reward={r}
                   checked={selected.includes(r.id)}
-                  belowMinimum={!meetsMinimum(r, orderTotal)}
+                  belowMinimum={!meetsMinimum(r, billAfterReward(r, orderTotal))}
                   onToggle={() => {
                     // Unticking is always allowed: a bill that has dropped
                     // below the threshold is exactly when the cashier needs to
@@ -2125,7 +2128,7 @@ function LoyaltyPanel({
                       showToast(tr("pos.one_promo_shop_on"));
                       return;
                     }
-                    if (!meetsMinimum(r, orderTotal)) {
+                    if (!meetsMinimum(r, billAfterReward(r, orderTotal))) {
                       showToast(
                         tr("pos.reward_needs_minimum", {
                           amount: THB(r.min_order_amount ?? 0),

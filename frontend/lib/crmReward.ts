@@ -33,6 +33,20 @@ export function rewardDiscount(reward: RewardValue | null, bill: number): number
 }
 
 /**
+ * What the customer pays once this reward is off a bill of `bill`.
+ *
+ * A reward's minimum is checked against this, not against the bill before the
+ * reward: the CRM checks it against the amount the till files, which is what
+ * the customer paid (shopify_django_app crm/pos.py `_confirm_rewards` →
+ * crm/vouchers.py `qualifies(reward, order.total_amount)`), and a voucher
+ * under its minimum is quietly left unconfirmed. So "฿100 off, min ฿500"
+ * needs a ฿600 bill.
+ */
+export function billAfterReward(reward: RewardValue | null, bill: number): number {
+  return round2(bill - rewardDiscount(reward, bill));
+}
+
+/**
  * Split `amount` over `grosses` (each line's value) in proportion, with the
  * leftover satang on the last line so the parts add up exactly, and no line
  * taken below zero. The POS only has line discounts, so a bill-level reward is
