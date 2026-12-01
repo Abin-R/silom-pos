@@ -61,17 +61,17 @@ def add_on_lines_total(items):
 
 # ── Which branches have add-ons ─────────────────────────────────────────────
 def enabled_for(branch) -> bool:
-    """Add-ons are switched on at test branches only (``Branch.is_test``)
-    until the user widens it.  This is the one switch: the till feed, the
+    """Add-ons are switched on at every branch (since 2026-12-01; test
+    branches only before that).  This is the one switch: the till feed, the
     backoffice add-on pages, the product form's tab and "Sync to all
-    branches" all ask it.  A till at any other branch gets an empty feed,
-    so it never shows the picker and sells exactly as before."""
-    return branch is not None and bool(branch.is_test)
+    branches" all ask it.  A till at a branch it says no to gets an empty
+    feed, so it never shows the picker and sells exactly as before."""
+    return branch is not None
 
 
 def sync_targets(branch):
     """The branches "Sync to all branches" writes to: the other active
-    branches that have add-ons switched on."""
+    branches that have add-ons switched on (all of them today)."""
     return [b for b in other_branches(branch) if enabled_for(b)]
 
 

@@ -25,8 +25,8 @@ class Fixture(TestCase):
     @classmethod
     def setUpTestData(cls):
         make_shop()
-        # Add-ons are switched on at test branches only (add_ons.enabled_for),
-        # so both branches here are test branches; ``live`` is not.
+        # Add-ons are on at every branch (add_ons.enabled_for); ``live`` is
+        # an ordinary (non-test) branch to prove it.
         cls.branch = make_branch("Silom")
         cls.other = make_branch("Samyan")
         Branch.objects.filter(pk__in=[cls.branch.pk, cls.other.pk]).update(is_test=True)
@@ -189,9 +189,8 @@ class BackofficePageTests(Fixture):
         self.assertFalse(AddOn.objects.filter(pk=spare.pk).exists())
 
 
-class TestBranchOnlyTests(Fixture):
-    """Add-ons are live at test branches only: everywhere else the till gets
-    no feed and the backoffice offers nothing to set up."""
+class AllBranchesTests(Fixture):
+    """Add-ons are live at every branch, not only test branches."""
 
     def setUp(self):
         super().setUp()
@@ -202,45 +201,47 @@ class TestBranchOnlyTests(Fixture):
         self.live_cat.add_ons.set([AddOn.objects.create(branch=self.live, name="Sign", price=50)])
         self.live_cat.products.set([self.live_cake])
 
-    def test_a_live_branchs_till_gets_no_feed(self):
-        self.assertTrue(add_ons.enabled_for(self.branch))
-        self.assertFalse(add_ons.enabled_for(self.live))
+    def test_a_live_branchs_till_gets_its_feed(self):
+        self.assertFalse(self.live.is_test)
+        self.assertTrue(add_ons.enabled_for(self.live))
         self.assertFalse(add_ons.enabled_for(None))
-        self.assertEqual(add_ons.till_feed(self.live), [])
         cashier = Staff.objects.create(name="Live cashier", email="lc@test.local",
                                        password_hash="x", role="cashier")
         cashier.branches.add(self.live)
         BranchSession.objects.create(token="liv" * 12, branch=self.live, staff=cashier)
         res = self.client.get("/api/add-on-categories", HTTP_AUTHORIZATION="Bearer " + "liv" * 12)
-        self.assertEqual(res.json(), {"add_on_categories": []})
+        feed = res.json()["add_on_categories"]
+        self.assertEqual([c["name"] for c in feed], ["Old extras"])
+        self.assertEqual(feed[0]["product_ids"], [str(self.live_cake.id)])
 
     def test_backoffice_pages_at_a_live_branch(self):
         self.login()
         scope = f"?branch={self.live.id}"
         listing = self.client.get(reverse("backoffice:add_on_list") + scope)
-        self.assertContains(listing, "test branches only")
-        self.assertNotContains(listing, reverse("backoffice:add_on_new"))
+        self.assertNotContains(listing, "test branches only")
+        self.assertContains(listing, reverse("backoffice:add_on_new"))
         cats = self.client.get(reverse("backoffice:add_on_category_list") + scope)
-        self.assertContains(cats, "test branches only")
-        self.assertNotContains(cats, "Old extras")
+        self.assertContains(cats, "Old extras")
         for url in (reverse("backoffice:add_on_new"), reverse("backoffice:add_on_category_new"),
                     reverse("backoffice:add_on_category_detail", args=[self.live_cat.id])):
             with self.subTest(url=url):
-                self.assertEqual(self.client.get(url + scope).status_code, 404)
+                self.assertEqual(self.client.get(url + scope).status_code, 200)
         product = self.client.get(reverse("backoffice:product_detail", args=[self.live_cake.id]) + scope)
-        self.assertContains(product, "test branches only")
-        self.assertNotContains(product, 'name="addon_tab"')
+        self.assertNotContains(product, "test branches only")
+        self.assertContains(product, 'name="addon_tab"')
 
-    def test_product_save_at_a_live_branch_leaves_links_alone(self):
+    def test_product_save_at_a_live_branch_saves_links(self):
         add_ons.save_product_tab(self.live_cake, _QueryDict("addon_tab=1"))
-        self.assertEqual(list(self.live_cake.addon_categories.all()), [self.live_cat])
+        self.assertEqual(list(self.live_cake.addon_categories.all()), [])
 
-    def test_sync_to_all_branches_skips_live_branches(self):
-        self.assertEqual(add_ons.sync_targets(self.branch), [self.other])
+    def test_sync_to_all_branches_reaches_live_branches(self):
+        targets = add_ons.sync_targets(self.branch)
+        self.assertIn(self.other, targets)
+        self.assertIn(self.live, targets)
         add_ons.fanout_add_on_category(self.extras)
         self.assertTrue(AddOnCategory.objects.filter(branch=self.other, name="Cake extras").exists())
-        self.assertFalse(AddOnCategory.objects.filter(branch=self.live, name="Cake extras").exists())
-        self.assertFalse(AddOn.objects.filter(branch=self.live, name="Birthday Postcard").exists())
+        self.assertTrue(AddOnCategory.objects.filter(branch=self.live, name="Cake extras").exists())
+        self.assertTrue(AddOn.objects.filter(branch=self.live, name="Birthday Postcard").exists())
 
 
 def _QueryDict(q):
