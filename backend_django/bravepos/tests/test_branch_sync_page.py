@@ -1,7 +1,7 @@
 """Sync branches — the sections beyond products.
 
 Products have their own suite (test_product_sync_page); this covers
-categories, stock-in and stock-out types, payment types, promotions, choosing sections, and the old
+categories, stock-in and stock-out types, payment types, promotions, add-ons, choosing sections, and the old
 Catalogue address.
 
 Run:
@@ -68,7 +68,7 @@ class BranchSyncPageTests(TestCase):
         for label in ("Products", "Categories", "Promotions", "Stock-Out Dropdowns", "Stock-In Dropdowns",
                       "Payment Types"):
             self.assertContains(res, label)
-        self.assertEqual(len(res.context["section_keys"]), 6)
+        self.assertEqual(len(res.context["section_keys"]), 7)
 
     def test_an_unticked_section_writes_nothing(self):
         make_product(self.source, name="Brownie")
@@ -356,3 +356,83 @@ class BranchSyncPageTests(TestCase):
         self.assertEqual(before, (DiscountType.objects.count(), StockOutReason.objects.count(),
                                   Category.objects.count(), Product.objects.count(),
                                   PaymentType.objects.count()))
+
+
+class AddOnSyncTests(TestCase):
+    """The Add-ons section: add-ons and their categories, linked to the
+    target's own products."""
+
+    params = BranchSyncPageTests.params
+    sync = BranchSyncPageTests.sync
+
+    def setUp(self):
+        BranchSyncPageTests.setUp(self)
+        from bravepos.models import AddOn, AddOnCategory
+        self.AddOn, self.AddOnCategory = AddOn, AddOnCategory
+        self.cake = make_product(self.source, name="Chocolate Cake", price="450.00", stock=10)
+        self.sign = AddOn.objects.create(branch=self.source, name="Congrats sign",
+                                         cost=10, price=50)
+        self.card = AddOn.objects.create(branch=self.source, name="Postcard", price=30)
+        self.cat = AddOnCategory.objects.create(branch=self.source, name="Cake message",
+                                                min_select=1, max_select=1)
+        self.cat.add_ons.set([self.sign, self.card])
+        self.cat.products.set([self.cake])
+
+    def test_preview_names_rows_and_writes_nothing(self):
+        make_product(self.target, name="Chocolate Cake", price="450.00", stock=3)
+        res = self.client.get(self.url, self.params("add_ons"))
+        self.assertContains(res, "Congrats sign")
+        self.assertContains(res, "Category Cake message")
+        self.assertFalse(self.AddOn.objects.filter(branch=self.target).exists())
+        self.assertFalse(self.AddOnCategory.objects.filter(branch=self.target).exists())
+
+    def test_sync_copies_add_ons_and_links_the_targets_own_product(self):
+        theirs = make_product(self.target, name="Chocolate Cake", price="450.00", stock=3)
+        res = self.sync("add_ons")
+        self.assertContains(res, "Add-ons: 3 added")
+        cat = self.AddOnCategory.objects.get(branch=self.target, name="Cake message")
+        self.assertEqual((cat.min_select, cat.max_select), (1, 1))
+        self.assertEqual(sorted(cat.add_ons.values_list("name", flat=True)),
+                         ["Congrats sign", "Postcard"])
+        self.assertEqual(list(cat.products.all()), [theirs])
+        self.assertEqual(self.AddOn.objects.get(branch=self.target, name="Congrats sign").price, 50)
+        self.assertFalse(self.AddOn.objects.filter(branch=self.other).exists())
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.stock, 3)
+
+    def test_a_product_the_target_does_not_sell_is_named_and_left_unlinked(self):
+        res = self.client.get(self.url, self.params("add_ons"))
+        self.assertContains(res, "not linked to Chocolate Cake")
+        self.sync("add_ons")
+        cat = self.AddOnCategory.objects.get(branch=self.target, name="Cake message")
+        self.assertFalse(cat.products.exists())
+
+    def test_products_in_the_same_run_get_linked(self):
+        res = self.client.get(self.url, self.params("products", "add_ons"))
+        self.assertNotContains(res, "not linked to Chocolate Cake")
+        self.sync("products", "add_ons")
+        cat = self.AddOnCategory.objects.get(branch=self.target, name="Cake message")
+        self.assertEqual(list(cat.products.values_list("name", flat=True)), ["Chocolate Cake"])
+
+    def test_edits_travel_and_a_second_sync_matches(self):
+        make_product(self.target, name="Chocolate Cake", price="450.00", stock=3)
+        self.sync("add_ons")
+        self.sign.price = 60
+        self.sign.save()
+        res = self.client.get(self.url, self.params("add_ons"))
+        self.assertContains(res, "Congrats sign — price")
+        self.sync("add_ons")
+        self.assertEqual(self.AddOn.objects.get(branch=self.target, name="Congrats sign").price, 60)
+        res = self.client.get(self.url, self.params("add_ons"))
+        self.assertContains(res, "already matches")
+
+    def test_a_switched_off_add_on_is_not_created_and_target_extras_survive(self):
+        self.AddOn.objects.create(branch=self.source, name="Old ribbon", price=5, active=False)
+        self.AddOn.objects.create(branch=self.target, name="Their own", price=5)
+        self.sync("add_ons")
+        self.assertFalse(self.AddOn.objects.filter(branch=self.target, name="Old ribbon").exists())
+        self.assertTrue(self.AddOn.objects.filter(branch=self.target, name="Their own").exists())
+
+    def test_unticked_add_ons_are_untouched(self):
+        self.sync("stock_out")
+        self.assertFalse(self.AddOn.objects.filter(branch=self.target).exists())

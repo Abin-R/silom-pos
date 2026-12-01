@@ -1,7 +1,7 @@
 """Making other branches match one branch — the backoffice Sync branches page.
 
 Everything a branch owns is a set of per-branch rows: its products, its
-categories, its promotions, its stock-in and stock-out types.  Opening a new shop, or
+categories, its promotions, its stock-in and stock-out types, its add-ons.  Opening a new shop, or
 adding something at one shop that the others should have, is the same job for
 each of them — "make that branch's list look like this one".  This module
 holds one *section* per list, in the order they must run, and the page drives
@@ -29,7 +29,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Callable
 
-from . import catalog, discounts
+from . import add_ons, catalog, discounts
 from .models import (
     RESERVED_STOCK_TYPE_MESSAGE, DiscountType, PaymentType, StockInReason, StockOutReason,
     is_reserved_stock_type,
@@ -388,10 +388,114 @@ def source_promotions(branch):
     return [d for d in rows if d.status != DiscountType.STATUS_ENDED]
 
 
+# ── Add-ons and add-on categories ───────────────────────────────────────────
+# The same rules as "Sync to all branches" on the add-on forms (add_ons.py):
+# matched by name, each category linked to the target's own copies of its
+# products (Shopster ID, then name).  A row the source has switched off is not
+# created where it does not exist yet, as with the stock types.
+def _add_on_target_products(target, products, ctx):
+    """``(found, coming, missing)`` for a category's products at ``target``:
+    there now; not there yet but added by the products section of this same
+    run (it runs first); and not sold there at all, so left unlinked."""
+    found = add_ons._target_products(target, products)
+    found_names = {_norm(p.name) for p in found}
+    absent = [p for p in products if _norm(p.name) not in found_names]
+    travelling = "products" in ctx["sections"]
+    coming = [p for p in absent if travelling and p.active]
+    missing = [p for p in absent if p not in coming]
+    return found, coming, missing
+
+
+def _missing_note(cat, target, missing):
+    names = ", ".join(p.name for p in missing[:3]) + (
+        f" +{len(missing) - 3} more" if len(missing) > 3 else "")
+    return (f"{cat.name}: not linked to {names} — {target.name} does not sell "
+            f"{'it' if len(missing) == 1 else 'them'}")
+
+
+def preview_add_ons(source, target, ctx):
+    if not add_ons.enabled_for(target):
+        return {"adding": [], "updating": [], "already": 0,
+                "skipped": [f"{target.name} does not have add-ons switched on"]}
+    adding, updating, skipped, already = [], [], [], 0
+    for a in ctx["add_ons"]:
+        dest = catalog._find(target.add_ons, a.name)
+        if dest is None:
+            if a.active:
+                adding.append(a.name)
+            continue
+        changed = catalog._diff(dest, a, add_ons.ADD_ON_FIELDS)
+        if changed:
+            updating.append({"name": a.name, "changes": [
+                {"name_th": "Thai name", "active": "on/off"}.get(f, f) for f in changed]})
+        else:
+            already += 1
+    for cat in ctx["add_on_categories"]:
+        label = f"Category {cat.name}"
+        products = list(cat.products.all())
+        found, coming, missing = _add_on_target_products(target, products, ctx)
+        dest = catalog._find(target.add_on_categories, cat.name)
+        if dest is None:
+            if not cat.active:
+                continue
+            adding.append(label)
+        else:
+            changed = [{"name_th": "Thai name", "min_select": "minimum picks",
+                        "max_select": "maximum picks", "active": "on/off"}.get(f, f)
+                       for f in catalog._diff(dest, cat, add_ons.CATEGORY_FIELDS)]
+            if ({_norm(a.name) for a in cat.add_ons.all()}
+                    != {_norm(n) for n in dest.add_ons.values_list("name", flat=True)}):
+                changed.append("add-ons in it")
+            have = set(dest.products.values_list("pk", flat=True))
+            if coming or have != {p.pk for p in found}:
+                changed.append("products linked")
+            if changed:
+                updating.append({"name": label, "changes": changed})
+            else:
+                already += 1
+        if missing:
+            skipped.append(_missing_note(cat, target, missing))
+    return {"adding": adding, "updating": updating, "skipped": skipped, "already": already}
+
+
+def apply_add_ons(source, target, ctx):
+    out = {"created": 0, "updated": 0, "skipped": []}
+    if not add_ons.enabled_for(target):
+        out["skipped"].append(f"{target.name} does not have add-ons switched on")
+        return out
+    for a in ctx["add_ons"]:
+        if not a.active and catalog._find(target.add_ons, a.name) is None:
+            continue
+        _, created, changed = add_ons._upsert_add_on(target, a)
+        if created:
+            out["created"] += 1
+        elif changed:
+            out["updated"] += 1
+    for cat in ctx["add_on_categories"]:
+        if not cat.active and catalog._find(target.add_on_categories, cat.name) is None:
+            continue
+        report = add_ons.fanout_add_on_category(cat, branches=[target])
+        if report["created"]:
+            out["created"] += 1
+        elif report["updated"]:
+            out["updated"] += 1
+        if report["missing_products"]:
+            missing = [p for p in cat.products.all()
+                       if not add_ons._target_products(target, [p])]
+            out["skipped"].append(_missing_note(cat, target, missing))
+    return out
+
+
+def source_add_ons(branch):
+    return (list(branch.add_ons.order_by("name")),
+            list(branch.add_on_categories.order_by("order", "name")
+                 .prefetch_related("add_ons", "products")))
+
+
 # ── Registry ────────────────────────────────────────────────────────────────
 # Order matters: categories before products (a product is filed under the
-# target's category), products before promotions (a promotion points at the
-# target's own products, matched by name).
+# target's category), products before promotions and add-ons (both point at
+# the target's own products, matched by name).
 SECTIONS = [
     Section("categories", "Categories",
             "Every category and group, including empty ones.",
@@ -412,6 +516,10 @@ SECTIONS = [
     Section("promotions", "Promotions",
             "Running, scheduled and paused promotions — not ended ones.",
             preview_promotions, apply_promotions),
+    Section("add_ons", "Add-ons",
+            "Add-ons and add-on categories, linked to the target's own "
+            "products (Shopster ID, then name).",
+            preview_add_ons, apply_add_ons),
 ]
 SECTION_KEYS = [s.key for s in SECTIONS]
 
@@ -431,6 +539,8 @@ def context(source, sections, *, retire=True):
         ctx["payment_types"] = list(PaymentType.objects.filter(branch=source))
     if "promotions" in ctx["sections"]:
         ctx["promotions"] = source_promotions(source)
+    if "add_ons" in ctx["sections"]:
+        ctx["add_ons"], ctx["add_on_categories"] = source_add_ons(source)
     return ctx
 
 
