@@ -296,3 +296,58 @@ class SyncCrmBranchesCommandTests(TestCase):
         with mock.patch("bravepos.crm.is_configured", return_value=False):
             with self.assertRaises(CommandError):
                 self._run()
+
+
+class NightlyDateSwitchSyncsCrmTests(TestCase):
+    """``sync_branch_active`` switches a linked branch's CRM copy as well."""
+
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        today = timezone.localdate()
+        day = timedelta(days=1)
+        # Closed yesterday but still on: the job switches both off.
+        self.linked = Branch.objects.create(
+            name="N Linked", active=True, crm_branch_id=21,
+            open_date=today - 9 * day, close_date=today - day)
+        self.unlinked = Branch.objects.create(
+            name="N Unlinked", active=True,
+            open_date=today - 9 * day, close_date=today - day)
+        # Already right: the job leaves it, and so does the CRM push.
+        self.steady = Branch.objects.create(
+            name="N Steady", active=True, crm_branch_id=22, open_date=today - 9 * day)
+        configured = mock.patch("bravepos.crm.is_configured", return_value=True)
+        update = mock.patch("bravepos.crm.update_branch", return_value={"changed": ["active"]})
+        for p in (configured, update):
+            self.addCleanup(p.stop)
+        configured.start()
+        self.update = update.start()
+
+    def _run(self, *args):
+        out = io.StringIO()
+        call_command("sync_branch_active", *args, stdout=out)
+        return out.getvalue()
+
+    def test_a_linked_branch_is_switched_in_the_crm_too(self):
+        out = self._run()
+        self.update.assert_called_once_with(21, active=False)
+        self.assertFalse(Branch.objects.get(pk=self.unlinked.pk).active)
+        self.assertIn("CRM: 1 switched, 0 failed", out)
+
+    def test_a_dry_run_sends_nothing(self):
+        self._run("--dry-run")
+        self.update.assert_not_called()
+
+    def test_a_crm_that_is_down_does_not_undo_the_switch(self):
+        self.update.side_effect = CrmError("Couldn't reach the CRM (ConnectError).")
+        out = self._run()
+        self.assertFalse(Branch.objects.get(pk=self.linked.pk).active)
+        self.assertIn("CRM failed  N Linked", out)
+        self.assertIn("sync_crm_branches --apply", out)
+
+    def test_no_crm_key_sends_nothing(self):
+        with mock.patch("bravepos.crm.is_configured", return_value=False):
+            out = self._run()
+        self.update.assert_not_called()
+        self.assertNotIn("CRM:", out)
+        self.assertFalse(Branch.objects.get(pk=self.linked.pk).active)

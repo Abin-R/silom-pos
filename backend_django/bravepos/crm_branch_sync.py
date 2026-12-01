@@ -17,8 +17,8 @@ Linking is not loyalty.  Which tills look customers up and award points is
 still ``CRM_BRANCHES`` (``loyalty.enabled_for``) — a branch linked here but
 outside that list behaves at the till exactly as before.
 
-The open/close-date job (``sync_branch_active``) does not call this: only a
-change made on the form is sent.
+The nightly open/close-date job (``sync_branch_active``) switches the CRM
+copy of a linked branch itself when it switches the branch here.
 """
 from __future__ import annotations
 
