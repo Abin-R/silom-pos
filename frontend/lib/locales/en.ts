@@ -649,6 +649,7 @@ const en = {
     discount_free_any: "any %{category}",
     discount_free_pick: "Pick the free %{category} (%{qty})",
     discount_free_not_billed: "Free · not on the bill",
+    discount_free_each: "each",
     discount_free_line: "%{qty} free with %{product} (%{discount})",
     discount_free_line_remove: "Removing it also takes the free-item discount off that product.",
     discount_off_set: "off the set",
@@ -674,6 +675,14 @@ const en = {
     loyalty_retry: "Retry",
     loyalty_rewards: "Rewards (%{n})",
     loyalty_unavailable: "Rewards unavailable",
+    loyalty_not_member: "Not a loyalty member — no points on this bill",
+    // CRM reward on the bill. One promotion per bill: a CRM reward or a shop
+    // promotion, never both.
+    crm_reward: "CRM reward",
+    crm_pick_free_item: "Pick the free item for this reward",
+    one_promo_shop_on: "One promotion per bill — remove the shop promotion first",
+    one_promo_reward_on: "One promotion per bill — remove the CRM reward first",
+    no_products_found: "No products found",
     new_customer: "New Customer",
     new_order: "New Order",
     new_sale: "New sale",

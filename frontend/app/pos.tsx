@@ -46,7 +46,10 @@ import { FALLBACK_CUSTOM_TYPES, customTypeNames, methodLabel } from "../lib/paym
 import {
   useLoyalty,
   meetsMinimum,
+  rewardDiscount,
   rewardsBelowMinimum,
+  spreadDiscount,
+  type FreePick,
   type Loyalty,
   type LoyaltyReward,
 } from "../lib/loyalty";
@@ -58,6 +61,7 @@ import {
   isCombo,
   isFree,
   isFreeLine,
+  freeQtyFor,
   picksFree,
   billBeforeDiscounts,
   meetsMinimum as meetsPromoMinimum,
@@ -337,6 +341,8 @@ export default function POS() {
   // modal states
   const [showPayment, setShowPayment] = useState(false);
   const [showCustomer, setShowCustomer] = useState(false);
+  // The product picker for a free-item CRM reward.
+  const [showFreePick, setShowFreePick] = useState(false);
   // const [showOrderHub, setShowOrderHub] = useState(false);
   const [showParked, setShowParked] = useState(false);
   const [showCart, setShowCart] = useState(false); // mobile cart sheet
@@ -560,13 +566,24 @@ export default function POS() {
     () => cart.reduce((s, i) => (isFreeLine(i) ? s : s + lineGross(i)), 0),
     [cart]
   );
-  const discountAmount = useMemo(
+  const lineDiscountAmount = useMemo(
     () =>
       cart.reduce(
         (s, i) => (isFreeLine(i) ? s : s + Math.min(i.discount || 0, lineGross(i))),
         0,
       ),
     [cart]
+  );
+  // A CRM reward worth baht or per cent comes off the bill as a whole; it is
+  // spread over the lines only when the order is sent (see handlePaySuccess).
+  // Zero at every branch without CRM loyalty, so those bills are unchanged.
+  const crmDiscount = rewardDiscount(loyalty.reward, subtotal - lineDiscountAmount);
+  const discountAmount = lineDiscountAmount + crmDiscount;
+  // One promotion per bill: a shop promotion (any line discount, including a
+  // hand-typed one, or a promotion's free item) and a CRM reward never share a
+  // bill. Checked where either is chosen.
+  const shopPromotionOn = cart.some(
+    (i) => isFreeLine(i) || (i.discount || 0) > 0 || !!i.discount_type_id,
   );
   // Rounding lives on the bill, not on the discount. Folding it into the
   // discount changed a typed ฿10.50 into ฿10.00 and would have distorted
@@ -709,7 +726,14 @@ export default function POS() {
     const preset = choice.discount_type_id
       ? presetsRef.current?.find((p) => p.id === choice.discount_type_id)
       : undefined;
-    const on = discount > 0 || isCombo(preset) || isFree(preset);
+    let on = discount > 0 || isCombo(preset) || isFree(preset);
+    // One promotion per bill: with a CRM reward ticked, the quantity change
+    // still goes through but the discount does not.
+    if (on && loyalty.reward) {
+      showToast(tr("pos.one_promo_reward_on"));
+      on = false;
+      discount = 0;
+    }
     commitCart((c) =>
       c
         .map((i) =>
@@ -752,7 +776,17 @@ export default function POS() {
    * the counter with nothing recording it.
    */
   const startPayment = (afterClose?: () => void) => {
-    const stranded = rewardsBelowMinimum(loyalty, total);
+    // A free-item reward is not on the bill until the cashier says which
+    // product the customer is taking.
+    if (loyalty.reward?.kind === "free" && !loyalty.freePick) {
+      showToast(tr("pos.crm_pick_free_item"));
+      afterClose?.();
+      setShowFreePick(true);
+      return;
+    }
+    // The minimum is on the bill before the reward comes off (฿550 qualifies
+    // for "฿100 off, min ฿500"); the CRM is sent the same figure.
+    const stranded = rewardsBelowMinimum(loyalty, subtotal);
     if (stranded.length) {
       const r = stranded[0];
       showToast(
@@ -775,22 +809,59 @@ export default function POS() {
     if (payingRef.current) return;
     payingRef.current = true;
     try {
+      // A CRM reward on the bill. Its baht are written onto the lines in
+      // proportion (the POS only has line discounts), labelled so reports
+      // can tell it from a shop promotion; its free item goes out with the
+      // promotions' free items — off the bill, out of stock.
+      const reward = loyalty.reward;
+      const rewardLabel = reward ? `CRM · ${reward.title}` : "";
+      const billLines = cart.filter((i) => !isFreeLine(i));
+      const rewardShares = crmDiscount > 0
+        ? spreadDiscount(
+            billLines.map((i) => lineGross(i) - Math.min(i.discount || 0, lineGross(i))),
+            crmDiscount,
+          )
+        : null;
+      const crmFree =
+        reward?.kind === "free" && loyalty.freePick
+          ? [{
+              product_id: loyalty.freePick.id,
+              name: loyalty.freePick.name,
+              qty: 1,
+              discount_type_id: `crm:${reward.id}`,
+              discount_label: rewardLabel,
+            }]
+          : [];
       const res = await apiFetch(`${API}/orders`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           // A line with add-ons goes back to its real product, its picks in
           // `add_ons` (lib/addOns `toOrderItem`).
-          items: cart.filter((i) => !isFreeLine(i)).map(({ free_pick, ...i }) => toOrderItem(i)),
+          items: billLines.map(({ free_pick, ...i }, k) =>
+            toOrderItem(
+              rewardShares && rewardShares[k] > 0
+                ? {
+                    ...i,
+                    discount: Math.round(((i.discount || 0) + rewardShares[k]) * 100) / 100,
+                    discount_type_id: `crm:${reward!.id}`,
+                    discount_label: rewardLabel,
+                  }
+                : i,
+            ),
+          ),
           // A promotion's free items: not on the bill, only taken out of stock.
           // The line is keyed by a made-up id; the real product goes here.
-          free_items: cart.filter(isFreeLine).map((i) => ({
-            product_id: i.real_product_id,
-            name: i.name,
-            qty: i.qty,
-            discount_type_id: i.discount_type_id,
-            discount_label: i.discount_label,
-          })),
+          free_items: [
+            ...cart.filter(isFreeLine).map((i) => ({
+              product_id: i.real_product_id,
+              name: i.name,
+              qty: i.qty,
+              discount_type_id: i.discount_type_id,
+              discount_label: i.discount_label,
+            })),
+            ...crmFree,
+          ],
           subtotal,
           discount_type: discountAmount > 0 ? "item" : "none",
           discount_value: 0,
@@ -805,10 +876,9 @@ export default function POS() {
           staff: staff || "",
           customer_id: customer?.id,
           customer_name: customer?.name,
-          // Vouchers the customer had already redeemed on their own phone and
-          // handed over at the counter. The CRM *confirms* these when it files
-          // the sale — it never spends one on the customer's behalf — so they
-          // change no price here and none of the totals above.
+          // The voucher the customer had already redeemed on their own phone
+          // (one per bill). The CRM *confirms* it when it files the sale; its
+          // value is already in the lines and totals above.
           //
           // Omitted entirely when empty (JSON.stringify drops undefined), so a
           // branch outside the rollout posts the exact body it always did —
@@ -894,7 +964,14 @@ export default function POS() {
             const packerCfg = await loadPackerPrinterConfig();
             results.push(await printReceipt(
               printerForSlip("packer", cfg, packerCfg),
-              { ...receipt, doc_type: "packer" as const, items: cart.flatMap(slipLines) },
+              {
+                ...receipt,
+                doc_type: "packer" as const,
+                items: [
+                  ...cart.flatMap(slipLines),
+                  ...crmFree.map((f) => ({ name: f.name, qty: f.qty, price: 0 })),
+                ],
+              },
               shop,
             ));
           }
@@ -1366,6 +1443,8 @@ export default function POS() {
               cart={cart}
               customer={customer}
               loyalty={loyalty}
+              crmDiscount={crmDiscount}
+              shopPromotionOn={shopPromotionOn}
               subtotal={subtotal}
               discountAmount={discountAmount}
               roundingAdj={roundingAdj}
@@ -1375,6 +1454,7 @@ export default function POS() {
               onRemoveCustomer={() => setCustomer(null)}
               onPickCustomer={() => setShowCustomer(true)}
               onPay={() => startPayment()}
+              onPickFreeItem={() => setShowFreePick(true)}
               onInc={(pid) => updateQty(pid, 1)}
               onDec={(pid) => updateQty(pid, -1)}
               onRemove={removeItem}
@@ -1500,6 +1580,8 @@ export default function POS() {
               cart={cart}
               customer={customer}
               loyalty={loyalty}
+              crmDiscount={crmDiscount}
+              shopPromotionOn={shopPromotionOn}
               subtotal={subtotal}
               discountAmount={discountAmount}
               roundingAdj={roundingAdj}
@@ -1523,6 +1605,11 @@ export default function POS() {
               // the note on onPickCustomer above — but only once the bill has
               // actually passed, or the sheet closes on a refusal.
               onPay={() => startPayment(() => setShowCart(false))}
+              // Closes the sheet first, for the same reason as onPickCustomer.
+              onPickFreeItem={() => {
+                setShowCart(false);
+                setShowFreePick(true);
+              }}
               onInc={(pid) => updateQty(pid, 1)}
               onDec={(pid) => updateQty(pid, -1)}
               onRemove={removeItem}
@@ -1581,6 +1668,22 @@ export default function POS() {
         onRemove={(pid) => {
           removeItem(pid);
           setEditItem(null);
+        }}
+      />
+      <FreeItemPicker
+        visible={showFreePick && !!loyalty.reward && loyalty.reward.kind === "free"}
+        title={loyalty.reward?.title || ""}
+        products={products}
+        onPick={(p) => {
+          loyalty.setFreePick(p);
+          setShowFreePick(false);
+        }}
+        onClose={() => {
+          setShowFreePick(false);
+          // No product, no free item: take the reward back off.
+          if (loyalty.reward?.kind === "free" && !loyalty.freePick) {
+            loyalty.toggle(loyalty.reward.id);
+          }
         }}
       />
       <CustomerModal
@@ -1813,9 +1916,10 @@ function ProductCard({
  * has a phone number on file — so on every other till this is invisible and
  * the cart is exactly what it was.
  *
- * Ticking a reward does not touch the bill. It records that this sale consumed
- * a voucher the customer had already redeemed on their own phone; the CRM
- * confirms it when the order is filed. Rewards the customer is merely *holding*
+ * One reward per bill, and ticking it puts it on the bill (see CrmRewardRow):
+ * baht or per cent off, or a free item the cashier picks. It cannot be ticked
+ * while a shop promotion is on the bill. The CRM confirms the voucher when the
+ * order is filed. Rewards the customer is merely *holding*
  * can only be redeemed by them, so they are shown without a control — the CRM
  * ignores those ids silently, and a toggle that did nothing would read as a
  * broken till.
@@ -1823,12 +1927,19 @@ function ProductCard({
 function LoyaltyPanel({
   loyalty,
   orderTotal,
+  shopPromotionOn,
+  onPickFreeItem,
   inScroller,
 }: {
   loyalty: Loyalty;
-  /** The bill as it stands. Some rewards cannot be spent below a minimum, and
-   *  the cashier has to be told before they hand one over, not after. */
+  /** The bill before any discount. Some rewards cannot be spent below a
+   *  minimum (checked on this, before the reward comes off), and the cashier
+   *  has to be told before they hand one over. */
   orderTotal: number;
+  /** A shop promotion is on the bill: one promotion per bill, so no reward. */
+  shopPromotionOn: boolean;
+  /** Opens the product picker once a free-item reward is ticked. */
+  onPickFreeItem: () => void;
   /** The panel already sits in a list that scrolls. Its own bounded scroller
    *  then buys nothing and costs a nested gesture surface, so the rewards
    *  render at full height and the list underneath does the scrolling. */
@@ -1885,6 +1996,25 @@ function LoyaltyPanel({
   }
 
   const { member } = state;
+
+  // The till never signs anyone up: a phone the CRM does not know has no
+  // points and no rewards on this bill, and the panel says so in one line.
+  if (state.notMember) {
+    return (
+      <View style={styles.loyaltyBox} testID="loyalty-not-member">
+        <MaterialCommunityIcons name="star-four-points-outline" size={15} color={C.ink3} />
+        <Text style={[styles.loyaltyMuted, { flex: 1 }]}>{tr("pos.loyalty_not_member")}</Text>
+        <TouchableOpacity onPress={refresh} disabled={refreshing} hitSlop={10}
+                          testID="loyalty-refresh">
+          {refreshing ? (
+            <ActivityIndicator size="small" color={C.ink3} />
+          ) : (
+            <Ionicons name="refresh" size={16} color={C.brand} />
+          )}
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.loyaltyBox, styles.loyaltyBoxCol]} testID="loyalty-panel">
@@ -1989,15 +2119,25 @@ function LoyaltyPanel({
                     // Unticking is always allowed: a bill that has dropped
                     // below the threshold is exactly when the cashier needs to
                     // be able to take the reward back off it.
-                    if (selected.includes(r.id) || meetsMinimum(r, orderTotal)) {
+                    if (selected.includes(r.id)) {
                       toggle(r.id);
                       return;
                     }
-                    showToast(
-                      tr("pos.reward_needs_minimum", {
-                        amount: THB(r.min_order_amount ?? 0),
-                      }),
-                    );
+                    // One promotion per bill.
+                    if (shopPromotionOn) {
+                      showToast(tr("pos.one_promo_shop_on"));
+                      return;
+                    }
+                    if (!meetsMinimum(r, orderTotal)) {
+                      showToast(
+                        tr("pos.reward_needs_minimum", {
+                          amount: THB(r.min_order_amount ?? 0),
+                        }),
+                      );
+                      return;
+                    }
+                    toggle(r.id); // replaces any other ticked reward
+                    if (r.kind === "free") onPickFreeItem();
                   }}
                 />
               ))}
@@ -2076,11 +2216,12 @@ function RewardRow({
       style={[styles.rewardRow, belowMinimum && !checked && styles.rewardRowBlocked]}
       onPress={onToggle}
       testID={`reward-${reward.id}`}
-      accessibilityRole="checkbox"
+      accessibilityRole="radio"
       accessibilityState={{ checked, disabled: belowMinimum && !checked }}
     >
+      {/* A radio, not a checkbox: one reward per bill. */}
       <Ionicons
-        name={checked ? "checkbox" : "square-outline"}
+        name={checked ? "radio-button-on" : "radio-button-off"}
         size={18}
         color={checked ? C.brand : C.ink3}
       />
@@ -2102,6 +2243,142 @@ function RewardRow({
         )}
       </View>
     </TouchableOpacity>
+  );
+}
+
+/**
+ * The ticked CRM reward as a line of the order, under the items. A baht or
+ * per-cent reward shows what it takes off; a free item shows the product the
+ * customer is taking (tap to pick or change it). The cross unticks the reward.
+ */
+function CrmRewardRow({
+  reward,
+  discount,
+  freePick,
+  onPickFreeItem,
+  onRemove,
+}: {
+  reward: LoyaltyReward;
+  discount: number;
+  freePick: FreePick | null;
+  onPickFreeItem: () => void;
+  onRemove: () => void;
+}) {
+  useT();
+  const free = reward.kind === "free";
+  return (
+    <View style={[styles.crow, styles.crmRewardRow]} testID="crm-reward-row">
+      <MaterialCommunityIcons name="gift-outline" size={18} color={C.accent} />
+      <TouchableOpacity
+        style={styles.crowInfo}
+        onPress={free ? onPickFreeItem : undefined}
+        disabled={!free}
+        testID="crm-reward-pick"
+      >
+        <Text style={styles.crowName} numberOfLines={2}>{reward.title}</Text>
+        {free ? (
+          <Text style={freePick ? styles.crowDisc : styles.rewardNoteBlocked} numberOfLines={1}>
+            {freePick ? freePick.name : tr("pos.crm_pick_free_item")}
+          </Text>
+        ) : (
+          <Text style={styles.crowUnit} numberOfLines={1}>{tr("pos.crm_reward")}</Text>
+        )}
+      </TouchableOpacity>
+      <Money style={[styles.crowLine, { width: "auto", color: C.ok }]}>
+        {free ? tr("pos.discount_free") : discount > 0 ? `−${THB(discount)}` : THB(0)}
+      </Money>
+      <TouchableOpacity onPress={onRemove} style={styles.crowRm} hitSlop={6}
+                        testID="crm-reward-remove">
+        <Ionicons name="close" size={17} color={C.ink3} />
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+/**
+ * Pick the product a free-item CRM reward is taken as. The CRM names the item
+ * only in words ("Free 1 of Small Cookie — pick your favourite flavour"), so
+ * the cashier chooses it from the menu. Closing without a pick takes the
+ * reward back off, so a free item never reaches the bill unnamed.
+ */
+function FreeItemPicker({
+  visible,
+  title,
+  products,
+  onPick,
+  onClose,
+}: {
+  visible: boolean;
+  title: string;
+  products: Product[];
+  onPick: (p: FreePick) => void;
+  onClose: () => void;
+}) {
+  useT();
+  const [q, setQ] = useState("");
+  // The search starts empty next time, whichever way this one ended.
+  const pick = (p: FreePick) => {
+    setQ("");
+    onPick(p);
+  };
+  const close = () => {
+    setQ("");
+    onClose();
+  };
+  const list = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return s
+      ? products.filter((p) => p.name.toLowerCase().includes(s) || p.name_th?.includes(q.trim()))
+      : products;
+  }, [products, q]);
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
+      <View style={styles.overlay}>
+        <View style={styles.customerModal} testID="free-item-picker">
+          <View style={styles.modalHeader}>
+            <TouchableOpacity onPress={close}>
+              <Text style={styles.cancelText}>{tr("pos.cancel")}</Text>
+            </TouchableOpacity>
+            <Text style={styles.modalTitle} numberOfLines={1}>{title}</Text>
+            <View style={{ width: 22 }} />
+          </View>
+          <View style={styles.searchBox}>
+            <Ionicons name="search" size={18} color={C.ink3} />
+            <TextInput
+              placeholder={tr("common.search")}
+              placeholderTextColor={C.ink3}
+              style={styles.searchInput2}
+              value={q}
+              onChangeText={setQ}
+              testID="free-item-search"
+            />
+          </View>
+          <FlatList
+            data={list}
+            keyExtractor={(p) => p.id}
+            keyboardShouldPersistTaps="handled"
+            ItemSeparatorComponent={() => <View style={styles.sep} />}
+            renderItem={({ item }) => (
+              <TouchableOpacity
+                style={styles.custRow}
+                onPress={() => pick({ id: item.id, name: item.name, price: item.price })}
+                testID={`free-item-${item.id}`}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.custRowName} numberOfLines={1}>{item.name}</Text>
+                  <Text style={styles.custRowPhone}>{THB(item.price)}</Text>
+                </View>
+              </TouchableOpacity>
+            )}
+            ListEmptyComponent={
+              <View style={styles.empty}>
+                <Text style={styles.emptyText}>{tr("pos.no_products_found")}</Text>
+              </View>
+            }
+          />
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -2189,6 +2466,8 @@ function CartSidebar({
   cart,
   customer,
   loyalty,
+  crmDiscount,
+  shopPromotionOn,
   subtotal,
   discountAmount,
   roundingAdj,
@@ -2198,6 +2477,7 @@ function CartSidebar({
   onRemoveCustomer,
   onPickCustomer,
   onPay,
+  onPickFreeItem,
   onInc,
   onDec,
   onRemove,
@@ -2209,6 +2489,10 @@ function CartSidebar({
   cart: CartItem[];
   customer: Customer | null;
   loyalty: Loyalty;
+  /** Baht the ticked CRM reward takes off the bill (0 for none or a free item). */
+  crmDiscount: number;
+  /** A shop promotion is on the bill, so a CRM reward cannot be ticked. */
+  shopPromotionOn: boolean;
   subtotal: number;
   discountAmount: number;
   /** Whole-baht adjustment applied to the bill, kept off the discount. */
@@ -2223,6 +2507,8 @@ function CartSidebar({
    *  control can be: there is no action bar under the grid to carry it. */
   onPickCustomer: () => void;
   onPay: () => void;
+  /** Opens the product picker for a free-item CRM reward. */
+  onPickFreeItem: () => void;
   onInc: (pid: string) => void;
   onDec: (pid: string) => void;
   onRemove: (pid: string) => void;
@@ -2303,7 +2589,14 @@ function CartSidebar({
                   <Ionicons name="close" size={16} color={C.ink3} />
                 </TouchableOpacity>
               </View>
-              <LoyaltyPanel key={customer.id} loyalty={loyalty} orderTotal={total} inScroller />
+              <LoyaltyPanel
+                key={customer.id}
+                loyalty={loyalty}
+                orderTotal={subtotal}
+                shopPromotionOn={shopPromotionOn}
+                onPickFreeItem={onPickFreeItem}
+                inScroller
+              />
             </>
           ) : (
             // The only other way onto the customer picker is a tile under the
@@ -2326,6 +2619,19 @@ function CartSidebar({
             title={tr("pos.cart_is_empty")}
             note={tr("pos.tap_a_product_to_start_the")}
           />
+        }
+        // The ticked CRM reward, as a line of the order: its baht off, or the
+        // free item the customer is taking. Nothing at a branch without CRM.
+        ListFooterComponent={
+          loyalty.reward && cart.length > 0 ? (
+            <CrmRewardRow
+              reward={loyalty.reward}
+              discount={crmDiscount}
+              freePick={loyalty.freePick}
+              onPickFreeItem={onPickFreeItem}
+              onRemove={() => loyalty.toggle(loyalty.reward!.id)}
+            />
+          ) : undefined
         }
         renderItem={({ item }) => (
           <View
@@ -4073,7 +4379,7 @@ function CartItemModal({
     if (isFree(p)) {
       const what =
         p.free_product?.name || tr("pos.discount_free_any", { category: p.free_category_name || "" });
-      return `${tr("pos.discount_free")} ${what} ×${p.free_qty || 1}`;
+      return `${tr("pos.discount_free")} ${what} ×${p.free_qty || 1} ${tr("pos.discount_free_each")}`;
     }
     const v = p.kind === "percent" ? `${p.value % 1 === 0 ? p.value : p.value.toFixed(2)}%` : THB(p.value);
     return isCombo(p) ? `${v} ${tr("pos.discount_off_set")}` : v;
@@ -4339,7 +4645,7 @@ function CartItemModal({
               <View style={styles.discReasonWrap}>
                 <Text style={styles.itemRowLabel}>
                   {tr("pos.discount_free_pick", {
-                    qty: preset.free_qty || 1,
+                    qty: freeQtyFor(preset, qty),
                     category: preset.free_category_name || "",
                   })}
                 </Text>
@@ -4372,7 +4678,7 @@ function CartItemModal({
           {preset && isFree(preset) && (freePick || preset.free_product) && (
             <View style={styles.itemDiscSummaryRow}>
               <Text style={styles.itemDiscSummaryText}>
-                {`+ ${freeProductFor(preset, { free_pick: freePick })?.name || ""} ×${preset.free_qty || 1} ${tr("pos.discount_free")}`}
+                {`+ ${freeProductFor(preset, { free_pick: freePick })?.name || ""} ×${freeQtyFor(preset, qty)} ${tr("pos.discount_free")}`}
               </Text>
             </View>
           )}
@@ -5355,6 +5661,8 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
   },
   crowSep: { height: 1, marginHorizontal: 24, backgroundColor: C.line2 },
+  // The CRM reward under the items: set apart by a rule above it.
+  crmRewardRow: { borderTopWidth: 1, borderTopColor: C.line2, gap: 10 },
   // Phone sheet: name on its own line, controls beneath. Inline, the stepper
   // and the line total left the name about 86px on a 390px screen.
   crowStacked: { flexDirection: "column", alignItems: "stretch", gap: 10 },
