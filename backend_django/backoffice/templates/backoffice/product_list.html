@@ -95,6 +95,8 @@
       <b style="color:var(--txt);display:block;margin-bottom:6px;font-weight:640">Who can edit</b>
       Owners and admins only. Cashiers see the catalogue on the till but cannot change it.
       <a href="{% url 'backoffice:unit_list' %}?{{ qs }}" style="display:block;margin-top:9px">Units of measure →</a>
+      <a href="{% url 'backoffice:add_on_list' %}?{{ qs }}" style="display:block;margin-top:4px">Add-ons →</a>
+      <a href="{% url 'backoffice:add_on_category_list' %}?{{ qs }}" style="display:block;margin-top:4px">Add-on categories →</a>
     </div>
   </div>
 

@@ -1,0 +1,173 @@
+{% extends "backoffice/base.html" %}
+{% load humanize %}
+{% comment %}
+  Add / edit an add-on category: which add-ons it offers, how many the
+  cashier must / may pick, and which products it appears on.
+{% endcomment %}
+
+{% block title %}{% if mode == 'new' %}Add add-on category{% else %}{{ category.name }}{% endif %}{% endblock %}
+{% block page_title %}{% if mode == 'new' %}Add add-on category{% else %}{{ category.name }}{% endif %}{% endblock %}
+{% block page_sub %}<div class="tb-sub">At {{ branch.name }} · tapping a linked product on the till asks for a pick from this category</div>{% endblock %}
+
+{% block topbar_end %}
+  <a class="btn" href="{% url 'backoffice:add_on_category_list' %}?{{ qs }}">
+    <svg><use href="#i-back"/></svg> Back to add-on categories</a>
+{% endblock %}
+
+{% block content %}
+<form method="post" style="max-width:900px">
+  {% csrf_token %}
+  <div class="panel">
+    <div class="panel-h">Add-on category</div>
+    <div class="form-grid">
+      <div class="field">
+        <label for="f-name">Name</label>
+        <input id="f-name" type="text" name="name" required maxlength="120" value="{{ category.name }}"
+               placeholder="e.g. Postcards">
+      </div>
+      <div class="field">
+        <label for="f-nameth">Name in Thai <span class="sm">optional</span></label>
+        <input id="f-nameth" type="text" name="name_th" maxlength="120" value="{{ category.name_th }}"
+               placeholder="โปสการ์ด">
+      </div>
+      <div class="field">
+        <label for="f-min">Minimum picks</label>
+        <input id="f-min" type="number" name="min_select" min="0" value="{{ category.min_select }}">
+        <span class="hint">0 = optional. 1 = the cashier must choose one before adding the product.</span>
+      </div>
+      <div class="field">
+        <label for="f-max">Maximum picks</label>
+        <input id="f-max" type="number" name="max_select" min="0" value="{{ category.max_select }}">
+        <span class="hint">0 = no limit. 1 = only one of these per item.</span>
+      </div>
+      <div class="field">
+        <label for="f-order">Order</label>
+        <input id="f-order" type="number" name="order" min="0" value="{{ category.order }}">
+        <span class="hint">Lower numbers show first in the till's add-on picker.</span>
+      </div>
+      <div class="field">
+        <label>&nbsp;</label>
+        <label class="check">
+          <input type="checkbox" name="active" {% if category.active %}checked{% endif %}>
+          Offer this category on the till
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:16px">
+    <div class="panel-h">Add-ons in this category
+      <div class="spacer"></div>
+      <a class="btn" href="{% url 'backoffice:add_on_new' %}?{{ qs }}" target="_blank" rel="noopener">
+        <svg><use href="#i-plus"/></svg> New add-on</a></div>
+    {% if all_add_ons %}
+    <div style="padding:14px 20px;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px 20px">
+      {% for a in all_add_ons %}
+      <label class="check">
+        <input type="checkbox" name="add_ons" value="{{ a.id }}" {% if a.id in picked_add_ons %}checked{% endif %}>
+        <span>{{ a.name }} <span class="money" style="color:var(--mut)">฿{{ a.price|floatformat:2|intcomma }}</span>{% if not a.active %} <span class="tag t-out">Off</span>{% endif %}</span>
+      </label>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty"><svg><use href="#i-plus"/></svg>No add-ons at {{ branch.name }} yet — create some first.</div>
+    {% endif %}
+  </div>
+
+  <div class="panel" style="margin-top:16px">
+    <div class="panel-h">Products it is offered on
+      <span style="color:var(--mut);font-weight:500;margin-left:8px" id="pickedCount"></span>
+      <div class="spacer"></div>
+      <input type="search" class="inp" id="productSearch" placeholder="Search products" style="max-width:260px;height:34px">
+    </div>
+    {% if all_products %}
+    <div style="padding:10px 20px 14px;max-height:420px;overflow:auto" id="productList">
+      {% regroup all_products by category as groups %}
+      {% for g in groups %}
+      <div class="pgroup" style="margin-top:10px">
+        <div style="display:flex;align-items:center;gap:10px;font-size:12.5px;font-weight:600;color:var(--mut);margin-bottom:6px">
+          {{ g.grouper.name|default:"No category" }}
+          <button type="button" class="btn" style="height:26px;padding:0 9px;font-size:12px" data-all>Tick all</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px 20px">
+          {% for p in g.list %}
+          <label class="check prow" data-name="{{ p.name|lower }} {{ p.barcode|lower }}">
+            <input type="checkbox" name="products" value="{{ p.id }}" {% if p.id in picked_products %}checked{% endif %}>
+            <span>{{ p.name }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty"><svg><use href="#i-box"/></svg>No products on sale at {{ branch.name }}.</div>
+    {% endif %}
+  </div>
+
+  <div class="panel" style="margin-top:16px">
+    {% if sync_branches %}
+    <div class="form-grid">
+      <div class="field wide">
+        <label>Other branches</label>
+        <label class="check">
+          <input type="checkbox" name="sync_all" value="1">
+          Sync to all branches
+        </label>
+        <span class="hint">
+          Creates or updates this category at every other active branch ({{ sync_branches|length }}),
+          with its add-ons (created there if missing, price and cost copied) and linked to that
+          branch's own copies of these products — matched by Shopster product ID, then name.
+          A product a branch does not sell is skipped there.
+        </span>
+      </div>
+    </div>
+    {% endif %}
+    <div class="form-actions">
+      <button type="submit" class="btn btn-blue">
+        <svg><use href="#i-check"/></svg>
+        {% if mode == 'new' %}Create add-on category{% else %}Save changes{% endif %}</button>
+      <a class="btn" href="{% url 'backoffice:add_on_category_list' %}?{{ qs }}">Cancel</a>
+    </div>
+  </div>
+</form>
+
+<script>
+(function () {
+  var list = document.getElementById('productList');
+  if (!list) return;
+  var search = document.getElementById('productSearch');
+  var count = document.getElementById('pickedCount');
+  function recount() {
+    var n = list.querySelectorAll('input[name="products"]:checked').length;
+    count.textContent = n ? '· ' + n + ' ticked' : '';
+  }
+  search.addEventListener('input', function () {
+    var q = search.value.trim().toLowerCase();
+    list.querySelectorAll('.pgroup').forEach(function (g) {
+      var shown = 0;
+      g.querySelectorAll('.prow').forEach(function (row) {
+        var hit = !q || row.dataset.name.indexOf(q) !== -1;
+        row.style.display = hit ? '' : 'none';
+        if (hit) shown++;
+      });
+      g.style.display = shown ? '' : 'none';
+    });
+  });
+  search.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+  list.addEventListener('change', recount);
+  list.querySelectorAll('[data-all]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var boxes = Array.prototype.filter.call(
+        btn.closest('.pgroup').querySelectorAll('.prow'),
+        function (row) { return row.style.display !== 'none'; }
+      ).map(function (row) { return row.querySelector('input'); });
+      var all = boxes.every(function (b) { return b.checked; });
+      boxes.forEach(function (b) { b.checked = !all; });
+      recount();
+    });
+  });
+  recount();
+})();
+</script>
+{% endblock %}

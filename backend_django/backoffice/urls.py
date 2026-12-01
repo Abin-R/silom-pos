@@ -1,7 +1,7 @@
 from django.contrib.auth import views as auth_views
 from django.urls import path
 
-from . import periodic_check_views, production_views, views
+from . import addon_views, periodic_check_views, production_views, views
 
 app_name = "backoffice"
 
@@ -62,6 +62,8 @@ urlpatterns = [
     path("report/tax", views.report_tax, name="report_tax"),
     path("report/tax/export", views.report_tax_export, name="report_tax_export"),
     path("report/sku/export", views.report_sku_export, name="report_sku_export"),
+    path("report/add-ons", addon_views.report_add_on, name="report_add_on"),
+    path("report/add-ons/export", addon_views.report_add_on_export, name="report_add_on_export"),
 
     # Inventory
     path("inventory", views.inventory_summary, name="inventory"),
@@ -132,6 +134,16 @@ urlpatterns = [
     path("discounts/<uuid:discount_id>/delete", views.discount_delete, name="discount_delete"),
 
     # Units
+    path("add-ons", addon_views.add_on_list, name="add_on_list"),
+    path("add-ons/new", addon_views.add_on_new, name="add_on_new"),
+    path("add-ons/<uuid:add_on_id>", addon_views.add_on_detail, name="add_on_detail"),
+    path("add-ons/<uuid:add_on_id>/delete", addon_views.add_on_delete, name="add_on_delete"),
+    path("add-on-categories", addon_views.add_on_category_list, name="add_on_category_list"),
+    path("add-on-categories/new", addon_views.add_on_category_new, name="add_on_category_new"),
+    path("add-on-categories/<uuid:category_id>", addon_views.add_on_category_detail,
+         name="add_on_category_detail"),
+    path("add-on-categories/<uuid:category_id>/delete", addon_views.add_on_category_delete,
+         name="add_on_category_delete"),
     path("units", views.unit_list, name="unit_list"),
     path("units/new", views.unit_new, name="unit_new"),
     path("units/create-ajax", views.unit_create_ajax, name="unit_create_ajax"),

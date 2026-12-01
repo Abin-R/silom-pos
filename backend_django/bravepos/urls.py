@@ -37,6 +37,8 @@ urlpatterns = [
     path('discount-types/', views.discount_types),
     path('payment-types', views.payment_types),
     path('payment-types/', views.payment_types),
+    path('add-on-categories', views.add_on_categories),
+    path('add-on-categories/', views.add_on_categories),
 
     # Auth — new email/password flow with branch-scoped sessions
     path('auth/login', views.auth_login),

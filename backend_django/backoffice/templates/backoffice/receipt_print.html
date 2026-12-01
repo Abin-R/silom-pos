@@ -104,8 +104,13 @@
       <div class="row bold"><span class="l">QTY &#3619;&#3634;&#3618;&#3621;&#3632;&#3648;&#3629;&#3637;&#3618;&#3604;</span><span class="r">Total</span></div>
       {% for it in items %}
       <div class="it">
+        {% if it.add_on %}
+        <div class="qty"></div>
+        <div class="desc">+ {% if it.qty > 1 %}{{ it.qty }}x {% endif %}{{ it.name }}</div>
+        {% else %}
         <div class="qty">{{ it.qty }}</div>
         <div class="desc">{{ it.name }}{% if it.barcode %}<div class="bc">{{ it.barcode }}</div>{% endif %}</div>
+        {% endif %}
         <div class="amt">{{ it.line_total|floatformat:2 }}</div>
       </div>
       {% endfor %}

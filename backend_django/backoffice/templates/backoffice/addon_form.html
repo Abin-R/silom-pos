@@ -1,0 +1,72 @@
+{% extends "backoffice/base.html" %}
+{% comment %}
+  Add / edit an add-on — SilomPOS's Add Add-on form (name, cost/unit) plus
+  the price it sells for.
+{% endcomment %}
+
+{% block title %}{% if mode == 'new' %}Add add-on{% else %}{{ add_on.name }}{% endif %}{% endblock %}
+{% block page_title %}{% if mode == 'new' %}Add add-on{% else %}{{ add_on.name }}{% endif %}{% endblock %}
+{% block page_sub %}<div class="tb-sub">At {{ branch.name }} · put it in an add-on category to offer it on the till</div>{% endblock %}
+
+{% block topbar_end %}
+  <a class="btn" href="{% url 'backoffice:add_on_list' %}?{{ qs }}">
+    <svg><use href="#i-back"/></svg> Back to add-ons</a>
+{% endblock %}
+
+{% block content %}
+<form method="post" style="max-width:720px">
+  {% csrf_token %}
+  <div class="panel">
+    <div class="panel-h">Add-on</div>
+    <div class="form-grid">
+      <div class="field">
+        <label for="f-name">Add-on name</label>
+        <input id="f-name" type="text" name="name" required maxlength="200" value="{{ add_on.name }}"
+               placeholder="e.g. “Congrats!” Sign (Gold)">
+      </div>
+      <div class="field">
+        <label for="f-nameth">Name in Thai <span class="sm">optional</span></label>
+        <input id="f-nameth" type="text" name="name_th" maxlength="200" value="{{ add_on.name_th }}"
+               placeholder="ป้าย Congrats สีทอง">
+      </div>
+      <div class="field">
+        <label for="f-price">Price (฿)</label>
+        <input id="f-price" type="number" name="price" step="0.01" min="0" required
+               value="{{ add_on.price|default_if_none:0|stringformat:'s' }}">
+        <span class="hint">Added to the line it is chosen on. 0 for a free extra. Includes VAT, like product prices.</span>
+      </div>
+      <div class="field">
+        <label for="f-cost">Cost / unit (฿)</label>
+        <input id="f-cost" type="number" name="cost" step="0.01" min="0"
+               value="{{ add_on.cost|default_if_none:0|stringformat:'s' }}">
+        <span class="hint">For profit in the reports. Each sale keeps the cost it had that day.</span>
+      </div>
+      <div class="field wide">
+        <label class="check">
+          <input type="checkbox" name="active" {% if add_on.active %}checked{% endif %}>
+          Offer this add-on on the till
+        </label>
+      </div>
+      {% if sync_branches %}
+      <div class="field wide">
+        <label>Other branches</label>
+        <label class="check">
+          <input type="checkbox" name="sync_all" value="1">
+          Sync to all branches
+        </label>
+        <span class="hint">
+          Creates or updates this add-on at every other active branch ({{ sync_branches|length }}) —
+          name, Thai name, price, cost and on/off — matched by the name it had before this save.
+        </span>
+      </div>
+      {% endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-blue">
+        <svg><use href="#i-check"/></svg>
+        {% if mode == 'new' %}Create add-on{% else %}Save changes{% endif %}</button>
+      <a class="btn" href="{% url 'backoffice:add_on_list' %}?{{ qs }}">Cancel</a>
+    </div>
+  </div>
+</form>
+{% endblock %}

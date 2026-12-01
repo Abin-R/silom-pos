@@ -1,0 +1,85 @@
+{% extends "backoffice/base.html" %}
+{% load backoffice_ui humanize %}
+{% comment %}
+  Add-ons at the selected branch — the SilomPOS Add-on page.  An add-on
+  reaches the till through an add-on category linked to a product.
+{% endcomment %}
+
+{% block title %}Add-ons{% endblock %}
+{% block page_title %}Add-ons{% endblock %}
+{% block page_sub %}
+  <div class="tb-sub">{{ add_ons|length }} add-on{{ add_ons|length|pluralize }}{% if branch %} at {{ branch.name }}{% endif %} · extras sold on a product, like a sign or a postcard</div>
+{% endblock %}
+
+{% block topbar_end %}
+  <a class="btn" href="{% url 'backoffice:add_on_category_list' %}?{{ qs }}">
+    <svg><use href="#i-folder"/></svg> Add-on categories</a>
+  {% if add_ons_enabled %}
+  <a class="btn btn-blue" href="{% url 'backoffice:add_on_new' %}?{{ qs }}">
+    <svg><use href="#i-plus"/></svg> Add add-on</a>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="panel">
+  {% if not branch %}
+  <div class="empty"><svg><use href="#i-store"/></svg>Pick a branch in the header — add-ons belong to one branch.</div>
+  {% elif not add_ons_enabled %}
+  <div class="empty"><svg><use href="#i-shield"/></svg>Add-ons are switched on at test branches only for now.
+    {{ branch.name }} is not a test branch, so its tills never offer add-ons.
+    Pick a test branch in the header.</div>
+  {% else %}
+  <table class="tbl">
+    <thead>
+      <tr>
+        <th style="width:56px">#</th><th>Add-on</th>
+        <th class="r" style="width:110px">Cost</th><th class="r" style="width:120px">Price</th>
+        <th>Add-on categories</th>
+        <th style="width:100px">Status</th><th class="r" style="width:110px">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for a in add_ons %}
+      <tr>
+        <td class="money" style="color:var(--mut)">{{ forloop.counter }}</td>
+        <td>
+          <a href="{% url 'backoffice:add_on_detail' add_on_id=a.id %}?{{ qs }}">
+            <b style="font-weight:620;color:var(--txt)">{{ a.name }}</b></a>
+          {% if a.name_th %}<div class="sub">{{ a.name_th }}</div>{% endif %}
+        </td>
+        <td class="r money" style="color:var(--mut)">{% if a.cost %}฿{{ a.cost|floatformat:2|intcomma }}{% else %}—{% endif %}</td>
+        <td class="r money" style="font-weight:620">฿{{ a.price|floatformat:2|intcomma }}</td>
+        <td>
+          {% for c in a.categories.all %}<span class="tag t-info" style="margin:2px 4px 2px 0">{{ c.name }}</span>{% empty %}<span style="color:var(--mut)">Not in a category — not on the till</span>{% endfor %}
+        </td>
+        <td>
+          {% if a.active %}<span class="tag t-ok">Active</span>
+          {% else %}<span class="tag t-out">Off</span>{% endif %}
+        </td>
+        <td class="r">
+          <span style="display:inline-flex;gap:6px">
+            <a class="ico-btn" title="Edit" href="{% url 'backoffice:add_on_detail' add_on_id=a.id %}?{{ qs }}">
+              <svg><use href="#i-pencil"/></svg></a>
+            <form method="post" action="{% url 'backoffice:add_on_delete' add_on_id=a.id %}?{{ qs }}"
+                  style="display:inline"
+                  onsubmit="return confirm('{% if a.n_sold %}“{{ a.name|escapejs }}” has been sold, so it will be switched off instead of deleted. Continue?{% else %}Delete add-on “{{ a.name|escapejs }}”?{% endif %}');">
+              {% csrf_token %}
+              <button type="submit" class="ico-btn danger" title="{% if a.n_sold %}Switch off{% else %}Delete{% endif %}"><svg><use href="#i-trash"/></svg></button>
+            </form>
+          </span>
+        </td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="7" class="empty">
+        <svg><use href="#i-plus"/></svg>
+        No add-ons at {{ branch.name }} yet.
+        <div style="margin-top:16px">
+          <a class="btn btn-blue" href="{% url 'backoffice:add_on_new' %}?{{ qs }}">
+            <svg><use href="#i-plus"/></svg> Create the first add-on</a></div>
+      </td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

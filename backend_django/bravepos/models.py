@@ -732,6 +732,66 @@ class Product(models.Model):
         return self.name
 
 
+class AddOn(models.Model):
+    """A priced extra sold on a product line — a "Congrats!" sign on a cake, a
+    postcard.  Mirrors the SilomPOS Add-on list.  Branch-scoped like the rest
+    of the catalogue.  Not stock-tracked: a sale records it as its own
+    OrderItem (``add_on`` set, ``product`` empty, ``parent`` = the line it
+    was added to), so it never touches stock."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey(
+        "Branch", on_delete=models.CASCADE, related_name="add_ons",
+    )
+    name = models.CharField(max_length=200)
+    name_th = models.CharField(max_length=200, blank=True, default="")
+    cost = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    order = models.IntegerField(default=0)
+    # Retiring an add-on that has sold is active=False, never a delete, the
+    # same rule as products.
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        indexes = [models.Index(fields=["branch"])]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class AddOnCategory(models.Model):
+    """A group of add-ons offered together on the products linked to it — e.g.
+    "Postcards" on every cake.  On the till, tapping a linked product asks for
+    a pick from each of its categories.
+
+    ``min_select`` 0 makes the group optional; ``max_select`` 0 means no
+    limit.  Both count add-on units for one unit of the product."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey(
+        "Branch", on_delete=models.CASCADE, related_name="add_on_categories",
+    )
+    name = models.CharField(max_length=120)
+    name_th = models.CharField(max_length=120, blank=True, default="")
+    min_select = models.PositiveIntegerField(default=0)
+    max_select = models.PositiveIntegerField(default=0)
+    order = models.IntegerField(default=0)
+    active = models.BooleanField(default=True)
+    add_ons = models.ManyToManyField(AddOn, blank=True, related_name="categories")
+    products = models.ManyToManyField(
+        "Product", blank=True, related_name="addon_categories",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["order", "name"]
+        indexes = [models.Index(fields=["branch"])]
+
+    def __str__(self) -> str:
+        return self.name
+
+
 class ProductSaleWindow(models.Model):
     """One stretch of dates a product is on sale: launch → discontinue.
 
@@ -1229,6 +1289,22 @@ class OrderItem(models.Model):
     # the guest would have bought the croissant anyway.  A real answer needs
     # a holdout, which Branch.suggestions_enabled makes possible later.
     suggested = models.BooleanField(default=False)
+
+    # Add-on lines.  An add-on chosen on a line is saved as its own OrderItem
+    # right after it: ``parent`` is the line it was added to, ``add_on`` the
+    # add-on, ``product`` empty (so stock never moves), ``qty`` the add-on
+    # units for the whole line.  Keeping it a line means every price × qty
+    # total already counts its money.  ``cost`` is the add-on's cost on the
+    # day, so its margin is not rewritten by a later cost edit.
+    parent = models.ForeignKey(
+        "self", on_delete=models.CASCADE, null=True, blank=True,
+        related_name="add_on_lines",
+    )
+    add_on = models.ForeignKey(
+        AddOn, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="order_items",
+    )
+    cost = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 
 
 # ─── Parked orders ───────────────────────────────────────────────────────────

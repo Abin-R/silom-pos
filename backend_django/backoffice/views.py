@@ -63,7 +63,7 @@ from bravepos.models import (
 )
 from backoffice import branch_register, payment_filters
 from bravepos import (
-    appdist, catalog, crm, discounts, grab_sync, images, inventory_history, permissions,
+    add_ons, appdist, catalog, crm, discounts, grab_sync, images, inventory_history, permissions,
     sale_windows,
 )
 from bravepos import branch_sync as sync_sections
@@ -506,9 +506,8 @@ def dashboard(request):
     cancel_bills = orders_all.filter(status="cancel").count()
 
     items = OrderItem.objects.filter(order__in=orders)
-    profit = items.annotate(
-        line_profit=(F("price") - Coalesce(F("product__cost"), Decimal(0))) * F("qty")
-    ).aggregate(p=Sum("line_profit"))["p"] or Decimal(0)
+    profit = items.annotate(line_profit=_profit_expr()).aggregate(
+        p=Sum("line_profit"))["p"] or Decimal(0)
 
     settings_row = Settings.objects.first()
     tax_percent = settings_row.tax_percent if settings_row else Decimal("7")
@@ -579,7 +578,7 @@ def dashboard(request):
     # the alias here causes Django to resolve F("qty") in the next annotation
     # against the aggregate instead of the column, raising FieldError.
     top_products = list(
-        items.values("name")
+        items.filter(parent__isnull=True).values("name")
         .annotate(qty_sold=Sum("qty"), sales=Sum(F("price") * F("qty")))
         .order_by("-sales")[:5]
     )
@@ -895,19 +894,27 @@ def _build_transaction_row(o, tax_percent, tax_mode, service_charge_pct):
     processing_fee = (o.processing_fee or Decimal(0)) + (o.processing_fee_vat or Decimal(0))
 
     items_data = []
-    for it in o.items.all():
+    add_on_total = Decimal(0)
+    for it in add_ons.order_lines(o):
         line_total = (it.price or Decimal(0)) * (it.qty or 0)
+        if it.parent_id:
+            add_on_total += line_total
         items_data.append({
             "item": it,
             "barcode": it.product.barcode if it.product_id else "",
             "line_total": line_total,
+            "add_on": bool(it.parent_id),
         })
 
     return {
         "order": o,
         "items": items_data,
         "promotion_discount": Decimal(0),   # no promo tracking yet
-        "add_on_total": Decimal(0),         # no add-on tracking yet
+        # Money of the add-on lines (OrderItem.parent set).  Already inside
+        # the subtotal, like SilomPOS's column.
+        "add_on_total": add_on_total,
+        # Lines of the bill, not counting add-ons on them.
+        "line_count": sum(1 for d in items_data if not d["add_on"]),
         "service_charge": service_charge,
         "rounding_adj": Decimal(0),
         "shipping_fee": Decimal(0),
@@ -1273,15 +1280,18 @@ def receipt_print(request, order_number):
 
     items = []
     item_count = 0
-    for it in order.items.all():
+    for it in add_ons.order_lines(order):
         items.append({
             "name": it.name,
             "barcode": (it.product.barcode if it.product_id else "") or "",
             "qty": it.qty or 0,
             "price": it.price or Decimal(0),
             "line_total": (it.price or Decimal(0)) * (it.qty or 0),
+            # Printed indented under its line; not counted as an item.
+            "add_on": bool(it.parent_id),
         })
-        item_count += it.qty or 0
+        if not it.parent_id:
+            item_count += it.qty or 0
     gross_subtotal = sum((i["line_total"] for i in items), Decimal(0))
 
     # Queue number - mirror the app: last two digits of the invoice number,
@@ -1332,8 +1342,9 @@ def receipt_print(request, order_number):
 def _profit_expr():
     """Per-line profit: (price - product.cost) * qty. Wrapped because the
     multiplication output type can't be inferred when one side is nullable."""
+    # An add-on line carries its own cost, snapshotted at the sale.
     return ExpressionWrapper(
-        (F("price") - Coalesce(F("product__cost"), Decimal(0))) * F("qty"),
+        (F("price") - Coalesce(F("cost"), F("product__cost"), Decimal(0))) * F("qty"),
         output_field=DecimalField(max_digits=14, decimal_places=2),
     )
 
@@ -1980,7 +1991,10 @@ def _report_sell_items(branch, dfrom, dto):
             order__created_at__lte=end,
         )
         .exclude(order__status="cancel")
+        # An add-on line is folded into the row of the line it was added to.
+        .filter(parent__isnull=True)
         .select_related("order", "product")
+        .prefetch_related("add_on_lines")
         .order_by("-order__created_at")
     )
     if branch:
@@ -1990,7 +2004,9 @@ def _report_sell_items(branch, dfrom, dto):
 
 def _sell_row(it):
     """Derived columns for a single line item, shared by page and export."""
-    line_sub = (it.price or Decimal(0)) * (it.qty or 0)
+    # The add-ons chosen on this line are part of it, as on the till.
+    add_on_total = add_ons.add_on_lines_total(it.add_on_lines.all())
+    line_sub = (it.price or Decimal(0)) * (it.qty or 0) + add_on_total
     # The POS only has per-line discounts (a bill's discount_amount is their
     # sum), and it clamps each one to its line total — mirror that here so a
     # stale/oversized value can't push the line negative.
@@ -1998,7 +2014,7 @@ def _sell_row(it):
     return {
         "item": it,
         "barcode": it.product.barcode if it.product_id else "",
-        "add_on_total": Decimal(0),
+        "add_on_total": add_on_total,
         "discount": disc,
         "sub_total": line_sub,
         "total": line_sub - disc,
@@ -2094,6 +2110,8 @@ def _report_sku_rows(branch, dfrom, dto):
     items = OrderItem.objects.filter(
         order__created_at__gte=start,
         order__created_at__lte=end,
+        # Add-on lines have no product; they are not product sales.
+        add_on__isnull=True, parent__isnull=True,
     ).exclude(order__status="cancel")
     if branch:
         items = items.filter(order__branch=branch)
@@ -4182,6 +4200,7 @@ def product_detail(request, product_id):
             with transaction.atomic():
                 product.save()
                 sale_windows.replace(product, windows)
+                add_ons.save_product_tab(product, request.POST)
                 fanout = (
                     catalog.fanout_product(product, previous_name=previous_name,
                                            previous_barcode=previous_barcode)
@@ -4206,6 +4225,7 @@ def product_detail(request, product_id):
         "units": _product_form_units(product.branch or branch),
         "mode": "edit",
         "window_rows": window_rows,
+        "addon_tab": _product_addon_tab(product, product.branch or branch, request),
         "schedule": sale_windows.status(product.sale_windows.all()),
         "schedule_returns": bool(sale_windows.next_launch(
             product.sale_windows.all(), sale_windows.today())),
@@ -4324,6 +4344,7 @@ def product_new(request):
             with transaction.atomic():
                 product.save()
                 sale_windows.replace(product, windows)
+                add_ons.save_product_tab(product, request.POST)
                 fanout = catalog.fanout_product(product) if sync_all else None
                 change = sale_windows.apply(product)
             messages.success(
@@ -4341,6 +4362,7 @@ def product_new(request):
         "units": _product_form_units(branch),
         "mode": "new",
         "window_rows": window_rows,
+        "addon_tab": _product_addon_tab(product, branch, request),
         "form_errors": form_errors,
         "duplicate": duplicate,
         "sync_all": sync_all,
@@ -4349,6 +4371,16 @@ def product_new(request):
         "qs": _filter_qs(request),
     }
     return render(request, "backoffice/product_form.html", context)
+
+
+def _product_addon_tab(product, branch, request):
+    """The product form's Add-ons tab: the branch's add-on categories and
+    which are ticked — what was posted when the form comes back with errors."""
+    cats, linked = add_ons.product_tab(product, branch)
+    if request.method == "POST" and request.POST.get("addon_tab"):
+        linked = set(request.POST.getlist("addon_categories"))
+    return {"categories": cats, "linked": {str(x) for x in linked},
+            "enabled": add_ons.enabled_for(branch)}
 
 
 def _sync_message(source, targets, results):

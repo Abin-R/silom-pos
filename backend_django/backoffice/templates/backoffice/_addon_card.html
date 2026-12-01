@@ -1,0 +1,31 @@
+{% comment %}
+  One add-on category on the product form's Add-ons tab, as SilomPOS draws
+  it: name, pick rule, how many add-ons, and each add-on with its price.
+  The + / − button moves the card between "Add-on categories" and "Active on
+  this product"; the hidden checkbox is what the product's Save posts.
+  Expects ``c`` (an AddOnCategory with add_ons prefetched) and ``on``.
+{% endcomment %}
+<div class="ao-card" data-order="{{ forloop.counter0 }}">
+  <input type="checkbox" name="addon_categories" value="{{ c.id }}" form="productForm" hidden {% if on %}checked{% endif %}>
+  <div class="ao-card-h">
+    <div style="min-width:0">
+      <div class="ao-name">{{ c.name }}{% if not c.active %} <span class="tag t-out">Off</span>{% endif %}</div>
+      <div class="ao-rule">
+        {% if c.min_select %}Required (Minimum: {{ c.min_select }}{% if c.max_select %}, Maximum: {{ c.max_select }}{% endif %})
+        {% else %}Add-on{% if c.max_select %} (Maximum: {{ c.max_select }}){% else %} (no limit){% endif %}{% endif %}
+      </div>
+    </div>
+    <div class="ao-card-r">
+      <button type="button" class="ao-toggle" title="Add to / remove from this product" aria-label="Add or remove {{ c.name }}">
+        <span class="ao-plus">+</span><span class="ao-minus">&minus;</span></button>
+      <span class="ao-count">Totals {{ c.n_add_ons }}</span>
+    </div>
+  </div>
+  <ul class="ao-items">
+    {% for a in c.add_ons.all %}
+    <li{% if not a.active %} class="off"{% endif %}><span>{{ a.name }}{% if not a.active %} (off){% endif %}</span><span class="money">{{ a.price }}</span></li>
+    {% empty %}
+    <li class="off"><span>No add-ons in this category yet</span></li>
+    {% endfor %}
+  </ul>
+</div>

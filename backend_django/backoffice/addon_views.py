@@ -1,0 +1,445 @@
+"""Add-ons and add-on categories — the SilomPOS "Add-on" / "Add-on Category"
+pages, under the Catalogue.
+
+Both are branch-scoped.  Every view reaches a row only through the branch in
+the header picker, so a URL for another branch's row is a 404 rather than an
+edit the picker does not show.  "Sync to all branches" carries a save to every
+other active branch (bravepos.add_ons).
+"""
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from decimal import Decimal
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
+from django.db import transaction
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, Max, Prefetch, Sum
+from django.db.models.functions import Coalesce
+from django.http import Http404
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+
+from bravepos import add_ons as add_on_rules
+from bravepos.models import AddOn, AddOnCategory, Order, OrderItem, Product
+
+from .views import (
+    _common_filters, _csv_num, _csv_response, _date_window,
+    _fanout_message, _filter_qs, _product_decimal, _profit_expr, _write_export_header,
+)
+
+_NAME_MAX = 200
+_CATEGORY_NAME_MAX = 120
+
+
+def _branch_or_404(request):
+    branches, branch, _, _ = _common_filters(request)
+    if branch is None:
+        raise Http404("No branch selected")
+    if not add_on_rules.enabled_for(branch):
+        raise Http404("Add-ons are switched on at test branches only")
+    return branches, branch
+
+
+def _sync_branch_names(branch):
+    """The branches "Sync to all branches" would write to, for the form."""
+    return [b.name for b in add_on_rules.sync_targets(branch)]
+
+
+def _context(request, branches, branch, active, **extra):
+    return {
+        "active": active,
+        "branches": branches,
+        "branch": branch,
+        "hide_dates": True,
+        # False at a branch that is not a test branch: the lists say so
+        # instead of offering to add anything.
+        "add_ons_enabled": add_on_rules.enabled_for(branch),
+        "qs": _filter_qs(request),
+        **extra,
+    }
+
+
+def _name(post, field, label, limit, errors, required=True):
+    value = (post.get(field) or "").strip()
+    if required and not value:
+        errors.append(f"{label} is required.")
+    if len(value) > limit:
+        errors.append(f"{label} is {len(value)} characters — the most that fits is {limit}.")
+    return value
+
+
+def _whole(post, field, label, errors):
+    raw = (post.get(field) or "").strip()
+    if not raw:
+        return 0
+    try:
+        value = int(raw)
+    except ValueError:
+        errors.append(f"{label} must be a whole number — “{raw}” isn't one.")
+        return 0
+    if value < 0:
+        errors.append(f"{label} can't be below 0.")
+        return 0
+    return value
+
+
+# ── Add-ons ─────────────────────────────────────────────────────────────────
+def _apply_add_on_form(add_on, post):
+    errors = []
+    add_on.name = _name(post, "name", "Add-on name", _NAME_MAX, errors)
+    add_on.name_th = _name(post, "name_th", "Thai name", _NAME_MAX, errors, required=False)
+    add_on.cost = _product_decimal(post, "cost", "Cost", errors)
+    add_on.price = _product_decimal(post, "price", "Price", errors)
+    if add_on.cost < 0 or add_on.price < 0:
+        errors.append("Cost and price can't be below 0.")
+    add_on.active = post.get("active") == "on"
+    return errors
+
+
+def _save_add_on(request, add_on, previous_name, verb):
+    fanout = None
+    with transaction.atomic():
+        add_on.save()
+        if request.POST.get("sync_all"):
+            fanout = add_on_rules.fanout_add_on(add_on, previous_name=previous_name)
+    messages.success(request, f"{verb} “{add_on.name}”." + _fanout_message(fanout))
+
+
+@login_required
+def add_on_list(request):
+    """The branch's add-ons — SilomPOS's Add-on page: name, cost, price."""
+    branches, branch, _, _ = _common_filters(request)
+    rows = (
+        AddOn.objects.filter(branch=branch)
+        .prefetch_related("categories")
+        .annotate(n_sold=Count("order_items"))
+        .order_by("-active", "name")
+    ) if add_on_rules.enabled_for(branch) else AddOn.objects.none()
+    return render(request, "backoffice/addon_list.html", _context(
+        request, branches, branch, "add_ons", add_ons=rows))
+
+
+def _add_on_form(request, branches, branch, add_on, mode):
+    return render(request, "backoffice/addon_form.html", _context(
+        request, branches, branch, "add_ons", add_on=add_on, mode=mode,
+        sync_branches=_sync_branch_names(branch)))
+
+
+@login_required
+def add_on_new(request):
+    branches, branch = _branch_or_404(request)
+    add_on = AddOn(branch=branch, active=True)
+    if request.method == "POST":
+        errors = _apply_add_on_form(add_on, request.POST)
+        if not errors:
+            add_on.order = (branch.add_ons.aggregate(m=Max("order"))["m"] or 0) + 1
+            _save_add_on(request, add_on, None, "Added")
+            return redirect(reverse("backoffice:add_on_list") + f"?{_filter_qs(request)}")
+        for e in errors:
+            messages.error(request, e)
+    return _add_on_form(request, branches, branch, add_on, "new")
+
+
+@login_required
+def add_on_detail(request, add_on_id):
+    branches, branch = _branch_or_404(request)
+    add_on = get_object_or_404(AddOn, id=add_on_id, branch=branch)
+    if request.method == "POST":
+        previous_name = add_on.name
+        errors = _apply_add_on_form(add_on, request.POST)
+        if not errors:
+            _save_add_on(request, add_on, previous_name, "Saved")
+            return redirect(reverse("backoffice:add_on_list") + f"?{_filter_qs(request)}")
+        for e in errors:
+            messages.error(request, e)
+    return _add_on_form(request, branches, branch, add_on, "edit")
+
+
+@login_required
+def add_on_delete(request, add_on_id):
+    """Delete an add-on that has never sold.  One that has is switched off
+    instead: past bills keep its name either way (OrderItem snapshots it), but
+    the row is what the add-on reports will read."""
+    _, branch = _branch_or_404(request)
+    add_on = get_object_or_404(AddOn, id=add_on_id, branch=branch)
+    if request.method == "POST":
+        if add_on.order_items.exists():
+            add_on.active = False
+            add_on.save(update_fields=["active", "updated_at"])
+            messages.success(request, f"“{add_on.name}” has been sold, so it is switched off "
+                                      "instead of deleted. It no longer shows on the till.")
+        else:
+            name = add_on.name
+            add_on.delete()
+            messages.success(request, f"Deleted “{name}”.")
+    return redirect(reverse("backoffice:add_on_list") + f"?{_filter_qs(request)}")
+
+
+# ── Add-on categories ───────────────────────────────────────────────────────
+def _branch_products(branch):
+    return (Product.objects.filter(branch=branch, active=True)
+            .select_related("category")
+            .order_by("category__order", "category__name", "sort_order", "name"))
+
+
+def _apply_category_form(category, post, branch):
+    """Fields onto ``category``; returns ``(errors, add_ons, products)`` —
+    the M2M picks, resolved within ``branch`` only, set after the save."""
+    errors = []
+    category.name = _name(post, "name", "Category name", _CATEGORY_NAME_MAX, errors)
+    category.name_th = _name(post, "name_th", "Thai name", _CATEGORY_NAME_MAX, errors,
+                             required=False)
+    category.min_select = _whole(post, "min_select", "Minimum picks", errors)
+    category.max_select = _whole(post, "max_select", "Maximum picks", errors)
+    category.order = _whole(post, "order", "Order", errors)
+    category.active = post.get("active") == "on"
+    if category.max_select and category.min_select > category.max_select:
+        errors.append("Minimum picks can't be more than the maximum.")
+    # Ids that are not this branch's (a stale tab, a hand-edited POST) are
+    # ignored rather than trusted.
+    add_ons = list(AddOn.objects.filter(branch=branch, id__in=_ids(post, "add_ons")))
+    products = list(Product.objects.filter(branch=branch, id__in=_ids(post, "products")))
+    if category.min_select and not add_ons:
+        errors.append("A category that needs a pick must offer at least one add-on.")
+    return errors, add_ons, products
+
+
+def _ids(post, field):
+    out = []
+    for raw in post.getlist(field):
+        try:
+            out.append(uuid.UUID(raw))
+        except ValueError:
+            pass
+    return out
+
+
+def _save_category(request, category, add_ons, products, previous_name, verb):
+    fanout = None
+    with transaction.atomic():
+        category.save()
+        category.add_ons.set(add_ons)
+        category.products.set(products)
+        if request.POST.get("sync_all"):
+            fanout = add_on_rules.fanout_add_on_category(category, previous_name=previous_name)
+    message = f"{verb} “{category.name}”." + _fanout_message(fanout)
+    missing = (fanout or {}).get("missing_products") or {}
+    if missing:
+        message += " Some linked products are not sold at " + ", ".join(
+            f"{name} ({n})" for name, n in sorted(missing.items())) + "; skipped there."
+    messages.success(request, message)
+
+
+@login_required
+def add_on_category_list(request):
+    branches, branch, _, _ = _common_filters(request)
+    rows = (
+        AddOnCategory.objects.filter(branch=branch)
+        .annotate(n_add_ons=Count("add_ons", distinct=True),
+                  n_products=Count("products", distinct=True))
+        .prefetch_related(Prefetch("add_ons", queryset=AddOn.objects.order_by("name")))
+        .order_by("order", "name")
+    ) if add_on_rules.enabled_for(branch) else AddOnCategory.objects.none()
+    return render(request, "backoffice/addon_category_list.html", _context(
+        request, branches, branch, "add_on_categories", categories=rows))
+
+
+def _category_form(request, branches, branch, category, mode, add_ons=None, products=None):
+    if add_ons is None:
+        add_ons = list(category.add_ons.all()) if category.pk else []
+        products = list(category.products.all()) if category.pk else []
+    return render(request, "backoffice/addon_category_form.html", _context(
+        request, branches, branch, "add_on_categories",
+        category=category, mode=mode,
+        all_add_ons=AddOn.objects.filter(branch=branch).order_by("-active", "name"),
+        all_products=_branch_products(branch),
+        picked_add_ons={a.pk for a in add_ons},
+        picked_products={p.pk for p in products},
+        sync_branches=_sync_branch_names(branch)))
+
+
+@login_required
+def add_on_category_new(request):
+    branches, branch = _branch_or_404(request)
+    last = branch.add_on_categories.aggregate(m=Max("order"))["m"]
+    category = AddOnCategory(branch=branch, active=True, order=(last or 0) + 1)
+    if request.method == "POST":
+        errors, add_ons, products = _apply_category_form(category, request.POST, branch)
+        if not errors:
+            _save_category(request, category, add_ons, products, None, "Added")
+            return redirect(reverse("backoffice:add_on_category_list") + f"?{_filter_qs(request)}")
+        for e in errors:
+            messages.error(request, e)
+        return _category_form(request, branches, branch, category, "new", add_ons, products)
+    return _category_form(request, branches, branch, category, "new")
+
+
+@login_required
+def add_on_category_detail(request, category_id):
+    branches, branch = _branch_or_404(request)
+    category = get_object_or_404(AddOnCategory, id=category_id, branch=branch)
+    if request.method == "POST":
+        previous_name = category.name
+        errors, add_ons, products = _apply_category_form(category, request.POST, branch)
+        if not errors:
+            _save_category(request, category, add_ons, products, previous_name, "Saved")
+            return redirect(reverse("backoffice:add_on_category_list") + f"?{_filter_qs(request)}")
+        for e in errors:
+            messages.error(request, e)
+        return _category_form(request, branches, branch, category, "edit", add_ons, products)
+    return _category_form(request, branches, branch, category, "edit")
+
+
+@login_required
+def add_on_category_delete(request, category_id):
+    """Delete a category.  Its add-ons and products stay; only the grouping
+    and the links go."""
+    _, branch = _branch_or_404(request)
+    category = get_object_or_404(AddOnCategory, id=category_id, branch=branch)
+    if request.method == "POST":
+        name = category.name
+        category.delete()
+        messages.success(request, f"Deleted “{name}”. Its add-ons are still in the list.")
+    return redirect(reverse("backoffice:add_on_category_list") + f"?{_filter_qs(request)}")
+
+
+# ─── Sales by add-on ────────────────────────────────────────────────────
+# The "Sales by modifier" report every POS keeps (Loyverse, Square, Lightspeed):
+# how often each add-on was picked, what it brought in and what it cost.  An
+# add-on is sold as its own line under the product (bravepos.orders), with
+# its price and cost as they were at the sale, so the numbers do not move
+# when an add-on is edited later.  Same window and cancelled-bill rule as
+# Product performance.
+
+def _add_on_sold_lines(branch, dfrom, dto):
+    start, end = _date_window(dfrom, dto)
+    lines = OrderItem.objects.filter(
+        parent__isnull=False,
+        order__created_at__gte=start, order__created_at__lte=end,
+    ).exclude(order__status="cancel")
+    if branch:
+        lines = lines.filter(order__branch=branch)
+    return lines
+
+
+def _report_add_on_rows(branch, dfrom, dto):
+    """One row per add-on over the window, best seller first.  A line whose
+    add-on has since been deleted (or was never known to the server) is
+    grouped by the name it was sold under."""
+    lines = _add_on_sold_lines(branch, dfrom, dto)
+    cost_expr = ExpressionWrapper(
+        Coalesce(F("cost"), Decimal(0)) * F("qty"),
+        output_field=DecimalField(max_digits=14, decimal_places=2))
+    # Annotated as sum_* : "cost" is a field of OrderItem, and an annotation
+    # of that name would shadow it inside the profit expression.
+    sums = dict(sum_quantity=Sum("qty"), sum_sales=Sum(F("price") * F("qty")),
+                sum_cost=Sum(cost_expr), sum_profit=Sum(_profit_expr()),
+                sum_bills=Count("order", distinct=True))
+
+    def totals(r):
+        return {k[4:]: r[k] or 0 for k in sums}
+
+    known = {r["add_on_id"]: r for r in
+             lines.filter(add_on__isnull=False).values("add_on_id").annotate(**sums)}
+    gone = list(lines.filter(add_on__isnull=True).values("name").annotate(**sums))
+
+    add_ons = {a.pk: a for a in AddOn.objects.filter(pk__in=known)
+               .prefetch_related(Prefetch("categories", queryset=AddOnCategory.objects.order_by("name")))}
+    # Which products each add-on went on, most units first.
+    sold_on = defaultdict(list)
+    for r in (lines.filter(add_on__isnull=False)
+              .values("add_on_id", "parent__name").annotate(q=Sum("qty")).order_by("-q")):
+        sold_on[r["add_on_id"]].append(r["parent__name"])
+
+    rows = []
+    for pk, r in known.items():
+        a = add_ons.get(pk)
+        rows.append({
+            "name": a.name if a else "(deleted add-on)",
+            "name_th": a.name_th if a else "",
+            "categories": ", ".join(c.name for c in a.categories.all()) if a else "",
+            "active": a.active if a else False,
+            "sold_on": sold_on.get(pk, []),
+            **totals(r),
+        })
+    for r in gone:
+        rows.append({"name": r["name"], "name_th": "", "categories": "", "active": False,
+                     "sold_on": [], "deleted": True, **totals(r)})
+    rows.sort(key=lambda r: (-r["sales"], -r["quantity"], r["name"]))
+    return rows
+
+
+@login_required
+def report_add_on(request):
+    branches, branch, dfrom, dto = _common_filters(request)
+    rows = _report_add_on_rows(branch, dfrom, dto)
+
+    query = (request.GET.get("q") or "").strip()
+    if query:
+        needle = query.lower()
+        rows = [r for r in rows if needle in r["name"].lower()
+                or needle in (r["name_th"] or "").lower()]
+
+    units = sum(r["quantity"] for r in rows)
+    revenue = sum((r["sales"] for r in rows), Decimal(0))
+    cost = sum((r["cost"] for r in rows), Decimal(0))
+    profit = sum((r["profit"] for r in rows), Decimal(0))
+    peak = max((r["sales"] for r in rows), default=Decimal(0)) or Decimal(1)
+    for i, r in enumerate(rows, start=1):
+        r["rank"] = i
+        r["share"] = float(r["sales"] / revenue * 100) if revenue else 0
+        r["bar"] = float(r["sales"] / peak * 100)
+        r["margin"] = float(r["profit"] / r["sales"] * 100) if r["sales"] else 0
+
+    # Bills that carried at least one add-on, out of all bills in the window
+    # — how often the cashier (or customer) takes the extra.
+    lines = _add_on_sold_lines(branch, dfrom, dto)
+    bills_with = lines.values("order_id").distinct().count()
+    start, end = _date_window(dfrom, dto)
+    all_bills = Order.objects.filter(created_at__gte=start, created_at__lte=end).exclude(status="cancel")
+    if branch:
+        all_bills = all_bills.filter(branch=branch)
+    all_bills = all_bills.count()
+
+    paginator = Paginator(rows, 50)
+    page_obj = paginator.get_page(request.GET.get("page"))
+    return render(request, "backoffice/report_add_on.html", {
+        "active": "report_add_on",
+        "branches": branches, "branch": branch,
+        "date_from": dfrom.isoformat(), "date_to": dto.isoformat(),
+        "rows": page_obj.object_list, "page_obj": page_obj, "paginator": paginator,
+        "query": query, "count": len(rows),
+        "units": units, "revenue": revenue, "cost": cost, "profit": profit,
+        "margin": float(profit / revenue * 100) if revenue else 0,
+        "best": rows[0] if rows else None,
+        "bills_with": bills_with, "all_bills": all_bills,
+        "attach_rate": (bills_with / all_bills * 100) if all_bills else 0,
+        "qs": _filter_qs(request, q=query or None),
+    })
+
+
+@login_required
+def report_add_on_export(request):
+    _branches, branch, dfrom, dto = _common_filters(request)
+    rows = _report_add_on_rows(branch, dfrom, dto)
+    fname_branch = branch.name.replace(" ", "_") if branch else "all"
+    response, writer = _csv_response(
+        f"sales_by_add_on_{fname_branch}_{dfrom.isoformat()}_{dto.isoformat()}.csv")
+    _write_export_header(writer, "Sales report by Add-on", branch, dfrom, dto)
+    writer.writerow(["#", "Add-on", "Thai name", "Categories", "Quantity", "Bills",
+                     "Sales", "Cost", "Profit", "Sold on"])
+    tot = {k: Decimal(0) for k in ("sales", "cost", "profit")}
+    qty = 0
+    for i, r in enumerate(rows, start=1):
+        writer.writerow([i, r["name"], r["name_th"], r["categories"], r["quantity"], r["bills"],
+                         _csv_num(r["sales"]), _csv_num(r["cost"]), _csv_num(r["profit"]),
+                         ", ".join(r["sold_on"])])
+        qty += r["quantity"]
+        for k in tot:
+            tot[k] += r[k]
+    writer.writerow(["Total", "", "", "", qty, "", _csv_num(tot["sales"]),
+                     _csv_num(tot["cost"]), _csv_num(tot["profit"]), ""])
+    return response

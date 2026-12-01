@@ -3,7 +3,7 @@ existing frontend already sends and expects."""
 from django.db import transaction
 from rest_framework import serializers
 
-from . import images, inventory_history
+from . import add_ons, images, inventory_history
 from .customers import to_e164
 from .models import (
     Branch, Category, Product, StockMovement, Customer,
@@ -307,14 +307,21 @@ class OrderItemSerializer(serializers.ModelSerializer):
     product_id = serializers.UUIDField(required=False, allow_null=True)
     category_id = serializers.UUIDField(required=False, allow_null=True)
 
+    # Add-on lines (see OrderItem.parent): ``parent_id`` names the line an
+    # add-on was added to, so a reprint can print it underneath.  Output only.
+    id = serializers.UUIDField(read_only=True)
+    parent_id = serializers.UUIDField(read_only=True)
+    add_on_id = serializers.UUIDField(read_only=True)
+
     class Meta:
         model = OrderItem
         # ``suggested`` marks a line the cashier added from the upsell strip.
         # Optional on the way in — the self-order client never sends it, and
         # an older till bundle won't either, so both default to False.
         fields = [
-            'product_id', 'name', 'price', 'qty', 'discount',
+            'id', 'product_id', 'name', 'price', 'qty', 'discount',
             'category_id', 'category_name', 'suggested',
+            'parent_id', 'add_on_id',
         ]
 
 
@@ -343,6 +350,13 @@ class OrderSerializer(serializers.ModelSerializer):
 
     def get_cancel_closed(self, obj):
         return inventory_history.order_is_closed(obj)
+
+    def to_representation(self, instance):
+        # Each add-on line right under the line it was added to.
+        data = super().to_representation(instance)
+        data['items'] = add_ons.under_parents(
+            data.get('items') or [], lambda it: it.get('id'), lambda it: it.get('parent_id'))
+        return data
 
     def get_branch_id(self, obj):
         return str(obj.branch_id) if obj.branch_id else None

@@ -26,7 +26,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from . import audit, crm, discounts, gateways, images, loyalty, permissions, sale_windows, selforder
-from . import inventory_history, till_devices
+from . import add_ons, inventory_history, till_devices
 from . import payment_types as payment_type_rules
 from .customers import phone_search_digits
 from .orders import create_order_from_items, retake_bill_stock, return_bill_stock
@@ -807,6 +807,17 @@ def payment_types(request):
     """
     return Response({
         'payment_types': payment_type_rules.feed(request.session_obj.branch),
+    })
+
+
+@api_view(['GET'])
+@require_session
+def add_on_categories(request):
+    """This till's branch's add-on categories, each with its add-ons and the
+    products it is linked to.  The till loads it with the catalogue and asks
+    for a pick when a linked product is tapped."""
+    return Response({
+        'add_on_categories': add_ons.till_feed(request.session_obj.branch),
     })
 
 
@@ -1830,15 +1841,18 @@ def customer_stats(request, customer_id):
     cat_totals: dict = {}
     for o in completed:
         for item in o.items.all():
-            key = str(item.product_id) if item.product_id else item.name
-            entry = prod_totals.setdefault(
-                key,
-                {'product_id': str(item.product_id) if item.product_id else None,
-                 'name': item.name, 'total': 0, 'qty': 0},
-            )
             line_total = float(item.price) * item.qty
-            entry['total'] += line_total
-            entry['qty'] += item.qty
+            # An add-on line counts toward its product's category, but is
+            # not a product of its own in the top list.
+            if not item.parent_id:
+                key = str(item.product_id) if item.product_id else item.name
+                entry = prod_totals.setdefault(
+                    key,
+                    {'product_id': str(item.product_id) if item.product_id else None,
+                     'name': item.name, 'total': 0, 'qty': 0},
+                )
+                entry['total'] += line_total
+                entry['qty'] += item.qty
             cname = item.category_name or 'Other'
             cat_totals[cname] = cat_totals.get(cname, 0) + line_total
 
@@ -1897,15 +1911,19 @@ def dashboard(request):
         for item in o.items.all():
             line_total = float(item.price) * item.qty
             p = products.get(str(item.product_id)) if item.product_id else None
-            if p:
+            if item.cost is not None:
+                # An add-on line: its cost was snapshotted at the sale.
+                cost_total += float(item.cost) * item.qty
+            elif p:
                 cost_total += float(p.cost or 0) * item.qty
-            entry = prod_totals.setdefault(
-                str(item.product_id) if item.product_id else item.name,
-                {'product_id': str(item.product_id) if item.product_id else None,
-                 'name': item.name, 'total': 0, 'qty': 0},
-            )
-            entry['total'] += line_total
-            entry['qty'] += item.qty
+            if not item.parent_id:
+                entry = prod_totals.setdefault(
+                    str(item.product_id) if item.product_id else item.name,
+                    {'product_id': str(item.product_id) if item.product_id else None,
+                     'name': item.name, 'total': 0, 'qty': 0},
+                )
+                entry['total'] += line_total
+                entry['qty'] += item.qty
             cname = item.category_name or 'Other'
             cat_totals[cname] = cat_totals.get(cname, 0) + line_total
 

@@ -1,0 +1,115 @@
+{% extends "backoffice/base.html" %}
+{% comment %}
+  Add-on categories at the selected branch — the SilomPOS Add-on Category
+  page.  A category groups add-ons and is linked to the products it is
+  offered on.
+{% endcomment %}
+
+{% block title %}Add-on categories{% endblock %}
+{% block page_title %}Add-on categories{% endblock %}
+{% block page_sub %}
+  <div class="tb-sub">{{ categories|length }} categor{{ categories|length|pluralize:"y,ies" }}{% if branch %} at {{ branch.name }}{% endif %} · which add-ons a product offers on the till</div>
+{% endblock %}
+
+{% block topbar_end %}
+  <a class="btn" href="{% url 'backoffice:add_on_list' %}?{{ qs }}">
+    <svg><use href="#i-plus"/></svg> Add-ons</a>
+  {% if add_ons_enabled %}
+  <a class="btn btn-blue" href="{% url 'backoffice:add_on_category_new' %}?{{ qs }}">
+    <svg><use href="#i-plus"/></svg> Add add-on category</a>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="panel">
+  {% if not branch %}
+  <div class="empty"><svg><use href="#i-store"/></svg>Pick a branch in the header — add-on categories belong to one branch.</div>
+  {% elif not add_ons_enabled %}
+  <div class="empty"><svg><use href="#i-shield"/></svg>Add-ons are switched on at test branches only for now.
+    {{ branch.name }} is not a test branch, so its tills never offer add-ons.
+    Pick a test branch in the header.</div>
+  {% else %}
+  <table class="tbl">
+    <thead>
+      <tr>
+        <th style="width:70px">Order</th><th>Add-on category</th>
+        <th class="r" style="width:100px">Add-ons</th><th class="r" style="width:100px">Products</th>
+        <th style="width:190px">Picks on the till</th>
+        <th style="width:100px">Status</th><th class="r" style="width:110px">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in categories %}
+      <tr class="aoc-row" data-target="aoc-{{ c.id }}" title="Show the add-ons">
+        <td class="money" style="color:var(--mut)">{{ c.order }}</td>
+        <td>
+          <span style="display:inline-flex;align-items:center;gap:8px">
+            <svg class="aoc-chev" style="width:14px;height:14px;color:var(--mut);transition:transform .15s"><use href="#i-chev-r"/></svg>
+            <span>
+              <a href="{% url 'backoffice:add_on_category_detail' category_id=c.id %}?{{ qs }}">
+                <b style="font-weight:620;color:var(--txt)">{{ c.name }}</b></a>
+              {% if c.name_th %}<div class="sub">{{ c.name_th }}</div>{% endif %}
+            </span>
+          </span>
+        </td>
+        <td class="r money">{{ c.n_add_ons }}</td>
+        <td class="r money">{{ c.n_products }}</td>
+        <td style="color:var(--txt2)">
+          {% if c.min_select %}At least {{ c.min_select }}{% else %}Optional{% endif %}{% if c.max_select %} · at most {{ c.max_select }}{% endif %}
+        </td>
+        <td>
+          {% if c.active %}<span class="tag t-ok">Active</span>
+          {% else %}<span class="tag t-out">Off</span>{% endif %}
+        </td>
+        <td class="r">
+          <span style="display:inline-flex;gap:6px">
+            <a class="ico-btn" title="Edit" href="{% url 'backoffice:add_on_category_detail' category_id=c.id %}?{{ qs }}">
+              <svg><use href="#i-pencil"/></svg></a>
+            <form method="post" action="{% url 'backoffice:add_on_category_delete' category_id=c.id %}?{{ qs }}"
+                  style="display:inline"
+                  onsubmit="return confirm('Delete add-on category “{{ c.name|escapejs }}”? Its add-ons stay in the list.');">
+              {% csrf_token %}
+              <button type="submit" class="ico-btn danger" title="Delete"><svg><use href="#i-trash"/></svg></button>
+            </form>
+          </span>
+        </td>
+      </tr>
+      <tr id="aoc-{{ c.id }}" class="aoc-detail" hidden>
+        <td></td>
+        <td colspan="6" style="background:var(--bg,#f6f7fb)">
+          <div style="font-weight:620;margin-bottom:6px">Add-ons</div>
+          {% for a in c.add_ons.all %}
+          <div style="display:flex;gap:16px;max-width:520px;justify-content:space-between;padding:2px 0 2px 14px;{% if not a.active %}color:var(--mut){% endif %}">
+            <span>- {{ a.name }}{% if a.name_th %} ({{ a.name_th }}){% endif %}{% if not a.active %} · off{% endif %}</span>
+            <span class="money">{{ a.price }}</span></div>
+          {% empty %}
+          <div style="color:var(--mut);padding-left:14px">No add-ons yet. <a href="{% url 'backoffice:add_on_category_detail' category_id=c.id %}?{{ qs }}">Tick some</a>.</div>
+          {% endfor %}
+        </td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="7" class="empty">
+        <svg><use href="#i-folder"/></svg>
+        No add-on categories at {{ branch.name }} yet. Make one, tick its add-ons, and link the products it goes on.
+        <div style="margin-top:16px">
+          <a class="btn btn-blue" href="{% url 'backoffice:add_on_category_new' %}?{{ qs }}">
+            <svg><use href="#i-plus"/></svg> Create the first add-on category</a></div>
+      </td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+<style>.aoc-row{cursor:pointer}.aoc-row.open .aoc-chev{transform:rotate(90deg)}</style>
+<script>
+  // Click a category row (not its links or buttons) to show its add-ons.
+  document.querySelectorAll('.aoc-row').forEach(function (row) {
+    row.addEventListener('click', function (e) {
+      if (e.target.closest('a, button, form')) return;
+      var d = document.getElementById(row.dataset.target);
+      d.hidden = !d.hidden;
+      row.classList.toggle('open', !d.hidden);
+    });
+  });
+</script>
+{% endblock %}

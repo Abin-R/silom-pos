@@ -91,6 +91,8 @@
         <svg><use href="#i-orders"/></svg>Transactions{% if nav_refund_due %}<u class="alert" title="{{ nav_refund_due }} late payment{{ nav_refund_due|pluralize }} to refund">{{ nav_refund_due }}</u>{% endif %}</a>
       <a class="nv {% if active == 'report_sku' %}on{% endif %}" href="{% url 'backoffice:report_sku' %}">
         <svg><use href="#i-tag"/></svg>Product performance</a>
+      <a class="nv {% if active == 'report_add_on' %}on{% endif %}" href="{% url 'backoffice:report_add_on' %}">
+        <svg><use href="#i-plus"/></svg>Sales by add-on</a>
       <a class="nv {% if active == 'report_sell' %}on{% endif %}" href="{% url 'backoffice:report_sell' %}">
         <svg><use href="#i-recv"/></svg>Bill detail</a>
       <a class="nv {% if active == 'inventory' %}on{% endif %}" href="{% url 'backoffice:inventory' %}">
@@ -137,6 +139,10 @@
       <a class="nv {% if active == 'products' or active == 'categories' or active == 'units' %}on{% endif %}"
          href="{% url 'backoffice:product_list' %}">
         <svg><use href="#i-box"/></svg>Catalogue{% if nav_products %}<u>{{ nav_products }}</u>{% endif %}</a>
+      <a class="nv {% if active == 'add_ons' %}on{% endif %}" href="{% url 'backoffice:add_on_list' %}">
+        <svg><use href="#i-plus"/></svg>Add-ons</a>
+      <a class="nv {% if active == 'add_on_categories' %}on{% endif %}" href="{% url 'backoffice:add_on_category_list' %}">
+        <svg><use href="#i-folder"/></svg>Add-on categories</a>
       <a class="nv {% if active == 'discounts' %}on{% endif %}" href="{% url 'backoffice:discount_list' %}">
         <svg><use href="#i-tag"/></svg>Discounts</a>
       <a class="nv {% if active == 'branches' %}on{% endif %}" href="{% url 'backoffice:branch_list' %}">

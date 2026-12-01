@@ -1,0 +1,115 @@
+{% extends "backoffice/base.html" %}
+{% load humanize backoffice_ui %}
+{% comment %}
+  Sales by add-on — the "Sales by modifier" report.  How often each add-on
+  was picked, on which products, and what it earned.  Prices and costs are
+  the ones each add-on was sold at (snapshotted on the bill line).
+{% endcomment %}
+
+{% block title %}Sales by add-on{% endblock %}
+{% block page_title %}Sales by add-on{% endblock %}
+{% block page_sub %}
+  <div class="tb-sub">{{ count }} add-on{{ count|pluralize }} sold · {{ date_from }} → {{ date_to }}{% if branch %} · {{ branch.name }}{% endif %}</div>
+{% endblock %}
+
+{% block topbar_end %}
+  <a class="btn" href="{% url 'backoffice:report_add_on_export' %}?{{ qs }}">
+    <svg><use href="#i-dl"/></svg> Export</a>
+{% endblock %}
+
+{% block content %}
+
+<div class="stats s4">
+  <div class="stat">
+    <span class="k">Add-on revenue</span>
+    <span class="v money">฿{{ revenue|floatformat:0|intcomma }}</span>
+    <span class="d">{{ units|intcomma }} add-on{{ units|pluralize }} sold</span>
+  </div>
+  <div class="stat">
+    <span class="k">Best seller</span>
+    <span class="v txt">{{ best.name|default:"—" }}</span>
+    <span class="d">{% if best %}{{ best.quantity|intcomma }} sold · ฿{{ best.sales|floatformat:0|intcomma }}{% else %}nothing sold yet{% endif %}</span>
+  </div>
+  <div class="stat">
+    <span class="k">Bills with an add-on</span>
+    <span class="v money">{{ attach_rate|floatformat:1 }}%</span>
+    <span class="d">{{ bills_with|intcomma }} of {{ all_bills|intcomma }} bill{{ all_bills|pluralize }}</span>
+  </div>
+  <div class="stat">
+    <span class="k">Gross margin</span>
+    <span class="v money">{{ margin|floatformat:1 }}%</span>
+    <span class="d">฿{{ profit|floatformat:0|intcomma }} on ฿{{ revenue|floatformat:0|intcomma }}</span>
+  </div>
+</div>
+
+<div class="panel panel-grow">
+  <div class="panel-h">
+    All add-ons
+    <div class="spacer"></div>
+    <div class="ctl ctl-search" style="height:34px">
+      <svg><use href="#i-search"/></svg>
+      <input type="search" name="q" value="{{ query }}" form="filterForm" placeholder="Search add-on">
+    </div>
+  </div>
+  <div class="panel-scroll">
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th style="width:26%">Add-on</th><th>Sold on</th><th class="r">Qty</th><th class="r">Bills</th>
+          <th style="width:140px">Share of revenue</th>
+          <th class="r">Revenue</th><th class="r">Cost</th><th class="r">Profit</th><th class="r">Margin</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td>
+            <div style="display:flex;align-items:center;gap:12px">
+              <span class="rank">{{ r.rank }}</span>
+              <div>
+                <b style="font-weight:620">{{ r.name }}</b>
+                <div class="sub">{% if r.deleted %}no longer in the add-on list{% elif r.categories %}{{ r.categories }}{% else %}in no category{% endif %}{% if not r.deleted and not r.active %} · off{% endif %}</div>
+              </div>
+            </div>
+          </td>
+          <td style="color:var(--txt2);font-size:13px">
+            {% for p in r.sold_on|slice:":3" %}{{ p }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}{% if r.sold_on|length > 3 %} +{{ r.sold_on|length|add:"-3" }} more{% endif %}
+          </td>
+          <td class="r money">{{ r.quantity|intcomma }}</td>
+          <td class="r money">{{ r.bills|intcomma }}</td>
+          <td>
+            <span class="mini"><i style="width:{{ r.bar|floatformat:0 }}%;background:#2563EB"></i></span>
+            <span class="money" style="font-size:12px;color:var(--mut)">{{ r.share|floatformat:0 }}%</span>
+          </td>
+          <td class="r money" style="font-weight:660">฿{{ r.sales|floatformat:0|intcomma }}</td>
+          <td class="r money">฿{{ r.cost|floatformat:0|intcomma }}</td>
+          <td class="r money" style="font-weight:640">฿{{ r.profit|floatformat:0|intcomma }}</td>
+          <td class="r money">{% if r.sales %}{{ r.margin|floatformat:0 }}%{% else %}—{% endif %}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="9" class="empty">
+          <svg><use href="#i-plus"/></svg>
+          {% if query %}No add-on matches “{{ query }}”.{% else %}No add-ons sold between {{ date_from }} and {{ date_to }}.{% endif %}
+        </td></tr>
+        {% endfor %}
+      </tbody>
+      {% if rows %}
+      <tfoot>
+        <tr>
+          <td colspan="2">{{ count }} add-on{{ count|pluralize }}</td>
+          <td class="r money">{{ units|intcomma }}</td>
+          <td></td><td></td>
+          <td class="r money" style="color:var(--blue)">฿{{ revenue|floatformat:0|intcomma }}</td>
+          <td class="r money">฿{{ cost|floatformat:0|intcomma }}</td>
+          <td class="r money">฿{{ profit|floatformat:0|intcomma }}</td>
+          <td class="r money">{{ margin|floatformat:0 }}%</td>
+        </tr>
+      </tfoot>
+      {% endif %}
+    </table>
+  </div>
+  <div style="padding:8px 20px;font-size:12px;color:var(--mut)">
+    Revenue is the add-on price before bill discounts, the same as Product performance. Cancelled bills are left out.</div>
+  {% include "backoffice/_pagination.html" %}
+</div>
+{% endblock %}

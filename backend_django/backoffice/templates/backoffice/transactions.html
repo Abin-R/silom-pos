@@ -124,7 +124,7 @@
             <td {% if o.customer_name or o.customer %}style="font-weight:550"{% else %}style="color:var(--mut)"{% endif %}>
               {{ o.customer.name|default:o.customer_name|default:"Walk-in" }}</td>
             <td {% if o.status == 'cancel' %}style="color:var(--mut)"{% endif %}>{{ o.payment_method|payment_label }}</td>
-            <td class="r money" {% if o.status == 'cancel' %}style="color:var(--mut)"{% endif %}>{{ o.items.count }}</td>
+            <td class="r money" {% if o.status == 'cancel' %}style="color:var(--mut)"{% endif %}>{{ row.line_count }}</td>
             <td class="r money" style="{% if o.discount_amount %}color:var(--green){% else %}color:var(--mut){% endif %}">
               {% if o.discount_amount %}−฿{{ o.discount_amount|floatformat:2|intcomma }}{% else %}—{% endif %}</td>
             <td class="r money" {% if o.status == 'cancel' %}style="color:var(--mut)"{% endif %}>฿{{ row.tax_amount|floatformat:2|intcomma }}</td>
@@ -195,6 +195,14 @@
         <table class="tbl" style="font-size:13px">
           <tbody>
             {% for line in selected.items %}
+            {% if line.add_on %}
+            <tr>
+              <td style="padding-left:43px;color:var(--txt2)">+ {{ line.item.name }}
+                <span class="tag t-info" style="margin-left:6px">Add-on</span></td>
+              <td class="r money" style="color:var(--txt2)">×{{ line.item.qty }}</td>
+              <td class="r money" style="padding-right:0;color:var(--txt2)">฿{{ line.line_total|floatformat:2|intcomma }}</td>
+            </tr>
+            {% else %}
             <tr>
               <td style="padding-left:0">
                 <div style="display:flex;align-items:center;gap:11px">
@@ -212,6 +220,7 @@
               <td class="r money">×{{ line.item.qty }}</td>
               <td class="r money" style="font-weight:640;padding-right:0">฿{{ line.line_total|floatformat:2|intcomma }}</td>
             </tr>
+            {% endif %}
             {% empty %}
             <tr><td class="empty" style="padding:24px 0">No line items recorded.</td></tr>
             {% endfor %}

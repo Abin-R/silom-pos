@@ -361,19 +361,112 @@
     </div>
 
     {% comment %}
-      The four panels below have no backend yet. Each says so instead of
-      offering controls that silently discard what you type.
+      The three panels after Add-ons have no backend yet. Each says so
+      instead of offering controls that silently discard what you type.
+    {% endcomment %}
+    {% comment %}
+      Add-on categories this product offers on the till.  Outside the
+      product <form>, so each input names it with form="productForm" and is
+      saved by the product's Save button.  ``addon_tab`` tells the view the
+      tab was on the page, so an unticked box means "unlink".
     {% endcomment %}
     <div class="tab-panel" style="display:none" data-panel="addon">
       <div class="panel">
-        <div class="panel-h">Add-ons <div class="spacer"></div><span class="tag t-out">Not wired up yet</span></div>
+        <div class="panel-h">Add-on categories
+          <div class="spacer"></div>
+          {% if addon_tab.enabled %}<a class="btn" href="{% url 'backoffice:add_on_category_list' %}?{{ qs }}">Manage</a>{% endif %}</div>
+        {% if addon_tab.enabled %}<input type="hidden" name="addon_tab" value="1" form="productForm">{% endif %}
+        {% if addon_tab.categories %}
+        <div class="ao-grid">
+          <div>
+            <div class="ao-col-h">Add-on categories</div>
+            <div class="ao-list" id="aoAvail">
+              {% for c in addon_tab.categories %}{% if c.id|stringformat:'s' not in addon_tab.linked %}
+                {% include "backoffice/_addon_card.html" with on=False %}
+              {% endif %}{% endfor %}
+              <div class="ao-none">Every add-on category is active on this product.</div>
+            </div>
+          </div>
+          <div class="ao-side">
+            <div class="ao-col-h">Add-on active <span class="ao-total" id="aoTotal">Totals 0</span></div>
+            <div class="ao-list" id="aoActive">
+              {% for c in addon_tab.categories %}{% if c.id|stringformat:'s' in addon_tab.linked %}
+                {% include "backoffice/_addon_card.html" with on=True %}
+              {% endif %}{% endfor %}
+              <div class="ao-none">None yet. Press <b>+</b> on a category to offer it when this product is tapped on the till.</div>
+            </div>
+          </div>
+        </div>
+        <div class="hint" style="padding:0 20px 16px;font-size:12px;color:var(--mut)">
+          The cashier picks from every active category when this product is tapped on the till.
+          Saved with the product's Save button.</div>
+        {% elif not addon_tab.enabled %}
+        <div class="empty">
+          <svg><use href="#i-shield"/></svg>
+          Add-ons are switched on at test branches only for now. This product's tills never offer them.
+        </div>
+        {% else %}
         <div class="empty">
           <svg><use href="#i-plus"/></svg>
-          Modifiers like “extra shot” or “less sweet” are typed free-hand on the till today.
-          Nothing set here would reach it.
+          No add-on categories at this branch yet.
+          <div style="margin-top:16px">
+            <a class="btn btn-blue" href="{% url 'backoffice:add_on_category_new' %}?{{ qs }}">
+              <svg><use href="#i-plus"/></svg> Add an add-on category</a></div>
         </div>
+        {% endif %}
       </div>
     </div>
+    <style>
+      .ao-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:20px;padding:16px 20px}
+      @media (max-width:1100px){.ao-grid{grid-template-columns:1fr}}
+      .ao-side{background:var(--bg,#f6f7fb);border-radius:12px;padding:14px}
+      .ao-col-h{font-weight:620;font-size:15px;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+      .ao-total{font-size:11px;font-weight:600;background:#16a34a;color:#fff;border-radius:6px;padding:2px 7px}
+      .ao-list{display:flex;flex-direction:column;gap:12px;max-height:560px;overflow:auto;padding-right:4px}
+      .ao-card{background:#fff;border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:12px 16px}
+      .ao-card-h{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line,#e5e7eb);padding-bottom:10px;margin-bottom:8px}
+      .ao-name{font-weight:600}
+      .ao-rule{font-size:12px;color:var(--mut);margin-top:2px}
+      .ao-card-r{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
+      .ao-toggle{width:24px;height:24px;border-radius:50%;border:0;cursor:pointer;color:#fff;font-size:18px;line-height:1;
+        display:flex;align-items:center;justify-content:center;background:#16a34a}
+      #aoActive .ao-toggle{background:#dc2626}
+      #aoAvail .ao-minus,#aoActive .ao-plus{display:none}
+      .ao-count{font-size:11px;font-weight:600;background:#475569;color:#fff;border-radius:5px;padding:1px 6px}
+      .ao-items{list-style:none;margin:0;padding:0;font-size:12.5px}
+      .ao-items li{display:flex;justify-content:space-between;gap:12px;padding:3px 0;color:var(--txt2)}
+      .ao-items li.off{color:var(--mut)}
+      .ao-none{display:none;font-size:13px;color:var(--mut);padding:10px 2px}
+      .ao-list:not(:has(.ao-card)) .ao-none{display:block}
+    </style>
+    <script>
+      // + moves a category to "Add-on active", − moves it back (in its
+      // original place); the hidden checkbox goes with it.
+      (function () {
+        var avail = document.getElementById('aoAvail'), active = document.getElementById('aoActive');
+        if (!avail) return;
+        function count() {
+          document.getElementById('aoTotal').textContent =
+            'Totals ' + active.querySelectorAll('.ao-card').length;
+        }
+        function place(card, list) {
+          var n = +card.dataset.order, before = null;
+          list.querySelectorAll('.ao-card').forEach(function (c) {
+            if (!before && +c.dataset.order > n) before = c;
+          });
+          list.insertBefore(card, before || list.querySelector('.ao-none'));
+        }
+        document.querySelectorAll('.ao-card .ao-toggle').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var card = b.closest('.ao-card'), on = card.parentNode === avail;
+            card.querySelector('input[name=addon_categories]').checked = on;
+            place(card, on ? active : avail);
+            count();
+          });
+        });
+        count();
+      })();
+    </script>
 
     <div class="tab-panel" style="display:none" data-panel="packaging">
       <div class="panel">

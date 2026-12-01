@@ -25,7 +25,7 @@ from .gateways import (
     get_shop_settings,
 )
 from .models import (
-    Branch, DiscountType, Order, OrderItem, Product, Shift, StockMovement,
+    AddOn, Branch, DiscountType, Order, OrderItem, Product, Shift, StockMovement,
 )
 
 logger = logging.getLogger('bravepos')
@@ -33,6 +33,60 @@ logger = logging.getLogger('bravepos')
 # How a promotion's free item is labelled in stock history: the start of its
 # StockMovement note, which is also how a void finds it to put it back.
 FREE_ITEM_REASON = 'Free item'
+
+def _add_ons_by_id(branch, items) -> dict:
+    """This branch's add-ons named by any line's ``add_ons``, by id string."""
+    ids = set()
+    for it in items:
+        for a in it.get('add_ons') or []:
+            try:
+                ids.add(uuid.UUID(str(a.get('add_on_id'))))
+            except (TypeError, ValueError, AttributeError):
+                pass
+    if not ids:
+        return {}
+    return {str(a.id): a for a in AddOn.objects.filter(id__in=ids, branch=branch)}
+
+
+def _create_add_on_lines(order, parent, it, add_ons_by_id, trust_item_prices):
+    """Save the add-ons chosen on line ``it`` as their own OrderItems under
+    ``parent``.  Each entry is ``{add_on_id, name, price, qty}`` with ``qty``
+    per unit of the line, so the saved qty is that times the line's qty.
+
+    Never refuses one.  The till saves a bill after it has been paid, so
+    rejecting the bill over an add-on would leave a paid sale with no bill.
+    An add-on this branch does not have (deleted since the till loaded the
+    list, or never here) is kept as sent — name and price — with no link."""
+    for a in it.get('add_ons') or []:
+        if not isinstance(a, dict):
+            continue
+        try:
+            per_unit = int(a.get('qty', 1) or 1)
+        except (TypeError, ValueError):
+            per_unit = 1
+        if per_unit <= 0:
+            continue
+        add_on = add_ons_by_id.get(str(a.get('add_on_id')))
+        if add_on is None:
+            logger.warning('Order %s: add-on %r is not one of this branch\'s; kept as sent',
+                           order.order_number, a.get('add_on_id'))
+        if trust_item_prices or add_on is None:
+            price = Decimal(str(a.get('price', 0) or 0))
+        else:
+            price = add_on.price
+        OrderItem.objects.create(
+            order=order,
+            parent=parent,
+            add_on=add_on,
+            product=None,
+            name=(str(a.get('name') or '') or (add_on.name if add_on else 'Add-on'))[:200],
+            price=price,
+            qty=per_unit * parent.qty,
+            cost=add_on.cost if add_on else None,
+            category_id=parent.category_id,
+            category_name=parent.category_name,
+        )
+
 
 # Sentinel so a caller can pass ``shift=None`` to mean "no shift" and be
 # distinguished from "caller didn't say — look up the currently-open one".
@@ -187,6 +241,8 @@ def create_order_from_items(
                 p.category.name if p.category else 'Other',
             )
 
+    add_ons_by_id = _add_ons_by_id(branch, items)
+
     # The promotion each line names, resolved to its ID *here*: the till
     # sends the discount's database id, and the code recorded on the bill is
     # read from this branch's own promotions, never taken from the request.
@@ -320,7 +376,7 @@ def create_order_from_items(
                     else:
                         price = Decimal(str(prod.price))
 
-                    OrderItem.objects.create(
+                    line = OrderItem.objects.create(
                         order=order,
                         product_id=it.get('product_id'),
                         name=it.get('name', '') or (prod.name if prod else ''),
@@ -343,6 +399,7 @@ def create_order_from_items(
                         # as False without a guard.
                         suggested=bool(it.get('suggested')),
                     )
+                    _create_add_on_lines(order, line, it, add_ons_by_id, trust_item_prices)
 
                     if prod:
                         # Decrement in the DB, not from the copy we read earlier.

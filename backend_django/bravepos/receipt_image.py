@@ -28,6 +28,7 @@ from django.conf import settings as django_settings
 from django.utils import timezone as djtz
 from PIL import Image, ImageDraw, ImageFont
 
+from . import add_ons
 from .models import Settings
 
 ASSETS = Path(__file__).resolve().parent / 'assets' / 'receipt'
@@ -324,6 +325,16 @@ def _shop_lines(shop) -> list[str]:
     return SHOP_DEFAULTS['address']
 
 
+def slip_line_text(it: dict) -> str:
+    """An item row's left column.  An add-on prints indented under the line
+    it was added to, with its qty only when more than one.  Same text as
+    ReceiptImage.tsx's ``slipLineText``."""
+    if it.get('add_on'):
+        qty = f'{it["qty"]}x ' if it['qty'] > 1 else ''
+        return f'      + {qty}{it["name"]}'
+    return f'{it["qty"]}    {it["name"]}'
+
+
 def _paint(canvas: _Canvas, order, items: list[dict], shop) -> int:
     """Draw the slip top to bottom.  Returns how tall it came out."""
     field = lambda name: getattr(shop, name, '') or ''  # noqa: E731
@@ -349,7 +360,8 @@ def _paint(canvas: _Canvas, order, items: list[dict], shop) -> int:
     items_gross = sum(it['price'] * it['qty'] for it in items)
     gross = float(order.subtotal or 0) or items_gross
     discount = float(order.discount_amount or 0) or max(0, gross - grand_total)
-    item_count = sum(it['qty'] for it in items)
+    # Add-on lines are extras on an item, not items: they do not count.
+    item_count = sum(it['qty'] for it in items if not it.get('add_on'))
 
     if order_type:
         canvas.center(order_type, 22, bold=True, top=6, single_line=True)
@@ -382,7 +394,7 @@ def _paint(canvas: _Canvas, order, items: list[dict], shop) -> int:
 
     canvas.head_row('Qty  รายละเอียด', 'Total')
     for it in items:
-        canvas.item_row(f'{it["qty"]}    {it["name"]}', _thb(it['price'] * it['qty']))
+        canvas.item_row(slip_line_text(it), _thb(it['price'] * it['qty']))
     canvas.dash()
 
     if discount > 0:
@@ -414,8 +426,9 @@ def render_customer_slip(order) -> bytes:
     """The order's customer slip, as PNG bytes."""
     shop = Settings.objects.first()
     items = [
-        {'name': it.name, 'qty': int(it.qty or 0), 'price': float(it.price or 0)}
-        for it in order.items.all()
+        {'name': it.name, 'qty': int(it.qty or 0), 'price': float(it.price or 0),
+         'add_on': bool(it.parent_id)}
+        for it in add_ons.order_lines(order)
     ]
     # Measure on a throwaway canvas, then draw for real at the right height.
     height = _paint(_Canvas(Image.new('L', (1, 1), 255)), order, items, shop)

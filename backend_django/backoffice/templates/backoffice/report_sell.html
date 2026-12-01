@@ -32,7 +32,7 @@
         <tr>
           <th style="width:150px">When</th><th style="width:110px">Receipt</th>
           <th>Product</th><th>Barcode</th>
-          <th class="r">Qty</th><th class="r">Unit price</th>
+          <th class="r">Qty</th><th class="r">Unit price</th><th class="r">Add-ons</th>
           <th class="r">Subtotal</th><th class="r">Discount</th><th class="r">Total</th>
         </tr>
       </thead>
@@ -43,17 +43,19 @@
           <td class="money" style="font-weight:620">
             <a href="{% url 'backoffice:transactions' %}?{{ qs }}&amp;o={{ it.order.id }}">#{{ it.order.order_number }}</a></td>
           <td><b style="font-weight:600">{{ it.name }}</b>
-            {% if it.category_name %}<div class="sub">{{ it.category_name }}</div>{% endif %}</td>
+            {% if it.category_name %}<div class="sub">{{ it.category_name }}</div>{% endif %}
+            {% for a in it.add_on_lines.all %}<div class="sub">+ {{ a.name }}{% if a.qty > 1 %} ×{{ a.qty }}{% endif %}</div>{% endfor %}</td>
           <td class="money" style="color:var(--mut)">{{ row.barcode|default:"—" }}</td>
           <td class="r money">{{ it.qty }}</td>
           <td class="r money">฿{{ it.price|floatformat:2|intcomma }}</td>
+          <td class="r money" {% if not row.add_on_total %}style="color:var(--mut)"{% endif %}>{% if row.add_on_total %}฿{{ row.add_on_total|floatformat:2|intcomma }}{% else %}—{% endif %}</td>
           <td class="r money">฿{{ row.sub_total|floatformat:2|intcomma }}</td>
           <td class="r money" style="{% if row.discount %}color:var(--green){% else %}color:var(--mut){% endif %}">
             {% if row.discount %}−฿{{ row.discount|floatformat:2|intcomma }}{% else %}—{% endif %}</td>
           <td class="r money" style="font-weight:660">฿{{ row.total|floatformat:2|intcomma }}</td>
         </tr>
         {% endwith %}{% empty %}
-        <tr><td colspan="9" class="empty">
+        <tr><td colspan="10" class="empty">
           <svg><use href="#i-recv"/></svg>
           No line items between {{ date_from }} and {{ date_to }}.
         </td></tr>

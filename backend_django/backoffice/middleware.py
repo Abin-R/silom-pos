@@ -133,6 +133,7 @@ VIEWER_URL_NAMES = frozenset({
     "report_daily_detail", "report_daily_detail_export",
     "report_sell", "report_sell_export",
     "report_sku", "report_sku_export",
+    "report_add_on", "report_add_on_export",
     "report_tax", "report_tax_export",
     "inventory", "inventory_export",
     "stock_in", "stock_in_export", "stock_in_document",

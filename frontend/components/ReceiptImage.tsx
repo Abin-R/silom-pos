@@ -33,6 +33,14 @@ const QR_BASE_URL = "https://pos.rollingpinn.com/receipt";
 // of the receipt.  Cell size is floored to an integer so the thermal
 // printer maps each module to a whole number of dots, keeping the
 // code crisp instead of antialiased.
+// An item row's left column.  An add-on prints indented under the line it
+// was added to, with its qty only when more than one.  Same text as the
+// server's copy, bravepos/receipt_image.py ``slip_line_text`` — change both.
+export function slipLineText(it: { name: string; qty: number; addon?: boolean }): string {
+  if (it.addon) return `      + ${it.qty > 1 ? `${it.qty}x ` : ""}${it.name}`;
+  return `${it.qty}    ${it.name}`;
+}
+
 function QrCode({ value, targetSize }: { value: string; targetSize: number }) {
   const qr = qrcode(0, "M");
   qr.addData(value);
@@ -200,7 +208,11 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
   const discountAmount =
     Number(order.discount_amount) || Math.max(0, grossSubtotal - grandTotal);
   const hasDiscount = discountAmount > 0;
-  const itemCount = order.items.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
+  // Add-ons are extras on an item, not items.
+  const itemCount = order.items.reduce(
+    (sum, it) => sum + (it.addon ? 0 : Number(it.qty) || 0),
+    0,
+  );
   const paid = Number(order.paid_amount ?? order.total) || 0;
   const change = Number(order.change) || 0;
 
@@ -222,7 +234,7 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
 
         {order.items.map((it, i) => (
           <View key={i} style={s.packerRow}>
-            <Text style={[s.packerText, s.itemName]} textBreakStrategy="simple">{it.name}</Text>
+            <Text style={[s.packerText, s.itemName]} textBreakStrategy="simple">{it.addon ? `   + ${it.name}` : it.name}</Text>
             <Text style={[s.packerText, s.packerQty]} numberOfLines={1}>{it.qty}</Text>
           </View>
         ))}
@@ -332,7 +344,7 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
         const lineTotal = (Number(it.price) || 0) * (Number(it.qty) || 0);
         return (
           <View key={i} style={s.row}>
-            <Text style={[s.line, s.itemName]}>{it.qty}    {it.name}</Text>
+            <Text style={[s.line, s.itemName]}>{slipLineText(it)}</Text>
             <Text style={[s.line, s.amount]} numberOfLines={1}>{thb(lineTotal)}</Text>
           </View>
         );
