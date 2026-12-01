@@ -99,13 +99,15 @@
         <svg><use href="#i-stack"/></svg>Inventory</a>
       {% endif %}
       {# The saved stock documents, to look back through. Creating them is under Inventory management. #}
-      <details class="nv-grp" {% if active == 'stock_in' or active == 'stock_out' or active == 'check_stock' %}open{% endif %}>
+      <details class="nv-grp" {% if active == 'stock_in' or active == 'stock_out' or active == 'check_stock' or active == 'periodic_checks' %}open{% endif %}>
         <summary class="nv"><svg><use href="#i-folder"/></svg>Inventory reports<svg class="nv-caret"><use href="#i-chev"/></svg></summary>
         {% if user.role != 'packer' %}
         <a class="nv {% if active == 'stock_in' %}on{% endif %}" href="{% url 'backoffice:stock_in' %}">
           <svg><use href="#i-inbox"/></svg>Stock in</a>
         <a class="nv {% if active == 'stock_out' %}on{% endif %}" href="{% url 'backoffice:stock_out' %}">
           <svg><use href="#i-truck"/></svg>Stock out</a>
+        <a class="nv {% if active == 'periodic_checks' %}on{% endif %}" href="{% url 'backoffice:periodic_checks' %}">
+          <svg><use href="#i-stack"/></svg>Periodic stock check</a>
         {% endif %}
         {% if user.role != 'viewer' %}
         <a class="nv {% if active == 'check_stock' %}on{% endif %}" href="{% url 'backoffice:check_stock' %}">

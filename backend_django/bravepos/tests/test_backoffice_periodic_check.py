@@ -177,3 +177,64 @@ class PeriodicCheckAlertTests(TestCase):
                                {"name": "Periodic stock check"})
         self.assertContains(res, "is reserved")
         self.assertFalse(StockInReason.objects.filter(name__iexact="Periodic stock check").exists())
+
+
+class PeriodicCheckHistoryTests(TestCase):
+    """Inventory reports → Periodic stock check: the saved counts."""
+
+    def setUp(self):
+        self.branch = make_branch(name="Central Ayutthaya")
+        self.mousse = make_product(self.branch, name="Raspberry Mousse", stock=4)
+        self.pop = make_product(self.branch, name="Choco Gems Pop", stock=10)
+        self.count_url = reverse("backoffice:periodic_check") + f"?branch={self.branch.id}"
+        self.url = reverse("backoffice:periodic_checks") + f"?branch={self.branch.id}"
+        sign_in(self.client, make_user(username="bo", email="bo@example.com", role="admin"))
+
+    def _count(self, lines):
+        return self.client.post(self.count_url, {
+            "product_id": [str(p.id) for p, _s, _c in lines],
+            "seen": [str(s) for _p, s, _c in lines],
+            "count": [str(c) for _p, _s, c in lines],
+        })
+
+    def test_lists_each_check_with_its_stock_in_and_stock_out(self):
+        self._count([(self.mousse, 4, 6), (self.pop, 10, 7)])     # +2 / −3
+        doc_in = StockDocument.objects.get(type="in")
+        doc_out = StockDocument.objects.get(type="out")
+        page = self.client.get(self.url)
+        self.assertContains(page, "1 check ")
+        self.assertContains(page, reverse("backoffice:stock_in_document", args=[doc_in.id]))
+        self.assertContains(page, reverse("backoffice:stock_out_document", args=[doc_out.id]))
+        self.assertContains(page, doc_in.document_no)
+        self.assertContains(page, "1 product, +2")
+        self.assertContains(page, "1 product, −3")
+        self.assertContains(page, "Count stock")
+
+    def test_a_count_that_matched_says_no_stock_changed(self):
+        self._count([(self.mousse, 4, 4)])
+        self.assertContains(self.client.get(self.url), "Every count matched on hand")
+
+    def test_only_the_branch_in_the_header(self):
+        other = make_branch(name="Siam Paragon")
+        tart = make_product(other, name="Egg Tart", stock=1)
+        self.client.post(reverse("backoffice:periodic_check") + f"?branch={other.id}", {
+            "product_id": [str(tart.id)], "seen": ["1"], "count": ["3"]})
+        page = self.client.get(self.url)
+        self.assertContains(page, "No periodic stock checks between")
+
+    def test_menu_link_under_inventory_reports(self):
+        page = self.client.get(self.url)
+        self.assertContains(page, f'href="{reverse("backoffice:periodic_checks")}"')
+
+    def test_viewer_can_read_it_but_gets_no_count_button(self):
+        self._count([(self.mousse, 4, 6)])
+        client = self.client_class()
+        sign_in(client, make_user(username="view", email="view@example.com", role="viewer"))
+        page = client.get(self.url)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, "Count stock")
+
+    def test_packer_cannot_open_it(self):
+        client = self.client_class()
+        sign_in(client, make_user(username="pk", email="pk@example.com", role="packer"))
+        self.assertNotEqual(client.get(self.url).status_code, 200)

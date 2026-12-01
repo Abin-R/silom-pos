@@ -1,0 +1,65 @@
+{% extends "backoffice/base.html" %}
+{% comment %}
+  Every saved Periodic stock check of the branch in the header, with the
+  Stock In (counted more than on hand) and Stock Out (counted less) it filed.
+  A count where everything matched filed neither.
+{% endcomment %}
+
+{% block title %}Periodic stock check{% endblock %}
+{% block page_title %}Periodic stock check{% endblock %}
+{% block page_sub %}
+  <div class="tb-sub">{{ paginator.count }} check{{ paginator.count|pluralize }} · {{ date_from }} → {{ date_to }}{% if branch %} · {{ branch.name }}{% endif %}</div>
+{% endblock %}
+
+{% block topbar_end %}
+  {% if branch and user.role != 'viewer' %}
+  <a class="btn btn-blue" href="{% url 'backoffice:periodic_check' %}?branch={{ branch.id }}">
+    <svg><use href="#i-plus"/></svg> Count stock</a>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="panel panel-grow">
+  <div class="panel-scroll">
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th style="width:170px">Date</th><th>Saved by</th><th class="r">Products counted</th>
+          <th>Stock in (more in shop)</th><th>Stock out (less in shop)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in rows %}
+        <tr>
+          <td class="money" style="white-space:nowrap">{{ c.created_at|date:"d/m/Y H:i:s" }}</td>
+          <td>{{ c.created_by|default:"—" }}</td>
+          <td class="r money">{{ c.counted }}</td>
+          {% if not c.stock_in and not c.stock_out %}
+          <td colspan="2" style="color:var(--mut)">Every count matched on hand — no stock changed</td>
+          {% else %}
+          <td>
+            {% if c.stock_in %}
+            <a class="money" style="font-weight:620" href="{% url 'backoffice:stock_in_document' c.stock_in.id %}">{{ c.stock_in.document_no }}</a>
+            <span style="color:var(--mut)">· {{ c.stock_in.line_count }} product{{ c.stock_in.line_count|pluralize }}, +{{ c.stock_in.qty_sum|floatformat:"-2" }}</span>
+            {% else %}—{% endif %}
+          </td>
+          <td>
+            {% if c.stock_out %}
+            <a class="money" style="font-weight:620" href="{% url 'backoffice:stock_out_document' c.stock_out.id %}">{{ c.stock_out.document_no }}</a>
+            <span style="color:var(--mut)">· {{ c.stock_out.line_count }} product{{ c.stock_out.line_count|pluralize }}, −{{ c.stock_out.qty_sum|floatformat:"-2" }}</span>
+            {% else %}—{% endif %}
+          </td>
+          {% endif %}
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" class="empty">
+          <svg><use href="#i-inbox"/></svg>
+          No periodic stock checks between {{ date_from }} and {{ date_to }}.
+        </td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% include "backoffice/_pagination.html" %}
+</div>
+{% endblock %}

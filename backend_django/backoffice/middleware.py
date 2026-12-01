@@ -138,6 +138,7 @@ VIEWER_URL_NAMES = frozenset({
     "inventory", "inventory_export",
     "stock_in", "stock_in_export", "stock_in_document",
     "stock_out", "stock_out_export", "stock_out_document", "stock_document_image",
+    "periodic_checks",
     # The kitchen's production totals — read only, like everything above.
     "production_kitchen", "production_kitchen_export",
 })

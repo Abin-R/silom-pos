@@ -92,6 +92,7 @@ urlpatterns = [
     path("inventory/check-stock/<uuid:doc_id>", views.check_stock_document, name="check_stock_document"),
     path("inventory/check-stock/<uuid:doc_id>/delete", views.check_stock_delete, name="check_stock_delete"),
     path("inventory/periodic-check", periodic_check_views.periodic_check, name="periodic_check"),
+    path("inventory/periodic-checks", periodic_check_views.periodic_checks, name="periodic_checks"),
 
     # Production requests — branches ask the central kitchen for stock
     path("production/request", production_views.production_request, name="production_request"),

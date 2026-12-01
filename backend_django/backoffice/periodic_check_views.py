@@ -22,19 +22,23 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
 from django.db import transaction
+from django.db.models import Count, Sum
 from django.db.models.functions import Length
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 
-from bravepos.models import PERIODIC_CHECK_TYPE, PeriodicStockCheck, Product
+from bravepos.models import (
+    PERIODIC_CHECK_TYPE, PeriodicStockCheck, Product, StockDocumentItem,
+)
 from bravepos.views import (
     find_duplicate_stock_document, lock_branch_stock_documents,
     save_stock_in_document, save_stock_out_document,
 )
 
-from .views import _common_filters
+from .views import _common_filters, _date_window, _filter_qs
 
 _SAVED_KEY = "periodic_check_saved"
 
@@ -171,4 +175,38 @@ def periodic_check(request):
         "saved": request.session.pop(_SAVED_KEY, None) if request.method == "GET" else None,
         "error": error,
         "hide_dates": True,
+    })
+
+
+@login_required
+def periodic_checks(request):
+    """Inventory reports → Periodic stock check: every saved count of the
+    branch in the date range, with the Stock In / Stock Out it filed."""
+    branches, branch, dfrom, dto = _common_filters(request)
+    start, end = _date_window(dfrom, dto)
+    checks = (PeriodicStockCheck.objects
+              .filter(branch=branch, created_at__gte=start, created_at__lte=end)
+              .select_related("stock_in", "stock_out")
+              .order_by("-created_at"))
+    page_obj = Paginator(checks, 50).get_page(request.GET.get("page"))
+    rows = list(page_obj.object_list)
+    docs = [d for r in rows for d in (r.stock_in, r.stock_out) if d is not None]
+    sums = {s["document"]: s for s in StockDocumentItem.objects
+            .filter(document__in=docs).values("document")
+            .annotate(lines=Count("id"), qty=Sum("qty"))}
+    for r in rows:
+        for d in (r.stock_in, r.stock_out):
+            if d is not None:
+                s = sums.get(d.pk, {})
+                d.line_count, d.qty_sum = s.get("lines", 0), s.get("qty") or 0
+    return render(request, "backoffice/periodic_check_list.html", {
+        "active": "periodic_checks",
+        "branches": branches,
+        "branch": branch,
+        "date_from": dfrom.isoformat(),
+        "date_to": dto.isoformat(),
+        "rows": rows,
+        "page_obj": page_obj,
+        "paginator": page_obj.paginator,
+        "qs": _filter_qs(request),
     })
