@@ -1674,6 +1674,7 @@ export default function POS() {
         visible={showFreePick && !!loyalty.reward && loyalty.reward.kind === "free"}
         title={loyalty.reward?.title || ""}
         products={products}
+        categories={categories}
         onPick={(p) => {
           loyalty.setFreePick(p);
           setShowFreePick(false);
@@ -2305,32 +2306,48 @@ function FreeItemPicker({
   visible,
   title,
   products,
+  categories,
   onPick,
   onClose,
 }: {
   visible: boolean;
   title: string;
   products: Product[];
+  categories: Category[];
   onPick: (p: FreePick) => void;
   onClose: () => void;
 }) {
   useT();
   const [q, setQ] = useState("");
-  // The search starts empty next time, whichever way this one ended.
-  const pick = (p: FreePick) => {
+  // "all" or a category id: the same chips as the product grid, so the
+  // cashier can go straight to Cookies instead of scrolling past the cakes.
+  const [cat, setCat] = useState("all");
+  // The search and the category start fresh next time, whichever way this one ended.
+  const reset = () => {
     setQ("");
+    setCat("all");
+  };
+  const pick = (p: FreePick) => {
+    reset();
     onPick(p);
   };
   const close = () => {
-    setQ("");
+    reset();
     onClose();
   };
+  // Only categories that have something to pick, in the backoffice order.
+  const cats = useMemo(() => {
+    const used = new Set(products.map((p) => p.category_id));
+    return [...categories].filter((c) => used.has(c.id)).sort((a, b) => a.order - b.order);
+  }, [categories, products]);
   const list = useMemo(() => {
     const s = q.trim().toLowerCase();
-    return s
-      ? products.filter((p) => p.name.toLowerCase().includes(s) || p.name_th?.includes(q.trim()))
-      : products;
-  }, [products, q]);
+    return products.filter(
+      (p) =>
+        (cat === "all" || p.category_id === cat) &&
+        (!s || p.name.toLowerCase().includes(s) || !!p.name_th?.includes(q.trim())),
+    );
+  }, [products, q, cat]);
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
       <View style={styles.overlay}>
@@ -2353,6 +2370,31 @@ function FreeItemPicker({
               testID="free-item-search"
             />
           </View>
+          {cats.length > 1 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ flexGrow: 0 }}
+              contentContainerStyle={styles.freePickCats}
+              keyboardShouldPersistTaps="handled"
+            >
+              <CatChip
+                label={tr("pos.all_products")}
+                active={cat === "all"}
+                onPress={() => setCat("all")}
+                testId="free-item-cat-all"
+              />
+              {cats.map((c) => (
+                <CatChip
+                  key={c.id}
+                  label={c.name}
+                  active={cat === c.id}
+                  onPress={() => setCat(c.id)}
+                  testId={`free-item-cat-${c.id}`}
+                />
+              ))}
+            </ScrollView>
+          )}
           <FlatList
             data={list}
             keyExtractor={(p) => p.id}
@@ -6219,6 +6261,7 @@ const styles = StyleSheet.create({
     minWidth: 72,
   },
   catChipActive: { backgroundColor: C.brand, borderColor: C.brand },
+  freePickCats: { gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
   catChipText: { fontSize: 14, fontWeight: "600", color: C.ink2 },
   catChipTextActive: { color: C.surface, fontWeight: "700" },
 

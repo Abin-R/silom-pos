@@ -1864,6 +1864,8 @@ function TransactionDetail({
 
   const isVoided = order.status === "cancel";
   const isRefunded = isVoided && order.cancel_type === "refund";
+  // A bill with no method recorded is a cash bill (the slip prints "Cash").
+  const isCash = (order.payment_method || "Cash").split(" · ")[0].trim() === "Cash";
 
   // Money breakdown.  Prices are VAT-inclusive (Thai retail), so ex-tax and
   // tax are derived from the gross total at the configured rate.
@@ -2036,7 +2038,9 @@ function TransactionDetail({
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.txDetailScroll}>
         {/* ── Header: what happened, for how much, and what you can do ── */}
         <View style={styles.tdHeadRow}>
-          <View style={{ flex: 1, minWidth: 0 }}>
+          {/* At least 220pt wide: on a narrow pane the buttons wrap to the
+              next line rather than squeezing the total onto three. */}
+          <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, minWidth: 0 }}>
             <View style={styles.tdEyebrowRow}>
               <Text style={styles.tdOrderNo} numberOfLines={1}>
                 {order.order_number}
@@ -2047,7 +2051,9 @@ function TransactionDetail({
                 </Text>
               </View>
             </View>
-            <Text style={[styles.tdGrand, isVoided && styles.txVoided]}>{THB(order.total)}</Text>
+            <Text style={[styles.tdGrand, isVoided && styles.txVoided]} numberOfLines={1} adjustsFontSizeToFit>
+              {THB(order.total)}
+            </Text>
           </View>
 
           {/* Actions live with the bill, not as two coloured slabs pinned to
@@ -2072,14 +2078,18 @@ function TransactionDetail({
                 >
                   <Text style={styles.tdCancelText}>{cancelBusy === "void" ? tr("admin.voiding") : tr("admin.void")}</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.tdCancelBtn, (isRefunded || !!cancelBusy) && styles.tdCancelBtnDisabled]}
-                  onPress={() => confirmCancel("refund")}
-                  disabled={isRefunded || !!cancelBusy}
-                  testID={`refund-${order.order_number}`}
-                >
-                  <Text style={styles.tdCancelText}>{cancelBusy === "refund" ? tr("admin.refunding") : tr("admin.refund")}</Text>
-                </TouchableOpacity>
+                {/* Cash goes back from the drawer, so a cash bill is only
+                    voided; Refund is for money that went through a provider. */}
+                {!isCash && (
+                  <TouchableOpacity
+                    style={[styles.tdCancelBtn, (isRefunded || !!cancelBusy) && styles.tdCancelBtnDisabled]}
+                    onPress={() => confirmCancel("refund")}
+                    disabled={isRefunded || !!cancelBusy}
+                    testID={`refund-${order.order_number}`}
+                  >
+                    <Text style={styles.tdCancelText}>{cancelBusy === "refund" ? tr("admin.refunding") : tr("admin.refund")}</Text>
+                  </TouchableOpacity>
+                )}
               </>
             )}
           </View>
