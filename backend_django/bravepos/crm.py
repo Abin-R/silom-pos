@@ -216,8 +216,8 @@ def _request(method: str, path: str, *, timeout: float,
 
 
 def list_branches() -> list[dict[str, Any]]:
-    """Every branch the CRM holds (id, name, active, phone_number,
-    bravepos_branch_id), in the CRM's order — the order they were created."""
+    """Every branch the CRM holds (id, name, active, bravepos_branch_id), in
+    the CRM's order — the order they were created."""
     rows = _request("GET", "/branches/", timeout=LIST_TIMEOUT).get("branches")
     if not isinstance(rows, list):
         raise CrmError("The CRM's branch list came back in an unexpected shape.")
