@@ -85,7 +85,9 @@
           branch's till — one number per branch, never shared. Blank means this branch
           can't issue a full tax invoice yet, so the till stops offering one.</span>
       </div>
-      <div class="field">
+      {# Hidden for now, but kept in the form: the save reads grab_merchant_id, so  #}
+      {# removing the select would unlink a linked branch on its next save.        #}
+      <div class="field" style="display:none">
         <label for="f-grabid">Grab outlet</label>
         <select id="f-grabid" name="grab_merchant_id">
           <option value="">Not on Grab</option>
