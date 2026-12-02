@@ -84,7 +84,20 @@ SATANG = Decimal("0.01")
 # is how the nightly cron runs it, so the rule holds even though nobody passes
 # a flag. Naming one of these explicitly with --branch still works, for when
 # you want to look at its figures without issuing anything.
+#
+# ``Branch.is_test`` is the rule; the name list is the original one, kept for a
+# branch called exactly "test branch" that nobody has ticked. The name alone was
+# not enough: the test branches are "Test Branch (IND)" and "test branch (TH)",
+# and between 2026-10-30 and 2026-12-01 fifteen of their days were filed to
+# Peak as sales (24,502 THB).
 EXCLUDED_BRANCH_NAMES = {"test branch"}
+
+
+def _never_billed(branch: Branch | None) -> bool:
+    """True for a branch whose sales must never be filed to Peak."""
+    return bool(branch) and (
+        branch.is_test or branch.name in EXCLUDED_BRANCH_NAMES
+    )
 
 
 def _money(value) -> Decimal:
@@ -327,7 +340,11 @@ class Command(BaseCommand):
         else:
             # Running across every branch: drop the ones that must never be
             # billed. Naming a branch explicitly bypasses this.
-            orders = orders.exclude(branch__name__in=EXCLUDED_BRANCH_NAMES)
+            orders = (
+                orders
+                .exclude(branch__name__in=EXCLUDED_BRANCH_NAMES)
+                .exclude(branch__is_test=True)
+            )
 
         # One pass over the day, cancelled and already-invoiced bills
         # included, so the report can say what it left out instead of
@@ -503,13 +520,6 @@ class Command(BaseCommand):
 
         for bp in day_payload["branches"]:
             label = bp["branch_name"]
-            if label in EXCLUDED_BRANCH_NAMES:
-                # Reachable only when someone named it with --branch. Viewing
-                # its figures is fine; billing them is not, at any prompting.
-                self.stderr.write(self.style.WARNING(
-                    f"  {label}: never billed — excluded from consolidation"
-                ))
-                continue
             if not bp["branch_id"]:
                 # Nothing to bill against: no branch means no Peak account
                 # code and no identity for the receipt's remark.
@@ -524,6 +534,13 @@ class Command(BaseCommand):
             if not branch:
                 self.stderr.write(self.style.WARNING(
                     f"  {label}: skipped — branch {bp['branch_id']} is gone"
+                ))
+                continue
+            if _never_billed(branch):
+                # Reachable only when someone named it with --branch. Viewing
+                # its figures is fine; billing them is not, at any prompting.
+                self.stderr.write(self.style.WARNING(
+                    f"  {label}: never billed — excluded from consolidation"
                 ))
                 continue
 
@@ -658,10 +675,11 @@ class Command(BaseCommand):
             branch = cr.branch
             label = f"{cr.date} {branch.name}"
 
-            if branch.name in EXCLUDED_BRANCH_NAMES:
-                # Should not be reachable — these are never billed, so they
-                # have no receipt to go stale. If one exists it was filed by
-                # hand, and correcting it is a decision for a person.
+            if _never_billed(branch):
+                # These are never billed, so they should have no receipt to go
+                # stale. One that exists was filed by hand, or before the
+                # is_test rule (the 2026-10-30..12-01 test-branch receipts),
+                # and correcting it is a decision for a person.
                 self.stderr.write(self.style.WARNING(
                     f"  {label}: flagged but never billed — left alone"
                 ))

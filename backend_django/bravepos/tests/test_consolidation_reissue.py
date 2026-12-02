@@ -562,3 +562,81 @@ class UnconfirmedReceiptTests(ConsolidationTestCase):
         self.run_issue(fake)
 
         self.assertNotIn("q5", fake.queue_checks)
+
+
+class TestBranchIsNeverBilledTests(ConsolidationTestCase):
+    """A branch ticked "Test branch" never reaches Peak, whatever it is called.
+
+    The old rule matched the exact name "test branch", and the real test
+    branches are "Test Branch (IND)" and "test branch (TH)" — so fifteen of
+    their days were filed to Peak as sales before this test existed.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.yesterday = self.today - timedelta(days=1)
+        self.real_order = self.make_order(self.yesterday, "PS000000900")
+
+        self.test_branch = make_branch(name="Test Branch (IND)")
+        self.test_branch.is_test = True
+        self.test_branch.save(update_fields=["is_test"])
+        self.test_order = self.make_order(self.yesterday, "PS000000901")
+        Order.objects.filter(pk=self.test_order.pk).update(branch=self.test_branch)
+        self.test_order.refresh_from_db()
+
+    def run_command(self, fake: FakePeak, *args):
+        self.out, self.err = StringIO(), StringIO()
+        with fake.patch(), mock.patch.dict(
+            os.environ, {"PEAK_BRAVEPOS_CONTACT_ID": CONTACT_ID}
+        ):
+            call_command(
+                "consolidate_daily", *args, stdout=self.out, stderr=self.err,
+            )
+
+    def test_nightly_issue_bills_the_real_branch_only(self):
+        fake = FakePeak()
+        self.run_command(fake, "--issue")
+
+        self.assertEqual(len(fake.enqueued), 1)
+        self.assertIn(self.branch.name, fake.enqueued[0]["remark"])
+        self.assertTrue(ConsolidatedReceipt.objects.filter(branch=self.branch).exists())
+        self.assertFalse(
+            ConsolidatedReceipt.objects.filter(branch=self.test_branch).exists()
+        )
+
+    def test_the_read_only_report_leaves_the_test_branch_out(self):
+        fake = FakePeak()
+        self.run_command(fake, "--json")
+
+        self.assertNotIn("Test Branch (IND)", self.out.getvalue())
+        self.assertIn("BIO HOUSE", self.out.getvalue())
+        self.assertEqual(fake.enqueued, [])
+
+    def test_naming_the_test_branch_shows_figures_but_never_files(self):
+        fake = FakePeak()
+        self.run_command(fake, "--issue", "--branch", "Test Branch (IND)")
+
+        self.assertIn("Test Branch (IND)", self.out.getvalue())
+        self.assertEqual(fake.enqueued, [])
+        self.assertIn("never billed", self.err.getvalue())
+
+    def test_a_flagged_test_branch_receipt_is_left_for_a_person(self):
+        """The receipts filed before this rule are not voided or refiled by the
+        nightly run: taking them out of Peak is the accountant's call."""
+        day = self.today - timedelta(days=5)
+        order = self.make_order(day, "PS000000902")
+        Order.objects.filter(pk=order.pk).update(branch=self.test_branch)
+        cr = ConsolidatedReceipt.objects.create(
+            branch=self.test_branch, date=day, peak_queue_id="q0",
+            needs_reissue=True,
+            response={"PeakReceipts": {"receipts": [{"code": "RT-q0"}]}},
+        )
+
+        fake = FakePeak()
+        self.run_command(fake, "--issue")
+
+        self.assertEqual(fake.voided, [])
+        self.assertEqual(len(fake.enqueued), 1)  # the real branch's yesterday
+        cr.refresh_from_db()
+        self.assertTrue(cr.needs_reissue)
+        self.assertIn("left alone", self.err.getvalue())
