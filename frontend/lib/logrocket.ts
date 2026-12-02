@@ -21,7 +21,7 @@
 // gets init → console.warn → no-op, and web gets a no-op too, so this file is
 // safe to reach through an OTA.  Loaded with require() inside a try so even an
 // unexpected throw at import can't take the root layout down with it.
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 import * as Updates from "expo-updates";
 
 const APP_ID = "nhjsae/the-rolling-pinn";
@@ -83,9 +83,57 @@ function withoutAuth(headers: { [k: string]: string | null | undefined }) {
   return out;
 }
 
+// LogRocket ends a mobile session once the app has been left for more than
+// 5 minutes, or when the session is 24 hours old, and the SDK we ship (3.17.1)
+// does not start another until the app is launched again.  A till leaves the
+// app 10-18 times a day (screen off, another app) and stays open for days, so
+// recording stopped at the first long break: Westgate's 30 Nov Beam QR had no
+// replay because the app had last launched on 27 Nov.  So we start the next
+// session ourselves when the till comes back.  Each one counts against the
+// plan's monthly session quota.
+const AWAY_ENDS_SESSION_MS = 5 * 60_000;
+// A little under LogRocket's 24 h cap, so the restart lands before it.
+const MAX_SESSION_MS = 23 * 60 * 60_000;
+
+let sessionStartedAt = 0;
+let leftAt: number | null = null;
+let lastIdentity: Parameters<typeof identifyLogRocket>[0] | null = null;
+
+function startNextSession(): void {
+  if (!LR) return;
+  sessionStartedAt = Date.now();
+  // Not awaited: the SDK asks that its shutdown never block the UI thread.
+  LR.startNewSessionSameConfig()
+    .then(() => {
+      // A new session starts with no user; name it after whoever is signed
+      // in (a PIN sign-in during the restart has already updated this).
+      if (lastIdentity) identifyLogRocket(lastIdentity);
+    })
+    .catch(() => {});
+}
+
+function onAppStateChange(state: string): void {
+  try {
+    if (state !== "active") {
+      if (leftAt === null) leftAt = Date.now();
+      return;
+    }
+    const now = Date.now();
+    const away = leftAt === null ? 0 : now - leftAt;
+    leftAt = null;
+    if (away > AWAY_ENDS_SESSION_MS || now - sessionStartedAt > MAX_SESSION_MS) {
+      startNextSession();
+    }
+  } catch {
+    // ignore — see initLogRocket
+  }
+}
+
 export function initLogRocket(): void {
   if (!LR || __DEV__) return;
   try {
+    sessionStartedAt = Date.now();
+    AppState.addEventListener("change", onAppStateChange);
     LR.init(APP_ID, {
       captureRedactedViewTouches: false,
       // Which OTA the till was running, so a replay lines up with a release.
@@ -117,6 +165,7 @@ export function identifyLogRocket(ctx: {
   branchName?: string;
 }): void {
   if (!LR || __DEV__) return;
+  lastIdentity = ctx;
   try {
     const traits: { [k: string]: string } = {
       role: ctx.role ?? "unknown",
