@@ -355,14 +355,14 @@ class Branch(models.Model):
     production_lead_days = models.PositiveSmallIntegerField(default=1)
 
     # ── CRM link ───────────────────────────────────────────────────────
-    # This shop's id in the Rolling Pinn CRM (crm.rollingpinn.com), which keeps
-    # its own branch list for the customer-facing loyalty app.  Set from the
-    # branch form: an admin either picks the matching CRM branch or has one
-    # created there on the spot (see ``bravepos.crm``).
+    # This branch's id in the Rolling Pinn CRM (crm.rollingpinn.com), which
+    # keeps a copy of the branch list.  BravePOS manages branches since
+    # 2026-12: saving the branch form creates the CRM copy and links it here,
+    # and sends a rename or an active change (``bravepos.crm_branch_sync``).
     #
     # Nullable and unique-where-set, on purpose.  Null is "not linked", which
     # is where every branch that predates this starts and is a perfectly
-    # workable state — nothing on the POS reads this yet.  Unique because two
+    # workable state.  Unique because two
     # tills claiming to be the same CRM shop would file their trade under one
     # another, which is the same failure the pos_id constraint exists to stop.
     crm_branch_id = models.PositiveIntegerField(null=True, blank=True)

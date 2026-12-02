@@ -1,19 +1,15 @@
-"""A POS branch says which CRM shop it is, chosen on the branch form.
+"""BravePOS manages the branches; the CRM keeps a copy (bravepos.crm_branch_sync).
 
-The CRM (crm.rollingpinn.com) keeps its own branch list for the customer-facing
-loyalty app.  The branch form offers that list as a dropdown plus a "none of
-the above" entry that creates the CRM branch on the spot, and stores the id it
-gets back in ``Branch.crm_branch_id``.
+There is no CRM dropdown on the branch form any more.  Saving a branch sends
+the CRM what it keeps:
 
-The rules worth pinning down are the ones about *not* writing:
+* a new branch is created there and linked (``Branch.crm_branch_id``);
+* an edit is sent only when the name or the active flag changed — a linked
+  branch is updated, one not linked yet is created / linked at that point;
+* the save never depends on the CRM: down or refusing, the branch is saved and
+  the admin gets a warning.
 
-* a CRM branch is created only once the rest of the form has passed, so a save
-  refused for a duplicate name doesn't leave a stray row over there — and a
-  retry doesn't leave a second one;
-* a CRM that is down or unconfigured must leave the branch form working, and
-  must never quietly unlink a branch that was linked.
-
-The CRM client itself is mocked throughout — these tests make no network calls.
+The CRM client is mocked throughout — these tests make no network calls.
 
 Run:
     python manage.py test bravepos.tests.test_branch_crm_sync \
@@ -21,29 +17,24 @@ Run:
 """
 from __future__ import annotations
 
+import io
 import os
 from unittest import mock
 
+import httpx
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
+from bravepos import crm, loyalty
 from bravepos.crm import CrmError
 from bravepos.models import Branch, Settings, Staff
 
 
-CRM_ROWS = [
-    {"id": 1, "name": "The Rolling Pinn - Siam Paragon (G Floor)", "active": True,
-     "display_order": 1, "neighborhood": "Pathum Wan", "hours_display": "10:00-22:00"},
-    {"id": 4, "name": "The Rolling Pinn - Khlong San", "active": True,
-     "display_order": 2, "neighborhood": "Khlong San", "hours_display": "08:00-20:00"},
-    {"id": 9, "name": "The Rolling Pinn - Silom", "active": False,
-     "display_order": 3, "neighborhood": "Bang Rak", "hours_display": "09:00-21:00"},
-]
-
-
 class CrmBranchIdConstraintTests(TestCase):
-    """The database is the backstop: one CRM shop, one POS branch."""
+    """The database is the backstop: one CRM branch, one POS branch."""
 
     def test_two_branches_cannot_claim_one_crm_branch(self):
         Branch.objects.create(name="Paragon", crm_branch_id=1)
@@ -59,8 +50,8 @@ class CrmBranchIdConstraintTests(TestCase):
                 name__in=["Paragon", "Khlong San"], crm_branch_id=None).count(), 2)
 
 
-class BranchFormCrmTests(TestCase):
-    """The CRM panel on the branch form, and what a save does with it."""
+class BranchSaveSyncsCrmTests(TestCase):
+    """What saving the branch form sends to the CRM."""
 
     @classmethod
     def setUpTestData(cls):
@@ -73,24 +64,24 @@ class BranchFormCrmTests(TestCase):
         cls.admin.set_password(cls.password)
         cls.admin.save()
         Settings.objects.get_or_create(id="shop")
-        cls.existing = Branch.objects.create(name="Khlong San")
+        cls.linked = Branch.objects.create(name="Khlong San", crm_branch_id=4)
+        cls.unlinked = Branch.objects.create(name="Silom")
 
     def setUp(self):
         self.assertTrue(
             self.client.login(username="crmadmin", password=self.password))
-        # Configured, reachable, and every branch in the rollout unless a test
-        # says otherwise.  `CRM_BRANCHES="*"` is the real allowlist rather than
-        # a stub of it, so these tests still run through `branch_allowed`;
-        # `CrmRolloutAllowlistTests` is what pins the narrowing down.
-        allowed = mock.patch.dict(os.environ, {"CRM_BRANCHES": "*"})
+        # No branch is in the loyalty rollout: syncing the branch copy does not
+        # depend on it.
+        rollout = mock.patch.dict(os.environ, {"CRM_BRANCHES": ""})
         configured = mock.patch("bravepos.crm.is_configured", return_value=True)
-        listing = mock.patch("bravepos.crm.list_branches", return_value=CRM_ROWS)
-        self.addCleanup(allowed.stop)
-        self.addCleanup(configured.stop)
-        self.addCleanup(listing.stop)
-        allowed.start()
+        create = mock.patch("bravepos.crm.create_branch", return_value=17)
+        update = mock.patch("bravepos.crm.update_branch", return_value={"changed": []})
+        for p in (rollout, configured, create, update):
+            self.addCleanup(p.stop)
+        rollout.start()
         configured.start()
-        self.listing = listing.start()
+        self.create = create.start()
+        self.update = update.start()
 
     def _form(self, **overrides):
         data = {
@@ -101,266 +92,262 @@ class BranchFormCrmTests(TestCase):
             "payment_mode": "test", "beam_merchant_id": "", "beam_api_key": "",
             "beam_card_fee_percent": "3.65", "omise_public_key": "",
             "omise_secret_key": "", "omise_fee_percent": "3.65",
-            "crm_branch": "",
         }
         data.update(overrides)
         return data
 
-    # ── The dropdown ────────────────────────────────────────────────────
-    def test_the_add_form_lists_every_crm_branch_and_the_create_entry(self):
-        response = self.client.get(reverse("backoffice:branch_new"))
-        self.assertEqual(response.status_code, 200)
-        for row in CRM_ROWS:
-            self.assertContains(response, row["name"])
-        self.assertContains(response, "None of the above")
-        self.assertContains(response, 'value="__create__"')
+    def _edit(self, branch, follow=False, **overrides):
+        overrides.setdefault("name", branch.name)
+        return self.client.post(
+            reverse("backoffice:branch_detail", args=[branch.id]),
+            self._form(**overrides), follow=follow)
 
-    def test_a_crm_branch_another_branch_holds_cannot_be_picked(self):
-        self.existing.crm_branch_id = 4
-        self.existing.save()
-        response = self.client.get(reverse("backoffice:branch_new"))
-        self.assertContains(response, "already linked to Khlong San")
-        self.assertRegex(response.content.decode(),
-                         r'<option value="4"[^>]*\bdisabled')
-
-    def test_a_branch_edits_with_its_own_link_selected(self):
-        self.existing.crm_branch_id = 4
-        self.existing.save()
-        response = self.client.get(
-            reverse("backoffice:branch_detail", args=[self.existing.id]))
-        self.assertRegex(response.content.decode(),
-                         r'<option value="4"[^>]*\bselected')
-
-    # ── Picking one that already exists ─────────────────────────────────
-    def test_picking_an_existing_crm_branch_stores_its_id(self):
-        with mock.patch("bravepos.crm.create_branch") as create:
-            response = self.client.post(
-                reverse("backoffice:branch_new"), self._form(crm_branch="1"))
-        self.assertEqual(response.status_code, 302)
-        create.assert_not_called()  # nothing is created for a branch that exists
-        self.assertEqual(Branch.objects.get(name="Siam Paragon").crm_branch_id, 1)
-
-    def test_picking_one_another_branch_holds_is_refused(self):
-        self.existing.crm_branch_id = 1
-        self.existing.save()
-        response = self.client.post(
-            reverse("backoffice:branch_new"), self._form(crm_branch="1"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "already linked to")
-        self.assertFalse(Branch.objects.filter(name="Siam Paragon").exists())
-
-    def test_not_linked_saves_a_branch_with_no_crm_id(self):
-        response = self.client.post(
-            reverse("backoffice:branch_new"), self._form(crm_branch=""))
-        self.assertEqual(response.status_code, 302)
-        self.assertIsNone(Branch.objects.get(name="Siam Paragon").crm_branch_id)
-
-    def test_a_link_can_be_removed_on_edit(self):
-        self.existing.crm_branch_id = 4
-        self.existing.save()
-        self.client.post(
-            reverse("backoffice:branch_detail", args=[self.existing.id]),
-            self._form(name="Khlong San", crm_branch=""))
-        self.existing.refresh_from_db()
-        self.assertIsNone(self.existing.crm_branch_id)
-
-    # ── Creating one in the CRM ─────────────────────────────────────────
-    def test_none_of_the_above_creates_the_crm_branch_and_stores_its_id(self):
-        with mock.patch("bravepos.crm.create_branch", return_value=17) as create:
-            response = self.client.post(
-                reverse("backoffice:branch_new"),
-                self._form(crm_branch="__create__", crm_neighborhood="Pathum Wan"))
-        self.assertEqual(response.status_code, 302)
-        create.assert_called_once_with(
-            "Siam Paragon", neighborhood="Pathum Wan",
-            hours_display="10:00-22:00", active=True)
-        self.assertEqual(Branch.objects.get(name="Siam Paragon").crm_branch_id, 17)
-
-    def test_a_refused_branch_never_reaches_the_crm(self):
-        """The stray-row case: the save bounces off the duplicate name first."""
-        with mock.patch("bravepos.crm.create_branch") as create:
-            response = self.client.post(
-                reverse("backoffice:branch_new"),
-                self._form(name="Khlong San", crm_branch="__create__"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "already exists")
-        create.assert_not_called()
-
-    def test_a_crm_that_refuses_the_create_saves_nothing_here_either(self):
-        with mock.patch("bravepos.crm.create_branch",
-                        side_effect=CrmError("Couldn't reach the CRM (ConnectError).")):
-            response = self.client.post(
-                reverse("backoffice:branch_new"), self._form(crm_branch="__create__"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "couldn&#x27;t be created")
-        self.assertFalse(Branch.objects.filter(name="Siam Paragon").exists())
-        # The rest of the form is handed back filled in, choice included.
-        self.assertRegex(response.content.decode(),
-                         r'<option value="__create__"[^>]*\bselected')
-
-    # ── Degrading ───────────────────────────────────────────────────────
-    def test_no_crm_key_means_no_panel_and_a_form_that_still_works(self):
-        with mock.patch("bravepos.crm.is_configured", return_value=False):
-            response = self.client.get(reverse("backoffice:branch_new"))
-            self.assertNotContains(response, "None of the above")
-            saved = self.client.post(
-                reverse("backoffice:branch_new"), self._form(crm_branch="1"))
-        self.assertEqual(saved.status_code, 302)
-        # The dropdown was never offered, so a `crm_branch` in the POST is not
-        # a choice anyone made here — it is ignored rather than obeyed.
-        self.assertIsNone(Branch.objects.get(name="Siam Paragon").crm_branch_id)
-
-    def test_a_crm_that_is_down_warns_but_leaves_the_branch_editable(self):
-        self.listing.side_effect = CrmError("Couldn't reach the CRM (ConnectError).")
-        response = self.client.get(reverse("backoffice:branch_new"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "didn't load")
-        self.assertNotContains(response, "None of the above")
-
-    def test_a_crm_that_is_down_does_not_unlink_a_linked_branch(self):
-        """No dropdown was rendered, so the save says nothing about the link."""
-        self.existing.crm_branch_id = 4
-        self.existing.save()
-        self.listing.side_effect = CrmError("Couldn't reach the CRM (ConnectError).")
-        form = self._form(name="Khlong San", phone="021234567")
-        form.pop("crm_branch")  # exactly what the page posts with no dropdown
-        response = self.client.post(
-            reverse("backoffice:branch_detail", args=[self.existing.id]), form)
-        self.assertEqual(response.status_code, 302)
-        self.existing.refresh_from_db()
-        self.assertEqual(self.existing.crm_branch_id, 4)
-        self.assertEqual(self.existing.phone, "021234567")
-
-    # ── No loyalty switch ───────────────────────────────────────────────
-    # Removed 2026-12-01: a linked branch does loyalty, CRM_BRANCHES is the
-    # rollout list and the kill switch.
-
-    def test_the_form_has_no_loyalty_tick(self):
-        for page in (self.client.get(reverse("backoffice:branch_new")),
-                     self.client.get(reverse("backoffice:branch_detail",
-                                             args=[self.existing.id]))):
+    # ── The form ────────────────────────────────────────────────────────
+    def test_the_form_has_no_crm_dropdown(self):
+        for url in (reverse("backoffice:branch_new"),
+                    reverse("backoffice:branch_detail", args=[self.linked.id])):
+            page = self.client.get(url)
             self.assertEqual(page.status_code, 200)
-            self.assertNotContains(page, 'name="crm_loyalty"')
-            self.assertContains(page, 'name="crm_branch"')
+            self.assertNotContains(page, 'name="crm_branch"')
+            self.assertNotContains(page, "CRM branch")
+            self.assertNotContains(page, "None of the above")
+
+    # ── A new branch ────────────────────────────────────────────────────
+    def test_a_new_branch_is_created_in_the_crm_and_linked(self):
+        response = self.client.post(reverse("backoffice:branch_new"), self._form())
+        self.assertEqual(response.status_code, 302)
+        b = Branch.objects.get(name="Siam Paragon")
+        self.create.assert_called_once_with(
+            "Siam Paragon", active=True, bravepos_branch_id=str(b.id))
+        self.assertEqual(b.crm_branch_id, 17)
+        self.update.assert_not_called()
+
+    def test_a_new_inactive_branch_is_created_inactive(self):
+        form = self._form()
+        form.pop("active")
+        self.client.post(reverse("backoffice:branch_new"), form)
+        self.assertIs(self.create.call_args.kwargs["active"], False)
+
+    def test_a_refused_new_branch_never_reaches_the_crm(self):
+        response = self.client.post(reverse("backoffice:branch_new"),
+                                    self._form(name="Khlong San"))  # duplicate name
+        self.assertEqual(response.status_code, 200)
+        self.create.assert_not_called()
+
+    def test_a_crm_that_is_down_still_saves_the_new_branch(self):
+        self.create.side_effect = CrmError("Couldn't reach the CRM (ConnectError).")
+        response = self.client.post(reverse("backoffice:branch_new"), self._form(),
+                                    follow=True)
+        b = Branch.objects.get(name="Siam Paragon")
+        self.assertIsNone(b.crm_branch_id)
+        self.assertContains(response, "the CRM wasn&#x27;t updated")
+        self.assertContains(response, "sync_crm_branches")
+
+    def test_a_crm_id_another_branch_holds_is_not_linked_twice(self):
+        self.create.return_value = 4  # already Khlong San's
+        response = self.client.post(reverse("backoffice:branch_new"), self._form(),
+                                    follow=True)
+        self.assertIsNone(Branch.objects.get(name="Siam Paragon").crm_branch_id)
+        self.assertEqual(Branch.objects.get(pk=self.linked.pk).crm_branch_id, 4)
+        self.assertContains(response, "already linked")
+
+    # ── Editing a linked branch ─────────────────────────────────────────
+    def test_a_rename_is_sent(self):
+        self._edit(self.linked, name="Khlong San (ICONSIAM)")
+        self.update.assert_called_once_with(4, name="Khlong San (ICONSIAM)", active=None)
+        self.create.assert_not_called()
+
+    def test_switching_off_is_sent(self):
+        form = self._form(name=self.linked.name)
+        form.pop("active")
+        self.client.post(reverse("backoffice:branch_detail", args=[self.linked.id]), form)
+        self.update.assert_called_once_with(4, name=None, active=False)
+
+    def test_any_other_change_sends_nothing(self):
+        self._edit(self.linked, phone="02 000 0000", open_time="08:00")
+        self.update.assert_not_called()
+        self.create.assert_not_called()
+
+    def test_a_crm_that_is_down_still_saves_the_edit(self):
+        self.update.side_effect = CrmError("The CRM refused the request: HTTP 500")
+        response = self._edit(self.linked, follow=True, name="Khlong San 2")
+        self.assertEqual(Branch.objects.get(pk=self.linked.pk).name, "Khlong San 2")
+        self.assertEqual(Branch.objects.get(pk=self.linked.pk).crm_branch_id, 4)
+        self.assertContains(response, "the CRM wasn&#x27;t updated")
+
+    # ── Editing a branch not linked yet ─────────────────────────────────
+    def test_an_unlinked_branch_is_left_alone_unless_name_or_active_changes(self):
+        self._edit(self.unlinked, phone="02 111 1111")
+        self.create.assert_not_called()
+
+    def test_renaming_an_unlinked_branch_creates_and_links_it(self):
+        self._edit(self.unlinked, name="Silom Complex")
+        self.create.assert_called_once_with(
+            "Silom Complex", active=True, bravepos_branch_id=str(self.unlinked.id))
+        self.assertEqual(Branch.objects.get(pk=self.unlinked.pk).crm_branch_id, 17)
+
+    # ── Nothing configured ──────────────────────────────────────────────
+    def test_no_crm_key_sends_nothing_and_saves_as_before(self):
+        with mock.patch("bravepos.crm.is_configured", return_value=False):
+            self.client.post(reverse("backoffice:branch_new"), self._form())
+            self._edit(self.linked, name="Khlong San 3")
+        self.assertTrue(Branch.objects.filter(name="Siam Paragon").exists())
+        self.create.assert_not_called()
+        self.update.assert_not_called()
+
+    # ── Linking is not loyalty ──────────────────────────────────────────
+    def test_a_linked_branch_outside_the_rollout_does_no_loyalty(self):
+        self.client.post(reverse("backoffice:branch_new"), self._form())
+        b = Branch.objects.get(name="Siam Paragon")
+        self.assertEqual(b.crm_branch_id, 17)
+        self.assertFalse(loyalty.enabled_for(b))
 
 
-class CrmRolloutAllowlistTests(TestCase):
-    """``CRM_BRANCHES`` decides which branches may touch the CRM at all.
+class CrmBranchClientTests(SimpleTestCase):
+    """What the client puts on the wire."""
 
-    The rollout control for the testing period: exactly one branch is meant to
-    reach crm.rollingpinn.com, and this is what makes that true for every other
-    one — no panel on the page, and no link or loyalty switch applied even to a
-    POST that names them anyway.
+    def _reply(self, body, status=200):
+        return httpx.Response(status, json=body)
 
-    It is an env var rather than a per-branch checkbox on purpose.  A checkbox
-    can be ticked on the wrong branch by anyone who can reach the form; this
-    cannot be widened without a deploy.
-    """
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"CRM_API_KEY": "k"})
+        self.addCleanup(env.stop)
+        env.start()
+
+    def test_create_sends_name_active_and_the_bravepos_id(self):
+        with mock.patch("httpx.request",
+                        return_value=self._reply({"ok": True, "branch_id": 9})) as req:
+            self.assertEqual(crm.create_branch(" Paragon ", active=False,
+                                               bravepos_branch_id="abc"), 9)
+        method, url = req.call_args.args
+        self.assertEqual((method, url.endswith("/branches/")), ("POST", True))
+        self.assertEqual(req.call_args.kwargs["json"],
+                         {"name": "Paragon", "active": False, "bravepos_branch_id": "abc"})
+
+    def test_update_sends_only_what_is_given(self):
+        with mock.patch("httpx.request",
+                        return_value=self._reply({"ok": True, "changed": ["name"]})) as req:
+            crm.update_branch(4, name="Paragon")
+        method, url = req.call_args.args
+        self.assertEqual(method, "PATCH")
+        self.assertTrue(url.endswith("/branches/4/"))
+        self.assertEqual(req.call_args.kwargs["json"], {"name": "Paragon"})
+
+    def test_update_with_nothing_to_send_makes_no_call(self):
+        with mock.patch("httpx.request") as req:
+            crm.update_branch(4)
+        req.assert_not_called()
+
+    def test_a_refusal_is_a_crm_error(self):
+        with mock.patch("httpx.request", return_value=self._reply(
+                {"ok": False, "error": "Only name and active can be changed"}, 400)):
+            with self.assertRaises(CrmError):
+                crm.update_branch(4, active=True)
+
+
+class SyncCrmBranchesCommandTests(TestCase):
+    """``manage.py sync_crm_branches``: the repair for a save the CRM missed."""
 
     @classmethod
     def setUpTestData(cls):
-        cls.password = "correct-horse-battery"
-        cls.admin = Staff(
-            name="Rollout Admin", username="rollout",
-            email="rollout@therollingpinn.com", role="admin",
-            active=True, backoffice_access=True,
-        )
-        cls.admin.set_password(cls.password)
-        cls.admin.save()
-        Settings.objects.get_or_create(id="shop")
-        cls.test_branch = Branch.objects.create(name="test branch")
-        cls.live_branch = Branch.objects.create(name="Silom")
+        Branch.objects.create(name="Khlong San", crm_branch_id=4, active=True)
+        Branch.objects.create(name="Paragon", crm_branch_id=1, active=False)
+        Branch.objects.create(name="Not linked")
 
     def setUp(self):
-        self.assertTrue(
-            self.client.login(username="rollout", password=self.password))
         configured = mock.patch("bravepos.crm.is_configured", return_value=True)
-        listing = mock.patch("bravepos.crm.list_branches", return_value=CRM_ROWS)
-        self.addCleanup(configured.stop)
-        self.addCleanup(listing.stop)
+        listing = mock.patch("bravepos.crm.list_branches", return_value=[
+            {"id": 4, "name": "Khlong San", "active": True},
+            {"id": 1, "name": "The Rolling Pinn - Siam Paragon", "active": True},
+            {"id": 13, "name": "Shop Online", "active": True},
+        ])
+        update = mock.patch("bravepos.crm.update_branch", return_value={"changed": []})
+        for p in (configured, listing, update):
+            self.addCleanup(p.stop)
         configured.start()
         listing.start()
+        self.update = update.start()
 
-    def _allow(self, value):
-        patch = mock.patch.dict(os.environ, {"CRM_BRANCHES": value})
-        self.addCleanup(patch.stop)
-        patch.start()
+    def _run(self, *args):
+        out = io.StringIO()
+        call_command("sync_crm_branches", *args, stdout=out)
+        return out.getvalue()
 
-    def _page(self, branch):
-        return self.client.get(
-            reverse("backoffice:branch_detail", args=[branch.id]))
+    def test_report_only_by_default(self):
+        out = self._run()
+        self.assertIn("DIFFERS  Paragon (CRM #1)", out)
+        self.assertNotIn("Khlong San (CRM", out)
+        unlinked = Branch.objects.filter(crm_branch_id=None).count()
+        self.assertIn(f"{unlinked} BravePOS branch(es) not linked", out)
+        self.assertIn("1 CRM branch(es) not linked to BravePOS", out)
+        self.update.assert_not_called()
 
-    def _form(self, **overrides):
-        data = {
-            "name": "test branch", "code": "", "tax_id": "", "pos_id": "",
-            "address": "", "phone": "", "logo_url": "",
-            "open_time": "09:00", "close_time": "22:00",
-            "peak_account_code": "BSV003", "active": "on",
-            "payment_mode": "test", "beam_merchant_id": "", "beam_api_key": "",
-            "beam_card_fee_percent": "3.65", "omise_public_key": "",
-            "omise_secret_key": "", "omise_fee_percent": "3.65",
-        }
-        data.update(overrides)
-        return data
+    def test_apply_sends_only_the_differences(self):
+        out = self._run("--apply")
+        self.update.assert_called_once_with(1, name="Paragon", active=False)
+        self.assertIn("UPDATED  Paragon", out)
 
-    # ── Who sees the panel ──────────────────────────────────────────────
-    def test_the_named_branch_gets_the_panel(self):
-        self._allow("test branch")
-        self.assertContains(self._page(self.test_branch), "None of the above")
+    def test_a_failed_update_fails_the_command(self):
+        self.update.side_effect = CrmError("down")
+        with self.assertRaises(CommandError):
+            self._run("--apply")
 
-    def test_every_other_branch_is_untouched(self):
-        self._allow("test branch")
-        page = self._page(self.live_branch)
-        self.assertEqual(page.status_code, 200)
-        self.assertNotContains(page, "None of the above")
-        self.assertNotContains(page, 'name="crm_branch"')
-        # The rest of the branch form is exactly as it was.
-        self.assertContains(page, "Branch active")
+    def test_no_key_is_an_error(self):
+        with mock.patch("bravepos.crm.is_configured", return_value=False):
+            with self.assertRaises(CommandError):
+                self._run()
 
-    def test_the_name_is_matched_case_insensitively(self):
-        self._allow("TEST BRANCH")
-        self.assertContains(self._page(self.test_branch), "None of the above")
 
-    def test_a_branch_id_works_too_so_a_rename_cannot_break_it(self):
-        self._allow(str(self.test_branch.id))
-        self.assertContains(self._page(self.test_branch), "None of the above")
+class NightlyDateSwitchSyncsCrmTests(TestCase):
+    """``sync_branch_active`` switches a linked branch's CRM copy as well."""
 
-    def test_several_branches_can_be_listed(self):
-        self._allow("test branch, Silom")
-        self.assertContains(self._page(self.test_branch), "None of the above")
-        self.assertContains(self._page(self.live_branch), "None of the above")
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        today = timezone.localdate()
+        day = timedelta(days=1)
+        # Closed yesterday but still on: the job switches both off.
+        self.linked = Branch.objects.create(
+            name="N Linked", active=True, crm_branch_id=21,
+            open_date=today - 9 * day, close_date=today - day)
+        self.unlinked = Branch.objects.create(
+            name="N Unlinked", active=True,
+            open_date=today - 9 * day, close_date=today - day)
+        # Already right: the job leaves it, and so does the CRM push.
+        self.steady = Branch.objects.create(
+            name="N Steady", active=True, crm_branch_id=22, open_date=today - 9 * day)
+        configured = mock.patch("bravepos.crm.is_configured", return_value=True)
+        update = mock.patch("bravepos.crm.update_branch", return_value={"changed": ["active"]})
+        for p in (configured, update):
+            self.addCleanup(p.stop)
+        configured.start()
+        self.update = update.start()
 
-    def test_a_star_ends_the_testing_period(self):
-        self._allow("*")
-        self.assertContains(self._page(self.live_branch), "None of the above")
+    def _run(self, *args):
+        out = io.StringIO()
+        call_command("sync_branch_active", *args, stdout=out)
+        return out.getvalue()
 
-    def test_unset_means_no_branch_at_all(self):
-        """Fail-closed: a key configured but no allowlist stays dark."""
-        self._allow("")
-        self.assertNotContains(self._page(self.test_branch), "None of the above")
-        self.assertNotContains(self._page(self.live_branch), "None of the above")
+    def test_a_linked_branch_is_switched_in_the_crm_too(self):
+        out = self._run()
+        self.update.assert_called_once_with(21, active=False)
+        self.assertFalse(Branch.objects.get(pk=self.unlinked.pk).active)
+        self.assertIn("CRM: 1 switched, 0 failed", out)
 
-    def test_adding_a_branch_offers_no_panel_during_the_testing_period(self):
-        """A branch being created has no name yet, so it matches nothing."""
-        self._allow("test branch")
-        page = self.client.get(reverse("backoffice:branch_new"))
-        self.assertEqual(page.status_code, 200)
-        self.assertNotContains(page, "None of the above")
+    def test_a_dry_run_sends_nothing(self):
+        self._run("--dry-run")
+        self.update.assert_not_called()
 
-    # ── And a hand-made POST cannot get around it ───────────────────────
-    def test_an_excluded_branch_cannot_be_linked_by_a_crafted_post(self):
-        self._allow("test branch")
-        response = self.client.post(
-            reverse("backoffice:branch_detail", args=[self.live_branch.id]),
-            self._form(name="Silom", crm_branch="1"))
-        self.assertEqual(response.status_code, 302)
-        self.live_branch.refresh_from_db()
-        self.assertIsNone(self.live_branch.crm_branch_id)
+    def test_a_crm_that_is_down_does_not_undo_the_switch(self):
+        self.update.side_effect = CrmError("Couldn't reach the CRM (ConnectError).")
+        out = self._run()
+        self.assertFalse(Branch.objects.get(pk=self.linked.pk).active)
+        self.assertIn("CRM failed  N Linked", out)
+        self.assertIn("sync_crm_branches --apply", out)
 
-    def test_an_excluded_branch_never_reaches_the_crm(self):
-        self._allow("test branch")
-        with mock.patch("bravepos.crm.create_branch") as create:
-            self.client.post(
-                reverse("backoffice:branch_detail", args=[self.live_branch.id]),
-                self._form(name="Silom", crm_branch="__create__"))
-        create.assert_not_called()
+    def test_no_crm_key_sends_nothing(self):
+        with mock.patch("bravepos.crm.is_configured", return_value=False):
+            out = self._run()
+        self.update.assert_not_called()
+        self.assertNotIn("CRM:", out)
+        self.assertFalse(Branch.objects.get(pk=self.linked.pk).active)

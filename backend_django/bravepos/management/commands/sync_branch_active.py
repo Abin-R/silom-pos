@@ -13,14 +13,24 @@ the day it opens and goes off the day after it closes:
 
 Each change is a normal ``save()``, so it lands in the audit log like an edit
 on the branch page.  To keep a dated branch off (or on), change its dates.
+
+A switched branch that is linked to the CRM is switched there too, once the
+change is saved here (``push_to_crm``).  A CRM that is down never undoes the
+switch: the failure is printed and logged, and ``manage.py sync_crm_branches
+--apply`` sends it later.  A branch not linked to the CRM is left alone there.
 """
 from __future__ import annotations
+
+import logging
 
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
 
+from bravepos import crm
 from bravepos.models import Branch
+
+logger = logging.getLogger(__name__)
 
 
 def branch_should_be_active(branch, today) -> bool:
@@ -47,6 +57,26 @@ def sync_branch_active(today=None, dry_run=False):
     return changes
 
 
+def push_to_crm(changes):
+    """Switch the CRM copy of every linked branch in ``changes``.  Returns
+    ``(sent, failed)``: names, and ``(name, error)`` pairs.  Never raises."""
+    sent, failed = [], []
+    if not crm.is_configured():
+        return sent, failed
+    for b, want in changes:
+        if not b.crm_branch_id:
+            continue
+        try:
+            crm.update_branch(b.crm_branch_id, active=want)
+        except crm.CrmError as exc:
+            logger.warning("sync_branch_active: CRM branch #%s (%s) not switched %s — %s",
+                           b.crm_branch_id, b.name, "on" if want else "off", exc)
+            failed.append((b.name, str(exc)))
+        else:
+            sent.append(b.name)
+    return sent, failed
+
+
 class Command(BaseCommand):
     help = "Switch dated branches active/inactive from their open and close dates."
 
@@ -65,3 +95,13 @@ class Command(BaseCommand):
             self.stdout.write(f"  on   {name}")
         for name in off:
             self.stdout.write(f"  off  {name}")
+        if opts["dry_run"] or not changes:
+            return
+        # After the transaction above has committed: the CRM follows a switch
+        # that is already saved here.
+        sent, failed = push_to_crm(changes)
+        if sent or failed:
+            self.stdout.write(f"  CRM: {len(sent)} switched, {len(failed)} failed")
+        for name, error in failed:
+            self.stdout.write(f"  CRM failed  {name}: {error} "
+                              f"(manage.py sync_crm_branches --apply sends it later)")
