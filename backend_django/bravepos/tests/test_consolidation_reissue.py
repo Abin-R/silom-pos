@@ -30,20 +30,12 @@ from django.utils import timezone as djtz
 from bravepos.models import (
     BranchSession, ConsolidatedReceipt, Order, OrderItem, Staff,
 )
-from bravepos.peak import create_peak_receipt_for_order, flag_branch_day_for_reissue
+from bravepos.peak import flag_branch_day_for_reissue
 
 from .factories import make_branch, make_product, make_shop
 
 
 CONTACT_ID = "contact-bravepos"
-
-TAX_INVOICE_FORM = {
-    "name": "Brave Brand Co., Ltd.",
-    "tax_id": "0105563083534",
-    "registered_address": "55 Biohouse Building, Sukhumvit 39, Bangkok",
-    "registered_postal_code": "10110",
-}
-
 
 def at_local_noon(day: date_cls):
     """Noon Bangkok — far from either midnight, so a test never lands on the
@@ -170,33 +162,6 @@ class ConsolidationTestCase(TestCase):
 
 class ReissueFlagTests(ConsolidationTestCase):
     """The flag goes up exactly when the filed document stops being true."""
-
-    def test_late_tax_invoice_flags_the_branch_day(self):
-        day = self.today - timedelta(days=3)
-        order = self.make_order(day, "PS000000247")
-        cr = self.make_consolidated(day, [order])
-
-        order.tax_invoice_data = TAX_INVOICE_FORM
-        order.save(update_fields=["tax_invoice_data"])
-        with FakePeak().patch():
-            create_peak_receipt_for_order(order)
-
-        cr.refresh_from_db()
-        self.assertTrue(cr.needs_reissue)
-
-    def test_tax_invoice_on_a_day_never_billed_flags_nothing(self):
-        """The ordinary case — the consolidation simply excludes the bill when
-        it runs, so there is nothing to correct and nothing to flag."""
-        day = self.today - timedelta(days=3)
-        order = self.make_order(day, "PS000000248")
-
-        order.tax_invoice_data = TAX_INVOICE_FORM
-        order.save(update_fields=["tax_invoice_data"])
-        with FakePeak().patch():
-            create_peak_receipt_for_order(order)
-
-        self.assertFalse(ConsolidatedReceipt.objects.filter(
-            needs_reissue=True).exists())
 
     def test_a_row_that_never_reached_peak_is_not_flagged(self):
         """No queue id means no document was ever filed, so there is nothing

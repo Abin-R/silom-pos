@@ -1364,11 +1364,10 @@ def order_tax_invoice(request, order_id):
 
     Writes ``Order.pos_tax_invoice``, which a reprint replays so the cashier
     never retypes the particulars.  See that field's comment for why this does
-    NOT reuse ``tax_invoice_data`` — that one belongs to the customer-facing
-    Peak flow and has an incompatible schema.
+    NOT reuse ``tax_invoice_data``.
 
     Printing happens on the device; this endpoint only persists.  It does NOT
-    push to Peak — the customer-facing flow still owns that.
+    push to Peak: the sale reaches Peak inside the nightly consolidation.
     """
     order = get_object_or_404(Order, id=order_id, branch=request.session_obj.branch)
 

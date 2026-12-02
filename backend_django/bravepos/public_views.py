@@ -15,8 +15,8 @@ Trust model:
   * The customer's browser is never trusted for money. Prices come from the DB
     (``selforder.price_cart``) and payment is confirmed by asking the gateway
     (``selforder.promote``), never by the client saying so.
-  * CSRF is exempt on the POSTs for the same reason ``save_tax_invoice`` is —
-    the customer isn't a logged-in user and has no CSRF token. The path token
+  * CSRF is exempt on the POSTs because the customer isn't a logged-in user
+    and has no CSRF token. The path token
     is what authorises the request.
 """
 from __future__ import annotations

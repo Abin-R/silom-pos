@@ -605,7 +605,7 @@ class HostileDestructiveTests(HostileDataMixin, TestCase):
             self.client.get(reverse("backoffice:app_css")).status_code, 200)
         # The QR on every printed receipt points here; it must not need a login.
         signed_out = Client()
-        for name in ["customer_receipt", "create_tax_invoice"]:
+        for name in ["customer_receipt"]:
             with self.subTest(page=name):
                 response = signed_out.get(
                     reverse(name, args=[self.order.order_number]))

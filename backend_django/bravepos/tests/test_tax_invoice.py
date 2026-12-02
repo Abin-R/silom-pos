@@ -155,34 +155,6 @@ class TaxInvoiceTests(TestCase):
         self.assertEqual(self.order.customer_id, outsider.id)
         self.assertEqual(self.order.customer_name, 'Elsewhere')
 
-    # ── Isolation from the customer-facing Peak flow ─────────────────────
-    def test_issuing_in_app_does_not_arm_the_peak_web_flow(self):
-        # ``tax_invoice_process`` treats a non-empty ``tax_invoice_data`` as
-        # "the customer submitted the web form" and will enqueue a real Peak
-        # document from it.  A cashier printing a slip must never trip that.
-        self._post(GOOD)
-        self.order.refresh_from_db()
-        self.assertIsNone(self.order.tax_invoice_data)
-
-        res = self.client.get(f'/receipt/{self.order.order_number}/tax-invoice/process/')
-        self.assertEqual(res.status_code, 400)
-        self.assertEqual(res.json()['error'], 'Tax invoice form not submitted')
-
-    def test_the_web_form_cannot_wipe_the_printed_invoice(self):
-        # ``save_tax_invoice`` overwrites its field wholesale.  If both flows
-        # shared one field, a customer using the receipt QR after the cashier
-        # printed would erase the buyer address — and the next reprint would
-        # emit a tax invoice with a blank address.
-        self._post(GOOD)
-        self.client.post(
-            f'/receipt/{self.order.order_number}/tax-invoice/save/',
-            data={'name': 'Someone Web', 'tax_id': '9999999999999'},
-        )
-
-        self.order.refresh_from_db()
-        self.assertEqual(self.order.pos_tax_invoice['name'], GOOD['name'])
-        self.assertEqual(self.order.pos_tax_invoice['address'], GOOD['address'])
-
     # ── Scoping ─────────────────────────────────────────────────────────
     def test_another_branchs_order_is_not_reachable(self):
         foreign = Order.objects.create(
@@ -203,9 +175,8 @@ class TaxInvoiceTests(TestCase):
 class ReceiptQrLandingTests(TestCase):
     """The QR on every printed slip lands here, and goes straight to feedback.
 
-    The scan is for a review; issuing a tax invoice is the counter's job.  The
-    tax-invoice URLs stay reachable for anyone sent one directly, so these pin
-    the redirect *and* that the form behind it did not go away with the menu.
+    The scan is for a review; a full tax invoice is printed at the till.  The
+    Peak tax-invoice pages behind the old menu were removed on 2026-12-02.
     """
 
     def setUp(self):
@@ -231,12 +202,15 @@ class ReceiptQrLandingTests(TestCase):
         res = self.client.get(f'/receipt/{self.order.order_number}/')
         self.assertNotIn('login', res['Location'].lower())
 
-    def test_the_tax_invoice_form_is_still_reachable(self):
-        """Only the landing menu went away.  A customer sent the link directly
-        must still be able to fill the form."""
-        res = self.client.get(f'/receipt/{self.order.order_number}/tax-invoice/')
-        self.assertEqual(res.status_code, 200)
-        self.assertIn('tax-invoice/save/', res.content.decode())
+    def test_the_peak_tax_invoice_pages_are_gone(self):
+        """Brave POS files nothing to Peak but the nightly consolidation.  An
+        old link to the per-bill form must not reach Peak, or anything else."""
+        n = self.order.order_number
+        for path in (f'/receipt/{n}/tax-invoice/', f'/receipt/{n}/tax-invoice/save/',
+                     f'/receipt/{n}/tax-invoice/progress/', f'/receipt/{n}/tax-invoice/process/'):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 404)
+                self.assertEqual(self.client.post(path, {'name': 'x'}).status_code, 404)
 
 
 class CustomerTaxIdentityTests(TestCase):

@@ -28,12 +28,12 @@ What is counted, and why:
 * **Cancelled bills are excluded.** A void sets ``status='cancel'`` and the
   bill's money never existed — same rule ``_shift_summary`` uses for its
   ``sold`` set, so the two reports agree.
-* **Bills that already have their own Peak receipt are excluded.** When a
-  customer scans the receipt QR and submits the full-tax-invoice form, that
-  single bill is documented at Peak on its own (``peak_queue_id`` is set).
-  Consolidating it again would book the same sale twice. A bill with only
-  ``pos_tax_invoice`` set — a slip the cashier printed in-app — never reached
-  Peak and so stays in the consolidation.
+* **Bills that already have their own Peak receipt are excluded.** Until
+  2026-12-02 a per-bill full-tax-invoice form filed single bills to Peak
+  (``peak_queue_id`` set); nine bills went that way. Consolidating them again
+  would book the same sale twice. The form is gone, so no new bill gets one.
+  A bill with ``pos_tax_invoice`` set — a full tax invoice printed at the
+  till — never reaches Peak and so stays in the consolidation.
 * **Line items are keyed by product *and* unit price.** Grouping on the
   product alone would collapse a mid-day price change into one row whose
   ``qty × price`` no longer equals what was actually charged, and the
@@ -41,10 +41,9 @@ What is counted, and why:
   price keeps every row arithmetically true.
 
 Both of those exclusions are decided at the moment the day is billed, and a
-day can change afterwards: a customer asks for a full tax invoice on Thursday
-for a bill rung on Monday, or a mistake is voided the next morning. The
-receipt already filed for that day is then wrong — the sale is billed twice,
-or billed when it should not be. So ``--issue`` ends with a **reissue sweep**:
+day can change afterwards: a mistake is voided (or un-voided) the next
+morning. The receipt already filed for that day is then wrong — the sale is
+billed when it should not be, or not billed when it should. So ``--issue`` ends with a **reissue sweep**:
 every ``ConsolidatedReceipt`` a write path flagged ``needs_reissue`` is voided
 at Peak and replaced with one rebuilt from the orders as they stand now. This
 is the SilomPOS ``is_reconsolidate`` filter under our name for it, and unlike
@@ -156,7 +155,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--skip-reissue-sweep", action="store_true",
             help="With --issue: do NOT correct branch-days flagged stale by a "
-                 "late tax invoice or void. They stay flagged for a later run.",
+                 "late void or un-void. They stay flagged for a later run.",
         )
         parser.add_argument(
             "--skip-date", action="append", default=[], metavar="YYYY-MM-DD",
@@ -638,10 +637,8 @@ class Command(BaseCommand):
     def _reissue_sweep(self, contact_id: str, branches: list[Branch] | None) -> None:
         """Void and replace every branch-day flagged stale since the last run.
 
-        A bill that gained its own Peak tax invoice, or was voided, after its
-        branch-day had already been billed leaves that consolidated receipt
-        overstating the day — the sale is filed twice, or filed at all when it
-        should not be. The write paths flag the row (see
+        A bill voided (or un-voided) after its branch-day had already been
+        billed leaves that consolidated receipt stating the wrong total. The write paths flag the row (see
         :func:`flag_branch_day_for_reissue`); this is where the correction
         happens, and it is the whole reason ``needs_reissue`` exists.
 

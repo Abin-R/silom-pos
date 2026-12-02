@@ -306,11 +306,10 @@ class Branch(models.Model):
     logo_url = models.TextField(blank=True, default="")
     open_time = models.CharField(max_length=8, default="09:00")
     close_time = models.CharField(max_length=8, default="22:00")
-    # Peak payment account code used when issuing the full tax invoice for
-    # this branch's orders.  The default "BSV003" is Peak's generic payment
-    # method code; a branch configured with a real chart-of-accounts code
-    # (e.g. "113105") is sent as an ``accountCode`` instead.  See
-    # ``peak.create_peak_receipt_for_order``.
+    # Peak payment account code used on this branch's consolidated receipts.
+    # The default "BSV003" is Peak's generic payment method code; a branch
+    # configured with a real chart-of-accounts code (e.g. "113105") is sent as
+    # an ``accountCode`` instead.  See ``peak._payment_method``.
     peak_account_code = models.CharField(max_length=32, blank=True, default="BSV003")
 
     # Per-branch on/off switch for customer self-ordering — the feature flag for
@@ -1200,13 +1199,13 @@ class Order(models.Model):
     # treat null as "this bill was never filed" and do nothing.
     crm_order_id = models.PositiveIntegerField(null=True, blank=True)
 
-    # ── Peak full-tax-invoice integration ──────────────────────────────
-    # Populated when a customer scans the receipt QR and submits the
-    # full-tax-invoice form.  ``tax_invoice_data`` captures the form
-    # fields verbatim (name, taxId, address, etc.).  ``peak_queue_id`` is
-    # returned by Peak's /receipts/queue endpoint so we can poll for the
-    # final receipt.  ``peak_response`` is the final queue payload,
-    # including the documentLink we redirect the customer to.
+    # ── Peak full-tax-invoice integration (removed 2026-12-02) ─────────
+    # Written by the per-bill Peak tax-invoice form, which no longer exists:
+    # Brave POS files nothing to Peak but the nightly consolidation.  Kept for
+    # the nine bills that form filed — ``consolidate_daily`` still leaves out
+    # any bill with ``peak_queue_id`` set, because Peak already holds it.
+    # ``tax_invoice_data`` was the form verbatim, ``peak_queue_id`` Peak's
+    # queue id, ``peak_response`` the final queue payload.  Nothing writes them now.
     tax_invoice_data = models.JSONField(null=True, blank=True)
     peak_queue_id = models.CharField(max_length=128, blank=True, default="")
     peak_response = models.JSONField(null=True, blank=True)
@@ -1216,18 +1215,10 @@ class Order(models.Model):
     # Transactions → Reprint, and replayed verbatim when that slip is
     # reprinted.
     #
-    # Deliberately NOT ``tax_invoice_data`` above, even though both describe
-    # "who this bill was invoiced to".  That field belongs to the customer-facing
-    # Peak flow, which stores a different schema (registered_address /
-    # _province / _district / _postal_code instead of one ``address``) and has
-    # two behaviours that make it unsafe to share:
-    #   * ``save_tax_invoice`` overwrites the whole field, which would drop the
-    #     address a reprint needs — reprinting would emit an invoice with a
-    #     blank buyer address.
-    #   * ``tax_invoice_process`` treats a non-empty field as "the customer
-    #     submitted the web form" and will enqueue a Peak document from it. A
-    #     POS-issued invoice must not trip that, or Peak receives a contact with
-    #     no address that nobody asked it to create.
+    # Deliberately NOT ``tax_invoice_data`` above: that was the removed Peak
+    # form's field, with a different schema (registered_address / _province /
+    # _district / _postal_code instead of one ``address``).  This one never
+    # reaches Peak.
     pos_tax_invoice = models.JSONField(null=True, blank=True)
 
     class Meta:
