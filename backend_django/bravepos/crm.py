@@ -11,8 +11,8 @@ Eight calls, all authenticated with ``X-API-Key``.  Three are the branch copy:
 * :func:`list_branches` — ``GET /branches/``.  What the CRM holds, for
   ``manage.py sync_crm_branches`` to compare against.
 * :func:`create_branch` — ``POST /branches/``.  A new BravePOS branch; returns
-  the ``branch_id`` to store.  Carries the BravePOS id, so the CRM links an
-  existing branch of the same name rather than making a second one.
+  the ``branch_id`` to store.  Always a new CRM branch carrying the BravePOS
+  id; names are not compared (old CRM branches are mapped once, by hand).
 * :func:`update_branch` — ``PATCH /branches/<id>/``.  A rename, or the branch
   switched on or off.
 
@@ -228,9 +228,9 @@ def create_branch(name: str, *, active: bool = True,
                   bravepos_branch_id: str | None = None) -> int:
     """Create the CRM copy of a BravePOS branch and return its ``id``.
 
-    Safe to repeat: the CRM answers a ``bravepos_branch_id`` it already holds
-    with that branch, and links an unclaimed branch of the same name rather
-    than making a second one.
+    Always a new CRM branch: names are not compared, so an older CRM branch
+    of the same name is left alone.  Safe to repeat: the CRM answers a
+    ``bravepos_branch_id`` it already holds with that branch.
     """
     name = (name or "").strip()
     if not name:
