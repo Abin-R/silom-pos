@@ -299,6 +299,14 @@ BRAVEPOS = {
     ).rstrip('/'),
 }
 
+# shopify_django_app, which issues the PEAK receipt behind the link in Grab /
+# SilomPOS calendar events (backoffice/calendar_peak_views.py).  The key is
+# shared with shopify_django_app's PEAK_RECEIPT_API_KEY; unset means the page
+# says it is not configured instead of calling out.
+SHOPIFY_APP_BASE_URL = os.environ.get(
+    'SHOPIFY_APP_BASE_URL', 'https://shopify-app.rollingpinn.com').rstrip('/')
+SHOPIFY_PEAK_RECEIPT_KEY = os.environ.get('SHOPIFY_PEAK_RECEIPT_KEY', '')
+
 
 # ── Logging ─────────────────────────────────────────────────────────────────
 # With DEBUG off, Django sends an unhandled request error only to mail_admins

@@ -177,12 +177,20 @@ STOCK_SUPERVISOR_URL_NAMES = frozenset({
 })
 STOCK_SUPERVISOR_WRITE_URL_NAMES = frozenset({"logout", "production_request"})
 
+# Pages every signed-in account may open and submit, whatever its role: the
+# PEAK receipt link in Grab / SilomPOS calendar events is for anyone with
+# backoffice access (as it was for anyone with Shopster access).
+EVERY_ROLE_URL_NAMES = frozenset({"calendar_peak_receipt"})
+
 # role -> (pages it may open, pages it may also POST to)
 LIMITED_ROLES = {
-    "viewer": (VIEWER_URL_NAMES, frozenset({"logout"})),
-    "packer": (PACKER_URL_NAMES, PACKER_WRITE_URL_NAMES),
-    "logistic": (LOGISTIC_URL_NAMES, LOGISTIC_WRITE_URL_NAMES),
-    "stock_supervisor": (STOCK_SUPERVISOR_URL_NAMES, STOCK_SUPERVISOR_WRITE_URL_NAMES),
+    role: (pages | EVERY_ROLE_URL_NAMES, writable | EVERY_ROLE_URL_NAMES)
+    for role, (pages, writable) in {
+        "viewer": (VIEWER_URL_NAMES, frozenset({"logout"})),
+        "packer": (PACKER_URL_NAMES, PACKER_WRITE_URL_NAMES),
+        "logistic": (LOGISTIC_URL_NAMES, LOGISTIC_WRITE_URL_NAMES),
+        "stock_supervisor": (STOCK_SUPERVISOR_URL_NAMES, STOCK_SUPERVISOR_WRITE_URL_NAMES),
+    }.items()
 }
 
 # role -> where signing in (or opening the dashboard) lands, for a role that
