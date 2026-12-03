@@ -3857,12 +3857,14 @@ def product_errors(product) -> list[str]:
 
 
 def product_barcode_errors(product) -> list[str]:
-    """The Shopster product ID is required, and unique among the branch's
-    on-sale products — it is how every sync finds a product's copies.  A
-    removed product is exempt from the second rule, as in the database."""
+    """The Shopster product ID is optional — the name is what matches a
+    product's copies and what production goes by — but when one is given it is
+    unique among the branch's on-sale products
+    (``product_barcode_unique_on_sale``).  A removed product is exempt, as in
+    the database."""
     product.barcode = (product.barcode or "").strip()
     if not product.barcode:
-        return ["Shopster product ID is required."]
+        return []
     if product.active:
         other = catalog.barcode_taken(product.branch, product.barcode,
                                       exclude_pk=product.pk)

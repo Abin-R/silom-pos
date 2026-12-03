@@ -152,7 +152,9 @@ class MatchingTests(ShopsterIdTestCase):
         self.assertTrue(mine.active)
 
 
-class RequiredAndUniqueTests(ShopsterIdTestCase):
+class OptionalAndUniqueTests(ShopsterIdTestCase):
+    """The Shopster ID is optional — the name is the cross-branch key — but a
+    branch's on-sale products still cannot share one."""
 
     def new(self, branch=None, **overrides):
         branch = branch or self.bio
@@ -160,10 +162,16 @@ class RequiredAndUniqueTests(ShopsterIdTestCase):
             reverse("backoffice:product_new") + f"?branch={branch.id}",
             self.form(**overrides))
 
-    def test_the_product_form_requires_it(self):
+    def test_the_product_form_accepts_a_product_without_one(self):
         response = self.new(barcode="  ")
-        self.assertContains(response, "Shopster product ID is required.")
-        self.assertFalse(Product.objects.exists())
+        self.assertEqual(response.status_code, 302)
+        saved = Product.objects.get(branch=self.bio)
+        self.assertEqual(saved.barcode, "")
+
+    def test_two_products_without_one_can_both_be_on_sale(self):
+        self.make(self.bio, name="First cake", barcode="")
+        self.assertEqual(self.new(name="Second cake", barcode="").status_code, 302)
+        self.assertEqual(Product.objects.filter(branch=self.bio, active=True).count(), 2)
 
     def test_two_on_sale_products_in_a_branch_cannot_share_it(self):
         self.make(self.bio, name="Already here")
@@ -202,18 +210,18 @@ class RequiredAndUniqueTests(ShopsterIdTestCase):
         gone.refresh_from_db()
         self.assertFalse(gone.active)
 
-    def test_bulk_add_refuses_a_blank_id_and_a_repeat_within_the_batch(self):
+    def test_bulk_add_takes_a_blank_id_but_refuses_a_repeat_within_the_batch(self):
         response = self.client.post(
             reverse("backoffice:product_bulk_add") + f"?branch={self.bio.id}", {
                 "name": ["One", "Two", "Three"], "barcode": ["A1", "", "A1"],
                 "price": ["1", "1", "1"], "category": ["", "", ""], "unit": ["", "", ""],
             }, follow=True)
         self.assertEqual(
-            list(Product.objects.filter(branch=self.bio).values_list("name", flat=True)),
-            ["One"])
-        self.assertContains(response, "2 rows not added")
+            sorted(Product.objects.filter(branch=self.bio).values_list("name", flat=True)),
+            ["One", "Two"])
+        self.assertContains(response, "1 row not added")
 
-    def test_quick_edit_refuses_a_blank_id_and_saves_the_other_rows(self):
+    def test_quick_edit_can_clear_an_id(self):
         a = self.make(self.bio, name="A", barcode="1")
         b = self.make(self.bio, name="B", barcode="2")
         self.client.post(
@@ -224,7 +232,7 @@ class RequiredAndUniqueTests(ShopsterIdTestCase):
             })
         a.refresh_from_db()
         b.refresh_from_db()
-        self.assertEqual((a.barcode, a.price), ("1", Decimal("650.00")))
+        self.assertEqual((a.barcode, a.price), ("", Decimal("5")))
         self.assertEqual(b.price, Decimal("6"))
 
 

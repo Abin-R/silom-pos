@@ -171,11 +171,12 @@
                    value="{{ product.sku }}" placeholder="e.g. BK-001">
           </div>
           <div class="field">
-            <label for="f-barcode">Shopster product ID</label>
-            <input id="f-barcode" type="text" name="barcode" maxlength="64" required
+            <label for="f-barcode">Shopster product ID <span style="color:var(--mut);font-weight:400">(optional)</span></label>
+            <input id="f-barcode" type="text" name="barcode" maxlength="64"
                    value="{{ product.barcode }}">
-            <span class="hint">Required, and unique in this branch. Grab stock sync and
-              production find the product by it; the name is what matches the branches' copies.</span>
+            <span class="hint">Optional; unique in this branch when set. Grab stock sync still finds
+              products by it until the Grab mapping moves to names. The name is what matches the
+              branches' copies and what production goes by.</span>
           </div>
 
           <div class="field wide">
