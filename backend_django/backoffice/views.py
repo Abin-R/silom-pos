@@ -682,6 +682,11 @@ def _build_transaction_row(o, tax_percent, tax_mode, service_charge_pct):
     # Omise card surcharge (0 for other methods) — passed through so the
     # detail panel / export can show it if needed.
     processing_fee = (o.processing_fee or Decimal(0)) + (o.processing_fee_vat or Decimal(0))
+    # The bill's whole-baht rounding: what the customer actually paid for the
+    # goods, minus the net after discount.  ``total`` also carries the card
+    # surcharge, which is not rounding, so it comes off first — the same
+    # derivation as the self-order page (public_views._summary_money).
+    rounding_adj = (o.total or Decimal(0)) - processing_fee - taxable
 
     items_data = []
     add_on_total = Decimal(0)
@@ -706,7 +711,7 @@ def _build_transaction_row(o, tax_percent, tax_mode, service_charge_pct):
         # Lines of the bill, not counting add-ons on them.
         "line_count": sum(1 for d in items_data if not d["add_on"]),
         "service_charge": service_charge,
-        "rounding_adj": Decimal(0),
+        "rounding_adj": rounding_adj,
         "shipping_fee": Decimal(0),
         "processing_fee": processing_fee,
         "tax_amount": tax_amount,
