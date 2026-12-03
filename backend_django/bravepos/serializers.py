@@ -167,6 +167,22 @@ class ProductSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'barcode': [
                     f'Shopster product ID {barcode} is already used by '
                     f'"{other.name}" in this branch.']})
+
+        # One product per name per branch, Removed ones included
+        # (``product_name_unique_per_branch``).  Checked here so a clash is a
+        # 400 that names the holder, not a database error.
+        if 'name' in attrs:
+            attrs['name'] = catalog.normalize_name(attrs['name'])
+            if not attrs['name']:
+                raise serializers.ValidationError({'name': ['Product name is required.']})
+            if branch is not None:
+                holder = catalog.name_taken(
+                    branch, attrs['name'],
+                    exclude_pk=self.instance.pk if self.instance else None)
+                if holder is not None:
+                    where = 'on sale' if holder.active else 'under Removed'
+                    raise serializers.ValidationError({'name': [
+                        f'"{holder.name}" already exists in this branch ({where}).']})
         return attrs
 
     # The opening count is a stock change like any other, so it gets its movement:

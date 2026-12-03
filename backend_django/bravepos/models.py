@@ -15,6 +15,7 @@ import uuid
 
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import models
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 # The one definition of how a phone number is written down.  customers.py takes
@@ -730,7 +731,24 @@ class Product(models.Model):
                 condition=models.Q(active=True) & ~models.Q(barcode=""),
                 name="product_barcode_unique_on_sale",
             ),
+            # The name is what matches one branch's copy of a product to
+            # another's, so a branch has one product per name — Removed rows
+            # included, or a product coming back would be added beside its
+            # own removed copy instead of restored.  Case-insensitive; the
+            # spacing and invisible characters are settled by `save`.  Every
+            # writer checks first (`catalog.name_taken`); this is the backstop.
+            models.UniqueConstraint(
+                Lower("name"), "branch",
+                name="product_name_unique_per_branch",
+            ),
         ]
+
+    def save(self, *args, **kwargs):
+        # One stored form per name, whoever saves it — see
+        # `catalog.normalize_name`.  Imported here: catalog imports this module.
+        from .catalog import normalize_name
+        self.name = normalize_name(self.name)
+        super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         return self.name

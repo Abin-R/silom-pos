@@ -10,6 +10,7 @@ import datetime
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -198,8 +199,12 @@ class SaveRequestTests(Catalogue, TestCase):
     def test_another_branchs_product_is_ignored(self):
         self.assertIsNone(self.save({self.pid(self.icon, "Red Velvet Cookie"): 12}))
 
-    def test_duplicate_names_listed_once(self):
-        Product.objects.create(branch=self.emq, name="red velvet cookie", sort_order=9)
+    def test_duplicate_names_cannot_exist(self):
+        # This used to check the list showed a same-name pair once.  A branch
+        # has one product per name now (product_name_unique_per_branch), so
+        # the pair itself is refused.
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Product.objects.create(branch=self.emq, name="red velvet cookie", sort_order=9)
         names = [p.name.lower() for p in production.requestable_products(self.emq)]
         self.assertEqual(names.count("red velvet cookie"), 1)
 

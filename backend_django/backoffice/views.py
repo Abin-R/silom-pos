@@ -25,7 +25,7 @@ from django.http import (
     Http404, HttpResponse, HttpResponseNotModified, HttpResponseRedirect,
     JsonResponse,
 )
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import (
     Count, DecimalField, Exists, ExpressionWrapper, F, Max, Min, OuterRef, Sum, Q,
 )
@@ -3744,7 +3744,8 @@ def _apply_product_form(product, post, branch, errors):
     where the only available answer was a 500.
     """
     product.branch = branch
-    product.name = _product_text(post, "name", "Product name", errors)
+    product.name = catalog.normalize_name(
+        _product_text(post, "name", "Product name", errors))
     product.name_th = _product_text(post, "name_th", "Description", errors)
     product.barcode = _product_text(post, "barcode", "Barcode", errors)
     product.sku = _product_text(post, "sku", "SKU", errors)
@@ -3872,48 +3873,107 @@ def product_barcode_errors(product) -> list[str]:
     return []
 
 
-def product_duplicate(product):
-    """Another product in the same branch already answering to this name.
+def product_name_holder(product):
+    """The other product at this branch that already has this name, or None.
 
-    Not an error — a shop may deliberately keep two rows with one name while
-    renaming a variant, and nothing in the schema forbids it.  It is a warning
-    because of how the duplicates actually get made: nothing on Product is
-    unique, so a resubmitted create form is indistinguishable from a new
-    product, and an admin who could not tell whether the first save went
-    through gets two.  That is what happened on 26 August — one form POSTed
-    twice eleven seconds apart, two rows in the catalogue, and ten minutes
-    spent afterwards editing both.  Saying so before the second save is the
-    whole fix; `confirm_duplicate` is what lets it through anyway.
-
-    Compared case-insensitively, and scoped to the branch, because that is the
-    pair a cashier sees side by side on one till.
+    A product's name is what matches it to its copies at the other branches,
+    so a branch has one product per name — Removed ones included
+    (``product_name_unique_per_branch``).  This replaced a warning that let a
+    second row through on a second press of Save; now the form refuses and
+    links to the holder, where a removed one can be restored instead.
     """
-    name = (product.name or "").strip()
-    if not name:
-        return None
-    return (Product.objects
-            .filter(branch=product.branch, name__iexact=name)
-            .exclude(pk=product.pk)
-            .first())
+    return catalog.name_taken(product.branch, product.name, exclude_pk=product.pk)
 
 
-def _product_save_blocked(request, form_errors, duplicate) -> bool:
-    """Whether this POST should stop short of saving.
+def product_rename_errors(product, previous_name) -> list[str]:
+    """Why a rename cannot reach every branch, or nothing.
 
-    A form error always stops it.  A duplicate stops it exactly once: the
-    re-rendered form carries `confirm_duplicate`, so pressing Save a second
-    time goes through.  The warning is there for the admin who cannot tell
-    whether their last save landed — not to refuse a second row outright,
-    which is sometimes what they want.
+    A rename always goes to every branch's copy (`catalog.fanout_rename`), so
+    a branch that already has a *different* product under the new name stops
+    the whole save rather than leaving that branch on the old name.
     """
-    if form_errors:
-        return True
-    return bool(duplicate) and not request.POST.get("confirm_duplicate")
+    blocked = catalog.rename_blockers(product, previous_name)
+    if not blocked:
+        return []
+    return [f"Not renamed: \u201c{product.name}\u201d is already a different "
+            f"product at {_branch_list(blocked)}. Rename or remove it there first."]
+
+
+_SAVE_RACE = ("Not saved: another product took this name or Shopster product ID "
+              "while this form was open. Check it and save again.")
+
+
+def _branch_list(names, limit=6) -> str:
+    """``names`` for a sentence: all of them when few, else the first few and
+    a count.  A product now reaches every branch, and sixty names is not a
+    sentence anyone reads."""
+    names = list(names)
+    if len(names) <= limit:
+        return ", ".join(names)
+    return ", ".join(names[:limit]) + f" and {len(names) - limit} more"
+
+
+def _branches_phrase(names) -> str:
+    n = len(names)
+    return f"{n} branch{'' if n == 1 else 'es'} ({_branch_list(names)})"
+
+
+def _new_fanout_message(report) -> str:
+    """What `catalog.fanout_new_product` did at the other branches."""
+    if report is None:
+        return ""
+    parts = []
+    if report["on_sale"]:
+        parts.append("on sale at " + _branches_phrase(report["on_sale"]))
+    if report["removed"]:
+        parts.append("under Removed at " + _branches_phrase(report["removed"]))
+    if report["restored"]:
+        parts.append("restored at " + _branches_phrase(report["restored"]))
+    if report["unchanged"]:
+        parts.append("left as it was at " + _branches_phrase(report["unchanged"])
+                     + ", which already had it")
+    msg = (" Also " + "; ".join(parts) + ".") if parts else ""
+    if report["conflicts"]:
+        msg += (" Left under Removed at " + _branches_phrase(report["conflicts"])
+                + ": a different product there is on sale with this Shopster product ID.")
+    return msg
+
+
+def _rename_message(renamed) -> str:
+    if not renamed:
+        return ""
+    return " Renamed at " + _branches_phrase(renamed) + " too."
 
 
 def _fanout_branch_names(branch):
     """The branches "Sync to all branches" would write to, for the form."""
     return [b.name for b in catalog.other_branches(branch)]
+
+
+def _on_sale_choice(post):
+    """The Add product pop-up's answer: ``(on_sale, on_sale_at)`` for
+    `catalog.fanout_new_product`.
+
+    The pop-up sends one ``on_sale_branch`` per ticked branch, and
+    ``on_sale_picked`` to say the list was sent at all (so none ticked is an
+    answer, not a missing one).  Without it, the older single tick
+    ``on_sale_everywhere`` answers for every branch; with neither, the copies
+    go under Removed.
+    """
+    if post.get("on_sale_picked"):
+        return False, {str(v) for v in post.getlist("on_sale_branch")}
+    return bool(post.get("on_sale_everywhere")), None
+
+
+def _product_branch_rows(branch):
+    """`_product_branch_names`, as Branch rows for the pop-up's list."""
+    return list(catalog.product_branches(branch))
+
+
+def _product_branch_names(branch):
+    """The branches a product made, renamed or synced here is written to
+    (`catalog.product_branches`), for the product forms and their pop-ups."""
+    return [b.name for b in catalog.product_branches(branch)]
 
 
 def _fanout_message(report) -> str:
@@ -3930,11 +3990,11 @@ def _fanout_message(report) -> str:
         return ""
     parts = []
     if report["created"]:
-        parts.append("added to " + ", ".join(report["created"]))
+        parts.append("added to " + _branch_list(report["created"]))
     if report["updated"]:
-        parts.append("updated at " + ", ".join(report["updated"]))
+        parts.append("updated at " + _branch_list(report["updated"]))
     conflicts = report.get("conflicts") or []
-    tail = (" Not synced to " + ", ".join(conflicts) + ": "
+    tail = (" Not synced to " + _branch_list(conflicts) + ": "
             + ("it already sells" if len(conflicts) == 1 else "they already sell")
             + " a different product with this Shopster product ID."
             if conflicts else "")
@@ -3948,10 +4008,10 @@ def _active_fanout_message(report, verb) -> str:
     if report is None:
         return ""
     conflicts = report.get("conflicts") or []
-    tail = (" Not restored at " + ", ".join(conflicts) + ": a different product "
+    tail = (" Not restored at " + _branch_list(conflicts) + ": a different product "
             "there is on sale with this Shopster product ID." if conflicts else "")
     if report["updated"]:
-        return f" Also {verb} at " + ", ".join(report["updated"]) + "." + tail
+        return f" Also {verb} at " + _branch_list(report["updated"]) + "." + tail
     return (" No other branch needed changing." if not conflicts else "") + tail
 
 
@@ -3961,8 +4021,11 @@ def product_detail(request, product_id):
 
     Saving redirects back to this same URL, so without the message below a
     successful save and a save that never happened look identical: the same
-    form, the same values, no banner.  That ambiguity is what produced the
-    duplicate rows `product_duplicate` warns about — see its docstring.
+    form, the same values, no banner.
+
+    A rename always reaches every branch's copy (`catalog.fanout_rename`) —
+    the form's pop-up warns before it is sent — and is refused whole if any
+    branch already has a different product under the new name.
 
     "Sync to all branches" carries the whole form to the other branches'
     copies except stock and par level, which are each shop's own
@@ -3972,12 +4035,11 @@ def product_detail(request, product_id):
     """
     branches, branch, _, _ = _common_filters(request)
     product = get_object_or_404(Product, id=product_id)
-    form_errors, duplicate = [], None
+    form_errors, name_holder = [], None
     sync_all = bool(request.POST.get("sync_all"))
     # Read before the form overwrites it: a rename can only find the other
     # branches' copies under the name they still hold.
     previous_name = product.name
-    previous_barcode = product.barcode
 
     window_rows = _sale_window_rows(product)
     if request.method == "POST":
@@ -3985,23 +4047,31 @@ def product_detail(request, product_id):
                             form_errors)
         window_rows, windows = _sale_windows_from_post(request.POST, form_errors)
         form_errors += product_errors(product)
-        duplicate = product_duplicate(product)
-        if not _product_save_blocked(request, form_errors, duplicate):
-            with transaction.atomic():
-                product.save()
-                sale_windows.replace(product, windows)
-                add_ons.save_product_tab(product, request.POST)
-                fanout = (
-                    catalog.fanout_product(product, previous_name=previous_name,
-                                           previous_barcode=previous_barcode)
-                    if sync_all else None
-                )
-                change = sale_windows.apply(product)
-            messages.success(
-                request,
-                f"{product.name} was saved." + _fanout_message(fanout)
-                + _schedule_message(product, change))
-            return redirect("backoffice:product_detail", product_id=product.id)
+        name_holder = product_name_holder(product)
+        if not form_errors and name_holder is None:
+            form_errors += product_rename_errors(product, previous_name)
+        if not form_errors and name_holder is None:
+            try:
+                with transaction.atomic():
+                    product.save()
+                    # Always, ticked or not: a copy left on the old name would
+                    # stop matching this one.
+                    renamed = catalog.fanout_rename(product, previous_name)
+                    sale_windows.replace(product, windows)
+                    add_ons.save_product_tab(product, request.POST)
+                    fanout = (
+                        catalog.fanout_product(product, previous_name=previous_name)
+                        if sync_all else None
+                    )
+                    change = sale_windows.apply(product)
+            except IntegrityError:
+                form_errors.append(_SAVE_RACE)
+            else:
+                messages.success(
+                    request,
+                    f"{product.name} was saved." + _rename_message(renamed)
+                    + _fanout_message(fanout) + _schedule_message(product, change))
+                return redirect("backoffice:product_detail", product_id=product.id)
         # Nothing was saved; `product` still carries what was typed, so the
         # form below comes back filled in rather than reverting to the row in
         # the database.
@@ -4020,9 +4090,10 @@ def product_detail(request, product_id):
         "schedule_returns": bool(sale_windows.next_launch(
             product.sale_windows.all(), sale_windows.today())),
         "form_errors": form_errors,
-        "duplicate": duplicate,
+        "name_holder": name_holder,
+        "saved_name": previous_name,
         "sync_all": sync_all,
-        "sync_branches": _fanout_branch_names(product.branch or branch),
+        "sync_branches": _product_branch_names(product.branch or branch),
         "hide_dates": True,
         "qs": _filter_qs(request),
     }
@@ -4112,36 +4183,42 @@ def product_restore(request, product_id):
 def product_new(request):
     """Add a single product. POST creates and redirects to its detail page.
 
-    "Sync to all branches" creates the same product at every other active
-    branch in the same transaction — the common case, since a new cake is a new
-    cake everywhere and the alternative is retyping it eight times.  It is off
-    by default: this form is the only place in the backoffice that can write to
-    a branch the admin is not looking at, so it is asked for per save rather
-    than remembered.  `catalog.fanout_product` is what it does.
+    The product is created at every other branch in the same transaction
+    (`catalog.fanout_new_product`), because a product's name is what matches
+    it across branches and every branch should know it.  Save first opens a
+    pop-up that says so, and its tick decides how: on sale everywhere, or
+    under Removed at the other branches until each one starts selling it.
     """
     branches, branch, _, _ = _common_filters(request)
     product = Product(branch=branch)
-    form_errors, duplicate = [], None
-    sync_all = bool(request.POST.get("sync_all"))
+    form_errors, name_holder = [], None
+    # The Add product pop-up's ticks: which other branches sell it straight
+    # away; the rest get it under Removed.  See `_on_sale_choice`.
+    on_sale, on_sale_at = _on_sale_choice(request.POST)
 
     window_rows = []
     if request.method == "POST":
         _apply_product_form(product, request.POST, branch, form_errors)
         window_rows, windows = _sale_windows_from_post(request.POST, form_errors)
         form_errors += product_errors(product)
-        duplicate = product_duplicate(product)
-        if not _product_save_blocked(request, form_errors, duplicate):
-            with transaction.atomic():
-                product.save()
-                sale_windows.replace(product, windows)
-                add_ons.save_product_tab(product, request.POST)
-                fanout = catalog.fanout_product(product) if sync_all else None
-                change = sale_windows.apply(product)
-            messages.success(
-                request,
-                f"{product.name} was added to the catalogue."
-                + _fanout_message(fanout) + _schedule_message(product, change))
-            return redirect("backoffice:product_detail", product_id=product.id)
+        name_holder = product_name_holder(product)
+        if not form_errors and name_holder is None:
+            try:
+                with transaction.atomic():
+                    product.save()
+                    sale_windows.replace(product, windows)
+                    add_ons.save_product_tab(product, request.POST)
+                    change = sale_windows.apply(product)
+                    fanout = catalog.fanout_new_product(
+                        product, on_sale=on_sale, on_sale_at=on_sale_at)
+            except IntegrityError:
+                form_errors.append(_SAVE_RACE)
+            else:
+                messages.success(
+                    request,
+                    f"{product.name} was added to the catalogue."
+                    + _new_fanout_message(fanout) + _schedule_message(product, change))
+                return redirect("backoffice:product_detail", product_id=product.id)
 
     context = {
         "active": "products",
@@ -4154,9 +4231,11 @@ def product_new(request):
         "window_rows": window_rows,
         "addon_tab": _product_addon_tab(product, branch, request),
         "form_errors": form_errors,
-        "duplicate": duplicate,
-        "sync_all": sync_all,
-        "sync_branches": _fanout_branch_names(branch),
+        "name_holder": name_holder,
+        # Every branch starts ticked; a refused save comes back as it was.
+        "picked_ids": on_sale_at if request.method == "POST" else None,
+        "branch_rows": _product_branch_rows(branch),
+        "sync_branches": _product_branch_names(branch),
         "hide_dates": True,
         "qs": _filter_qs(request),
     }
@@ -4181,6 +4260,8 @@ def _sync_message(source, targets, results):
 
     added, updated, conflicts = count("created"), count("updated"), count("conflict")
     retired = sum(len(r.get("retired") or []) for r in results)
+    restored = sum(len(r.get("restored") or []) for r in results)
+    blocked = sorted({x for r in results for x in (r.get("restore_conflicts") or [])})
     where = ", ".join(t.name for t in targets)
 
     def n(k):
@@ -4194,13 +4275,19 @@ def _sync_message(source, targets, results):
     if retired:
         parts.append(f"{n(retired)} taken off sale because {source.name} removed "
                      f"{'it' if retired == 1 else 'them'}")
-    if not parts and not conflicts:
+    if restored:
+        parts.append(f"{n(restored)} put back on sale because {source.name} sells "
+                     f"{'it' if restored == 1 else 'them'}")
+    if not parts and not conflicts and not blocked:
         return f"{where} already matched {source.name}'s catalogue. Nothing was changed."
     msg = (f"At {where}: " + "; ".join(parts) + "." if parts
            else f"Nothing was changed at {where}.")
     if conflicts:
         msg += (f" {n(conflicts)} skipped: a different product there is on sale "
                 f"with the same Shopster product ID.")
+    if blocked:
+        msg += (" Left under Removed: " + ", ".join(blocked) + " — a different "
+                "product there is on sale with the same Shopster product ID.")
     return msg + (" Products only those branches sell were left as they were.")
 
 
@@ -4337,15 +4424,23 @@ def branch_sync(request):
 
 @login_required
 def product_bulk_add(request):
-    """Add up to 10 products in one POST (matches SilomPOS Quick Add)."""
+    """Add up to 10 products in one POST (matches SilomPOS Quick Add).
+
+    Each row is created at every other branch too, like the Add product form
+    (`catalog.fanout_new_product`); the page's pop-up asks once for the whole
+    batch whether they go on sale everywhere or under Removed.
+    """
     branches, branch, _, _ = _common_filters(request)
     saved = 0
 
     if request.method == "POST":
         names = request.POST.getlist("name")
+        on_sale, on_sale_at = _on_sale_choice(request.POST)
         refused = []
+        totals = {"on_sale": set(), "removed": set(), "restored": set(),
+                  "unchanged": set(), "conflicts": set()}
         for idx, name in enumerate(names):
-            name = (name or "").strip()
+            name = catalog.normalize_name(name)
             if not name:
                 continue
             p = Product(branch=branch, name=name)
@@ -4358,10 +4453,23 @@ def product_bulk_add(request):
             # Checked against what is already saved, which includes the rows
             # above this one — so two rows with one ID cannot both go in.
             problems = product_barcode_errors(p)
+            holder = product_name_holder(p)
+            if holder is not None:
+                where = "on sale" if holder.active else "under Removed"
+                problems.insert(0, f"\u201c{holder.name}\u201d already exists here ({where}).")
             if problems:
                 refused.append(f"{name}: {problems[0]}")
                 continue
-            p.save()
+            try:
+                with transaction.atomic():
+                    p.save()
+                    report = catalog.fanout_new_product(
+                        p, on_sale=on_sale, on_sale_at=on_sale_at)
+            except IntegrityError:
+                refused.append(f"{name}: {_SAVE_RACE}")
+                continue
+            for key, names_at in report.items():
+                totals[key].update(names_at)
             saved += 1
         if refused:
             messages.error(
@@ -4371,7 +4479,8 @@ def product_bulk_add(request):
         if saved:
             messages.success(
                 request,
-                f"{saved} product{'' if saved == 1 else 's'} added to the catalogue.")
+                f"{saved} product{'' if saved == 1 else 's'} added to the catalogue."
+                + _new_fanout_message({k: sorted(v) for k, v in totals.items()}))
             return redirect(reverse("backoffice:product_list") + f"?{_filter_qs(request)}")
 
     # GET: render N blank rows. Default 5; bumpable up to 10.
@@ -4388,6 +4497,9 @@ def product_bulk_add(request):
         "rows_range": range(rows_count),
         "categories": _product_form_categories(branch),
         "units": _product_form_units(branch),
+        "sync_branches": _product_branch_names(branch) if branch else [],
+        "branch_rows": _product_branch_rows(branch) if branch else [],
+        "picked_ids": None,
         "qs": _filter_qs(request),
     }
     return render(request, "backoffice/product_bulk_add.html", context)
@@ -4400,6 +4512,10 @@ def product_bulk_edit(request):
     "Sync to all branches" runs `catalog.fanout_product` on every row saved,
     the same as the single product form — so it flattens every row on the
     page to this branch's values, not only the rows that were changed.
+
+    Names are shown, not edited: a name is the same at every branch, and a
+    rename belongs on the product's own page, where it is warned about first.
+    A posted ``name`` is ignored.
     """
     branches, branch, _, _ = _common_filters(request)
 
@@ -4443,9 +4559,7 @@ def product_bulk_edit(request):
             except Product.DoesNotExist:
                 continue
             previous_name = p.name
-            previous_barcode = p.barcode
             p.barcode = (request.POST.getlist("barcode")[idx] or "").strip()
-            p.name = (request.POST.getlist("name")[idx] or p.name).strip()
             p.name_th = (request.POST.getlist("description")[idx] or "").strip()
             p.price = Decimal(request.POST.getlist("price")[idx] or "0")
             p.cost = Decimal(request.POST.getlist("cost")[idx] or "0")
@@ -4472,16 +4586,19 @@ def product_bulk_edit(request):
             # the other nine rows on the page.
             problems = product_barcode_errors(p)
             if problems:
-                refused.append(f"{p.name or previous_name}: {problems[0]}")
+                refused.append(f"{p.name}: {problems[0]}")
                 continue
-            with transaction.atomic():
-                p.save()
-                if sync_all:
-                    report = catalog.fanout_product(
-                        p, previous_name=previous_name,
-                        previous_barcode=previous_barcode)
-                    synced.update(report["created"] + report["updated"])
-                    conflicts.update(report["conflicts"])
+            try:
+                with transaction.atomic():
+                    p.save()
+                    if sync_all:
+                        report = catalog.fanout_product(
+                            p, previous_name=previous_name)
+                        synced.update(report["created"] + report["updated"])
+                        conflicts.update(report["conflicts"])
+            except IntegrityError:
+                refused.append(f"{p.name}: {_SAVE_RACE}")
+                continue
             saved += 1
         if refused:
             messages.error(
@@ -4491,10 +4608,10 @@ def product_bulk_edit(request):
         if saved:
             msg = f"{saved} product{'' if saved == 1 else 's'} saved."
             if sync_all:
-                msg += (" Also synced to " + ", ".join(sorted(synced)) + "."
+                msg += (" Also synced to " + _branch_list(sorted(synced)) + "."
                         if synced else " Every other branch already matched.")
                 if conflicts:
-                    msg += (" Some rows were not synced to " + ", ".join(sorted(conflicts))
+                    msg += (" Some rows were not synced to " + _branch_list(sorted(conflicts))
                             + ": a different product there has the same Shopster product ID.")
             messages.success(request, msg)
         return redirect(reverse("backoffice:product_bulk_edit") + f"?{filter_qs}")
@@ -4512,7 +4629,7 @@ def product_bulk_edit(request):
         "categories": categories,
         "selected_category": selected_category,
         "units": _product_form_units(branch),
-        "sync_branches": _fanout_branch_names(branch) if branch else [],
+        "sync_branches": _product_branch_names(branch) if branch else [],
         "qs": filter_qs,
     }
     return render(request, "backoffice/product_bulk_edit.html", context)

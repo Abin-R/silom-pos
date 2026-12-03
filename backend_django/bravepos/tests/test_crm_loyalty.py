@@ -592,7 +592,7 @@ class RecordSaleTests(ApiTestCase):
         ``crm:<id>`` type that matches no shop promotion.  The bill saves, the
         label is kept for reports, and the free item leaves stock."""
         from bravepos.models import OrderItem, Product, StockMovement
-        cookie = make_product(self.branch, price="45.00")
+        cookie = make_product(self.branch, name="Reward Cookie", price="45.00")
         stock_before = Product.objects.get(pk=cookie.pk).stock
         with mock.patch("bravepos.crm.record_order",
                         return_value={"ok": True, "order_id": 9}) as rec:
