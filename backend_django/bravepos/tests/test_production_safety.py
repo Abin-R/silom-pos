@@ -59,13 +59,14 @@ class ProductionSafetyTests(TestCase):
         item.refresh_from_db()
         self.assertEqual((item.requested_qty, item.packed_qty, item.revision), (0, None, 2))
 
-    def test_open_form_uses_snapshot_and_refuses_reused_barcode(self):
+    def test_open_form_uses_snapshot_and_refuses_a_reused_name(self):
+        # The name is the key, so a new product taking a saved line's name is
+        # the replacement that must not slip onto that line.
         req = self.request({str(self.product.id): 3})
         item = req.items.get()
         self.product.name = "Renamed cookie"
-        self.product.barcode = "two"
-        self.product.save(update_fields=["name", "barcode"])
-        reused = Product.objects.create(branch=self.branch, name="Replacement", barcode="one")
+        self.product.save(update_fields=["name"])
+        reused = Product.objects.create(branch=self.branch, name="Cookie", barcode="two")
 
         rows = production.request_form_rows(self.branch, req)
         saved = next(row for row in rows if row["key"] == f"item:{item.id}")
@@ -217,12 +218,22 @@ class ProductionSafetyTests(TestCase):
             expected_revisions={str(item.id): item.revision}, strict=True,
         ), 1)
 
+    def test_integrity_command_reads_old_barcode_keys_as_names(self):
+        # Lines saved before names became the key hold "b:<barcode>"; they are
+        # history, not drift, so the check must not report them.
+        req = self.request({str(self.product.id): 3})
+        req.items.update(match_key="b:one")
+        output = StringIO()
+        call_command("check_production_integrity", stdout=output)
+        self.assertNotIn("INSPECT", output.getvalue())
+        self.assertIn("No production integrity findings", output.getvalue())
+
     def test_integrity_command_reports_active_replacement_for_null_product_item(self):
         req = self.request({str(self.product.id): 3})
         item = req.items.get()
         self.product.delete()
         replacement = Product.objects.create(
-            branch=self.branch, name="Replacement cookie", barcode="one",
+            branch=self.branch, name="Cookie", barcode="two",
         )
         output = StringIO()
         call_command("check_production_integrity", stdout=output)

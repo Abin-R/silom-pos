@@ -75,7 +75,7 @@
                 {% else %}{{ p.name|initial }}{% endif %}
               </span>
             </td>
-            <td><input type="text" name="barcode" value="{{ p.barcode }}" class="inp" style="height:34px" required maxlength="64"></td>
+            <td><input type="text" name="barcode" value="{{ p.barcode }}" class="inp" style="height:34px" maxlength="64"></td>
             {# Read-only: a name is the same at every branch, so it is changed on the product's own page, which warns first. #}
             <td style="font-weight:500;white-space:nowrap">{{ p.name }}</td>
             <td><input type="text" name="description" value="{{ p.name_th }}" class="inp" style="height:34px"

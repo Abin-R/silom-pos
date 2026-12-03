@@ -171,9 +171,9 @@ def find_product(qs, names=()):
 
     The name is the key — unique per branch, Removed rows included, and
     renamed at every branch at once — so it is the whole match.  The Shopster
-    ID plays no part in finding copies (Grab stock sync and production still
-    look products up by it, separately).  ``names`` is tried in order, so
-    callers pass the name from before an edit first.
+    ID plays no part in finding copies (only Grab stock sync still looks
+    products up by it, until its mapping moves to names).  ``names`` is tried
+    in order, so callers pass the name from before an edit first.
     """
     for name in names:
         name = normalize_name(name)
@@ -966,16 +966,23 @@ def fanout_rename(product, previous_name, branches=None):
     Every copy answering to ``previous_name`` is renamed, on sale or Removed
     and at open or closed branches alike: a copy left on the old name would
     stop matching, and its old name would be free for a different product.
-    Only the name changes.  Call `rename_blockers` first; the database
-    refuses what it would have reported.  The caller owns the transaction.
+    Only the name changes, plus the production request lines of requests that
+    are still open, which follow the product to its new name
+    (`production.follow_rename`) so the kitchen keeps counting it as one
+    product.  Call `rename_blockers` first; the database refuses what it would
+    have reported.  The caller owns the transaction.
     """
     if not previous_name or previous_name == product.name:
         return []
     renamed = []
+    moved_ids = [product.pk]
     for target, row in _copies_named(product, previous_name, branches):
         if row.name == product.name:
             continue
         row.name = product.name
         row.save(update_fields=["name"])
         renamed.append(target.name)
+        moved_ids.append(row.pk)
+    from .production import follow_rename  # production imports catalog lazily too
+    follow_rename(moved_ids, product.name)
     return renamed

@@ -261,9 +261,10 @@ class TotalsAndGridTests(Catalogue, TestCase):
         self.assertIsNone(item.packed_qty)
 
 
-# ── Matching by barcode (the Shopster id) ───────────────────────────────────
-class BarcodeMatchingTests(TestCase):
-    """The same Shopster product, named differently at different branches."""
+# ── Matching by name ────────────────────────────────────────────────────────
+class NameMatchingTests(TestCase):
+    """Branches' copies of one product line up by name, the cross-branch key.
+    The Shopster ID (``barcode``) plays no part and is optional."""
 
     def setUp(self):
         self.day = open_day()
@@ -278,34 +279,32 @@ class BarcodeMatchingTests(TestCase):
         return Product.objects.create(branch=branch, name=name, barcode=barcode,
                                       category=category or self.cat[branch.pk])
 
-    def ask(self, branch, product, qty):
-        production.save_request(branch, self.day, {str(product.id): qty})
+    def ask(self, branch, product, qty, day=None):
+        production.save_request(branch, day or self.day, {str(product.id): qty})
 
-    def test_different_names_one_barcode_are_one_product(self):
+    def rows(self, day=None):
+        return [r for c in production.kitchen_totals(day or self.day)["categories"]
+                for r in c["rows"]]
+
+    def test_one_name_is_one_product_whatever_the_shopster_ids(self):
         self.ask(self.central, self.product(self.central, "Red Velvet Cookie", "30879"), 10)
-        self.ask(self.alpha, self.product(self.alpha, "Red velvet cookies", "30879"), 4)
-        self.ask(self.beta, self.product(self.beta, "RV Cookie", "30879"), 2)
-
-        rows = [r for c in production.kitchen_totals(self.day)["categories"] for r in c["rows"]]
-        self.assertEqual([(r["name"], r["total"], r["branches"]) for r in rows],
+        self.ask(self.alpha, self.product(self.alpha, "Red Velvet Cookie", "99999"), 4)
+        self.ask(self.beta, self.product(self.beta, "Red Velvet Cookie"), 2)
+        self.assertEqual([(r["name"], r["total"], r["branches"]) for r in self.rows()],
                          [("Red Velvet Cookie", 16, 3)])
         table = production.packing_tables(self.day)[0]
         self.assertEqual(table["columns"], ["Red Velvet Cookie"])
         self.assertEqual(table["col_requested"], [16])
 
-    def test_same_name_different_barcodes_stay_apart(self):
+    def test_different_names_stay_apart_even_with_one_shopster_id(self):
         self.ask(self.alpha, self.product(self.alpha, "Gift Card", "1001"), 1)
-        self.ask(self.beta, self.product(self.beta, "Gift Card", "1002"), 1)
-        rows = [r for c in production.kitchen_totals(self.day)["categories"] for r in c["rows"]]
-        self.assertEqual(len(rows), 2)
+        self.ask(self.beta, self.product(self.beta, "Gift Voucher", "1001"), 1)
+        self.assertEqual(len(self.rows()), 2)
 
-    def test_without_bio_house_the_common_name_wins(self):
-        gamma = Branch.objects.create(name="Gamma Mall")
-        gamma_cat = Category.objects.create(branch=gamma, name="Large Cookie", order=1)
-        self.ask(self.alpha, self.product(self.alpha, "Mama OG Cookie", "30893"), 1)
-        self.ask(self.beta, self.product(self.beta, "Mama OG Cookie", "30893"), 1)
-        self.ask(gamma, self.product(gamma, "Mama OG Cooki", "30893", gamma_cat), 1)
-        self.assertEqual(production.packing_tables(self.day)[0]["columns"], ["Mama OG Cookie"])
+    def test_case_and_spacing_do_not_split_a_product(self):
+        self.ask(self.alpha, self.product(self.alpha, "Mama OG Cookie"), 1)
+        self.ask(self.beta, self.product(self.beta, "mama  og cookie "), 1)
+        self.assertEqual([(r["total"], r["branches"]) for r in self.rows()], [(2, 2)])
 
     def test_one_product_in_one_category_whatever_branches_file_it_under(self):
         other = Category.objects.create(branch=self.alpha, name="Cookies", order=5)
@@ -316,21 +315,99 @@ class BarcodeMatchingTests(TestCase):
         self.assertEqual(len(tables[0]["rows"]), 2)
         self.assertEqual(production.packing_categories(self.day), ["Large Cookie"])
 
-    def test_no_barcode_falls_back_to_the_name(self):
+    def test_thai_names_with_stray_spaces_are_one_product(self):
         self.ask(self.alpha, self.product(self.alpha, "เทียนพาสเทล"), 5)
         self.ask(self.beta, self.product(self.beta, "เทียนพาสเทล "), 2)
-        rows = [r for c in production.kitchen_totals(self.day)["categories"] for r in c["rows"]]
-        self.assertEqual([(r["total"], r["branches"]) for r in rows], [(7, 2)])
+        self.assertEqual([(r["total"], r["branches"]) for r in self.rows()], [(7, 2)])
 
-    def test_renamed_product_keeps_its_line(self):
+    def test_new_lines_are_keyed_by_name(self):
         p = self.product(self.alpha, "Red Velvet Cookie", "30879")
+        self.ask(self.alpha, p, 4)
+        self.assertEqual(ProductionRequestItem.objects.get().match_key, "n:red velvet cookie")
+
+    def test_a_product_without_a_shopster_id_is_requested_like_any_other(self):
+        self.ask(self.alpha, self.product(self.alpha, "New Cookie"), 3)
+        self.assertEqual([(r["name"], r["total"]) for r in self.rows()], [("New Cookie", 3)])
+
+    def test_a_plain_save_rename_keeps_the_saved_line(self):
+        # Without the fan-out the line is still found through its product link.
+        p = self.product(self.alpha, "Red Velvet Cookie")
         self.ask(self.alpha, p, 4)
         p.name = "Red Velvet Cookie NEW"
         p.save()
         self.ask(self.alpha, p, 6)
         item = ProductionRequestItem.objects.get()
-        self.assertEqual((item.product_name, item.requested_qty, item.match_key),
-                         ("Red Velvet Cookie", 6, "b:30879"))
+        self.assertEqual((item.product_name, item.requested_qty), ("Red Velvet Cookie", 6))
+
+    # Lines saved before names became the key hold "b:<barcode>".
+    def legacy_line(self, branch, product, qty, day=None, *, linked=True):
+        req, _ = ProductionRequest.objects.get_or_create(
+            branch=branch, delivery_date=day or self.day)
+        return ProductionRequestItem.objects.create(
+            request=req, product=product if linked else None,
+            product_name=product.name, barcode=product.barcode,
+            match_key="b:" + product.barcode, category_name="Large Cookie",
+            category_order=1, requested_qty=qty)
+
+    def test_an_old_barcode_line_counts_with_new_name_lines(self):
+        old = self.product(self.alpha, "Red Velvet Cookie", "30879")
+        self.legacy_line(self.alpha, old, 4)
+        self.ask(self.beta, self.product(self.beta, "Red Velvet Cookie", "30879"), 2)
+        self.assertEqual([(r["name"], r["total"], r["branches"]) for r in self.rows()],
+                         [("Red Velvet Cookie", 6, 2)])
+
+    def test_an_old_line_whose_product_is_gone_still_counts_by_its_saved_name(self):
+        gone = self.product(self.alpha, "Red Velvet Cookie", "30879")
+        self.legacy_line(self.alpha, gone, 4, linked=False)
+        self.ask(self.beta, self.product(self.beta, "Red Velvet Cookie"), 2)
+        self.assertEqual([(r["total"], r["branches"]) for r in self.rows()], [(6, 2)])
+
+    def test_saving_over_an_old_line_edits_it_instead_of_adding_a_second(self):
+        p = self.product(self.alpha, "Red Velvet Cookie", "30879")
+        self.legacy_line(self.alpha, p, 4)
+        self.ask(self.alpha, p, 9)
+        item = ProductionRequestItem.objects.get()
+        self.assertEqual((item.requested_qty, item.match_key), (9, "b:30879"))
+
+    def test_a_new_product_cannot_take_the_name_of_an_old_unlinked_line(self):
+        gone = self.product(self.alpha, "Red Velvet Cookie", "30879")
+        self.legacy_line(self.alpha, gone, 4, linked=False)
+        gone.delete()
+        again = self.product(self.alpha, "Red Velvet Cookie")
+        with self.assertRaises(production.CatalogueConflict):
+            self.ask(self.alpha, again, 2)
+
+    # A rename through the catalogue reaches every branch and every open request.
+    def test_a_rename_moves_open_requests_onto_the_new_name(self):
+        from bravepos import catalog
+        a = self.product(self.alpha, "Red Velvet Cookie")
+        b = self.product(self.beta, "Red Velvet Cookie")
+        self.ask(self.alpha, a, 4)
+        a.name = "Red Velvet Classic"
+        a.save()
+        catalog.fanout_rename(a, "Red Velvet Cookie", branches=[self.beta])
+        b.refresh_from_db()
+        self.assertEqual(b.name, "Red Velvet Classic")
+        self.ask(self.beta, b, 2)
+        item = ProductionRequestItem.objects.get(request__branch=self.alpha)
+        self.assertEqual((item.product_name, item.match_key),
+                         ("Red Velvet Classic", "n:red velvet classic"))
+        self.assertEqual([(r["name"], r["total"], r["branches"]) for r in self.rows()],
+                         [("Red Velvet Classic", 6, 2)])
+
+    def test_a_rename_leaves_locked_requests_as_they_were_baked(self):
+        from bravepos import catalog
+        a = self.product(self.alpha, "Red Velvet Cookie")
+        req = ProductionRequest.objects.create(branch=self.alpha, delivery_date=locked_day())
+        ProductionRequestItem.objects.create(
+            request=req, product=a, product_name=a.name, match_key="n:red velvet cookie",
+            category_name="Large Cookie", category_order=1, requested_qty=5)
+        a.name = "Red Velvet Classic"
+        a.save()
+        catalog.fanout_rename(a, "Red Velvet Cookie", branches=[])
+        item = ProductionRequestItem.objects.get()
+        self.assertEqual((item.product_name, item.match_key),
+                         ("Red Velvet Cookie", "n:red velvet cookie"))
 
 
 # ── The pages, per role ─────────────────────────────────────────────────────

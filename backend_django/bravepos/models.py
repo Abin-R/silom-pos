@@ -2547,11 +2547,11 @@ class ProductionRequestItem(models.Model):
     the packer says went into the delivery.
 
     Products are per-branch rows, so the kitchen and packer screens line the
-    same cookie up across branches by ``match_key``: its barcode, which holds
-    the Shopster product id and is the same at every branch whatever the
-    product is called there, or its name when it has no barcode.  Name,
-    barcode, category, group and sort position are snapshotted, so a later
-    catalogue edit never moves a request that has already been baked from.
+    same cookie up across branches by ``match_key``: its name, which is unique
+    per branch and the same at every branch (a rename reaches every copy).
+    Name, barcode, category, group and sort position are snapshotted, so a
+    later catalogue edit never moves a request that has already been baked
+    from; a rename moves only requests still open (``production.follow_rename``).
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     request = models.ForeignKey(
@@ -2563,8 +2563,9 @@ class ProductionRequestItem(models.Model):
     )
     product_name = models.CharField(max_length=200)
     barcode = models.CharField(max_length=64, blank=True, default="")
-    # "b:<barcode>", or "n:<lower-cased name>" for a product without one —
-    # see ``production.match_key``.
+    # "n:<lower-cased name>" — see ``production.match_key``.  Lines saved
+    # before names became the key hold "b:<barcode>"; ``production.item_key``
+    # reads those as their product's name.
     match_key = models.CharField(max_length=210)
     category_name = models.CharField(max_length=120, blank=True, default="")
     parent_category_name = models.CharField(max_length=120, blank=True, default="")
