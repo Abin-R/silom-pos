@@ -136,6 +136,7 @@ urlpatterns = [
     path("products/bulk-edit", views.product_bulk_edit, name="product_bulk_edit"),
     path("products/<uuid:product_id>", views.product_detail, name="product_detail"),
     path("products/<uuid:product_id>/archive", views.product_archive, name="product_archive"),
+    path("products/<uuid:product_id>/channels", views.product_channels, name="product_channels"),
     path("products/<uuid:product_id>/restore", views.product_restore, name="product_restore"),
     path("products/reorder", views.product_reorder, name="product_reorder"),
 

@@ -3057,3 +3057,50 @@ class CsSlip(models.Model):
 
     class Meta:
         ordering = ["created_at"]
+
+
+class ChannelListing(models.Model):
+    """A BravePOS product created on Grab (at one outlet) or TikTok Shop.
+
+    Ticking a channel on the product form makes a ``pending`` row; the
+    ``push_channel_listings`` cron creates the item there and records what
+    came back: ``done`` with the channel's own ids, or ``failed`` with the
+    channel's reason, shown on the product and retried from there.  Create
+    only: nothing is ever updated on the channel afterwards.
+
+    The row is also the channel → product mapping the TikTok importer reads
+    (decided 2026-12-03, P2): a TikTok SKU id names this product, and because
+    it points at the product row a rename carries over by itself.  Rows for
+    items instamator created are imported at cutover with ``source="imported"``.
+    """
+    CHANNEL_CHOICES = [("grab", "Grab"), ("tiktok", "TikTok Shop")]
+    STATUS_CHOICES = [
+        ("pending", "Waiting"), ("running", "Sending"),
+        ("done", "Created"), ("failed", "Failed"),
+    ]
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    channel = models.CharField(max_length=8, choices=CHANNEL_CHOICES)
+    # The product the item sells: the Grab outlet's branch copy, or for TikTok
+    # the CS branch's copy (TikTok orders become CS orders).
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="channel_listings")
+    status = models.CharField(max_length=8, choices=STATUS_CHOICES, default="pending")
+    external_id = models.CharField(max_length=64, blank=True, default="")      # Grab item / TikTok product
+    external_sku_id = models.CharField(max_length=64, blank=True, default="")  # TikTok SKU
+    error = models.TextField(blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    attempts = models.PositiveIntegerField(default=0)
+    source = models.CharField(max_length=8, default="pushed")                   # pushed | imported
+    requested_by = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["channel", "created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["channel", "product"], name="channel_listing_once_per_product"),
+        ]
+        indexes = [models.Index(fields=["status"]), models.Index(fields=["channel", "external_sku_id"])]
+
+    def __str__(self) -> str:
+        return f"{self.get_channel_display()} {self.product_id} ({self.status})"

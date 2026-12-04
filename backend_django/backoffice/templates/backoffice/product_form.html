@@ -488,13 +488,45 @@
     </div>
 
     <div class="tab-panel" style="display:none" data-panel="channels">
-      <div class="panel">
-        <div class="panel-h">Sales channels <div class="spacer"></div><span class="tag t-out">Not wired up yet</span></div>
-        <div class="empty">
-          <svg><use href="#i-store"/></svg>
-          Every product is available on every channel the branch has enabled.
+      {% comment %}
+        Create this product on Grab (one tick per branch linked to a Grab
+        outlet) and TikTok Shop (one tick).  Create only: later changes stay
+        manual there.  The cron sends it within a minute; the result, with
+        the channel's own reason when it fails, shows below.  bravepos.channels.
+      {% endcomment %}
+      {% if mode == 'edit' %}
+      <form method="post" action="{% url 'backoffice:product_channels' product.id %}" id="channelsForm">
+        {% csrf_token %}
+        <div class="panel">
+          <div class="panel-h">Create on Grab and TikTok Shop</div>
+          <table class="tbl">
+            <thead><tr><th style="width:44px"></th><th>Where</th><th>Status</th></tr></thead>
+            <tbody>
+              {% for row in channel_tab.grab %}
+              <tr>
+                <td>{% if not row.listing %}<input type="checkbox" name="grab_branch" value="{{ row.branch.id }}" aria-label="Grab at {{ row.branch.name }}">{% endif %}</td>
+                <td>Grab · {{ row.branch.name }} <span style="color:var(--mut);font-size:12px">{{ row.branch.grab_merchant_id }}</span></td>
+                <td>{% include "backoffice/_channel_status.html" with listing=row.listing %}</td>
+              </tr>
+              {% empty %}
+              <tr><td></td><td colspan="2" style="color:var(--mut)">No branch is linked to a Grab outlet (Branches → Grab merchant ID).</td></tr>
+              {% endfor %}
+              <tr>
+                <td>{% if not channel_tab.tiktok %}<input type="checkbox" name="tiktok" value="1" aria-label="TikTok Shop">{% endif %}</td>
+                <td>TikTok Shop <span style="color:var(--mut);font-size:12px">created as a draft to publish in Seller Center</span></td>
+                <td>{% include "backoffice/_channel_status.html" with listing=channel_tab.tiktok %}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-blue"><svg><use href="#i-check"/></svg> Create on the ticked channels</button>
+            <span class="hint">Sends the name, price and photo{% if addon_tab %}, and to Grab the add-on categories{% endif %}. Nothing is changed on a channel after it is created.</span>
+          </div>
         </div>
-      </div>
+      </form>
+      {% else %}
+      <div class="panel"><div class="empty"><svg><use href="#i-store"/></svg>Create the product first, then send it to Grab and TikTok from here.</div></div>
+      {% endif %}
     </div>
 
     <div class="tab-panel" style="display:none" data-panel="prices">
@@ -623,6 +655,12 @@
     // Left-rail tabs — show the matching panel.
     const tabs = document.querySelectorAll('#productTabs [data-panel]');
     const panels = document.querySelectorAll('.tab-panel[data-panel]');
+    // Coming back from the Sales channels form (…#channels) opens that tab.
+    window.addEventListener('DOMContentLoaded', () => {
+      const wanted = location.hash.slice(1);
+      const tab = wanted && document.querySelector(`#productTabs [data-panel="${wanted}"]`);
+      if (tab) tab.click();
+    });
     tabs.forEach((tab) => {
       tab.addEventListener('click', () => {
         const target = tab.getAttribute('data-panel');

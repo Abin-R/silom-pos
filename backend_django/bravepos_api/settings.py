@@ -337,3 +337,17 @@ CS_BANK_ACCOUNT_NAME = 'Brave Brand Co. Ltd.'
 CS_BANK_ACCOUNT_NUMBER = '070-8-50990-6'
 # The browser key for the take-order page's address search and map pin.
 GOOGLE_MAPS_BROWSER_KEY = os.environ.get('GOOGLE_MAPS_BROWSER_KEY', '')
+
+# Creating products on Grab and TikTok Shop from the product form
+# (bravepos.channels).  Grab goes through its merchant portal with the session
+# shopify_django_app keeps fresh in ``home_grabtoken`` (shared DB), so it needs
+# nothing here.  TikTok Shop's app credentials are the ones instamator and
+# shopify_django_app already use.  Grab requires an English and a Chinese name
+# on every item; the Chinese is machine-translated with this key (instamator
+# did the same) and falls back to the English text when it is unset.
+TIKTOKSHOP_APP_KEY = os.environ.get('TIKTOKSHOP_APP_KEY', '')
+TIKTOKSHOP_APP_SECRET = os.environ.get('TIKTOKSHOP_APP_SECRET', '')
+TIKTOKSHOP_SHOP_ID = os.environ.get('TIKTOKSHOP_SHOP_ID', '')
+TIKTOKSHOP_SHOP_CIPHER = os.environ.get('TIKTOKSHOP_SHOP_CIPHER', '')
+TIKTOKSHOP_REFRESH_TOKEN = os.environ.get('TIKTOKSHOP_REFRESH_TOKEN', '')
+GOOGLE_TRANSLATE_API_KEY = os.environ.get('GOOGLE_TRANSLATE_API_KEY', '')
