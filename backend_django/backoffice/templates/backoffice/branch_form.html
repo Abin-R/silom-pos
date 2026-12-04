@@ -152,6 +152,14 @@
           repeat stock in/out, unbilled Beam QR) go to Bot Testing instead of the real groups, and
           it is left out of the periodic stock check overdue alert.</span>
       </div>
+      <div class="field wide">
+        <label class="check">
+          <input type="checkbox" name="is_cs" {% if branch_obj.is_cs %}checked{% endif %}>
+          CS team branch
+        </label>
+        <span class="hint">The customer-service team's branch: orders taken on the Take order page are
+          rung up here when they are paid. Tick one branch only.</span>
+      </div>
     </div>
   </div>
 

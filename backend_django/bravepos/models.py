@@ -432,6 +432,11 @@ class Branch(models.Model):
     # "test branch (TH)").  Ticked on the branch edit page.  Alerts that are
     # about how a shop is run leave it out — see periodic_check_alerts.
     is_test = models.BooleanField("Test branch", default=False)
+    # The customer-service team's branch ("Biohouse CS team"): orders keyed in
+    # the backoffice's take-order page are rung up here (see ``CsOrder``).  A
+    # branch like any other — its products, stock, PEAK consolidation and CRM
+    # shop are its own — except that it has no till.  Ticked on the edit page.
+    is_cs = models.BooleanField("CS team branch", default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True, null=True)
 
@@ -1093,6 +1098,8 @@ class Order(models.Model):
         ("delivery", "Delivery"),
         ("self_order", "Self Order"),
         ("other", "Other"),
+        # A customer-service order (``CsOrder``), rung up when it is paid.
+        ("cs", "CS order"),
     ]
     # Renamed 2026-11-03 from "table" / "kiosk" (migration 0078).  Tills still
     # on older JS keep sending the old values until their OTA lands, so
@@ -2879,3 +2886,161 @@ class InventorySnapshot(models.Model):
 
     def __str__(self) -> str:
         return f"{self.date} {self.branch_name}: {self.name}"
+
+
+# ─── Customer-service orders ─────────────────────────────────────────────────
+class Driver(models.Model):
+    """Who takes a CS order out: an in-house rider or a carrier ("Inter
+    Express", "Lalamove Bulk").  Managed in the backoffice; a driver who no
+    longer works is switched off, never deleted, so old orders keep the name."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120, unique=True)
+    phone = models.CharField(max_length=32, blank=True, default="")
+    active = models.BooleanField(default=True)
+    sort_order = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class CsOrder(models.Model):
+    """An order keyed by the customer-service team (take-order page).
+
+    It is a draft — holding no stock and counted nowhere — until it is paid:
+    Beam (QR or card) when Beam confirms, transfer or cash when it is saved,
+    since neither can be verified.  Paying it rings up a normal ``Order`` at
+    the CS team branch (``order``), exactly like a till sale; everything a till
+    sale has no room for — address, delivery time, recipient, source, chat
+    link, driver — stays here.  Editing a paid order voids its sale and rings
+    up a corrected one (``sale_history`` keeps the old numbers), the way a
+    cashier corrects a bill.  See ``bravepos.cs_orders``.
+    """
+    STATUS_CHOICES = [
+        ("draft", "Draft"),          # not paid; holds nothing
+        ("placed", "Placed"),        # paid; a sale exists
+        ("fulfilled", "Fulfilled"),  # delivered or collected
+        ("cancelled", "Cancelled"),
+    ]
+    PAYMENT_CHOICES = [
+        ("beam_qr", "Beam QR"),
+        ("beam_card", "Beam card"),
+        ("transfer", "Transfer"),
+        ("cash", "Cash"),
+    ]
+    VEHICLE_CHOICES = [("bike", "Bike"), ("car", "Car")]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # "CS000123": what the customer is told before anything is paid.  The
+    # sale's own order number only exists once it is.
+    reference = models.CharField(max_length=16, unique=True)
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name="cs_orders")
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default="draft")
+    order = models.OneToOneField(
+        Order, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_order")
+    # Order numbers of sales this order had before an edit re-rang it.
+    sale_history = models.JSONField(default=list, blank=True)
+
+    # Customer.  ``customer`` is the shared customer book entry (by phone).
+    customer = models.ForeignKey(
+        Customer, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_orders")
+    customer_name = models.CharField(max_length=200, blank=True, default="")
+    phone = models.CharField(max_length=32, blank=True, default="")
+    source = models.CharField(max_length=24, blank=True, default="")      # cs_orders.SOURCES
+    source_name = models.CharField(max_length=200, blank=True, default="")
+    chat_url = models.URLField(max_length=500, blank=True, default="")
+    tags = models.JSONField(default=list, blank=True)                    # cs_orders.TAGS
+
+    # The cart: [{product_id, name, price, qty, add_ons: [{add_on_id, name, price, qty}]}].
+    # Prices are the CS branch's own, re-read on every save.
+    items = models.JSONField(default=list, blank=True)
+
+    # Fulfilment.  Deliveries leave from ``pickup_branch`` too (BIO HOUSE).
+    is_delivery = models.BooleanField(default=False)
+    pickup_branch = models.ForeignKey(
+        Branch, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_pickups")
+    delivery_at = models.DateTimeField(null=True, blank=True)
+    address = models.TextField(blank=True, default="")
+    address_info = models.CharField(max_length=300, blank=True, default="")
+    lat = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    lng = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    recipient_name = models.CharField(max_length=200, blank=True, default="")
+    recipient_phone = models.CharField(max_length=32, blank=True, default="")
+    vehicle = models.CharField(max_length=8, choices=VEHICLE_CHOICES, default="bike")
+    # What Lalamove quoted, and the fee charged (quote + markup, or as CS set it).
+    delivery_quote = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    delivery_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    driver = models.ForeignKey(
+        Driver, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_orders")
+
+    # Money.  Totals are worked out on the server (``cs_orders.price``) and
+    # stored so the list and the summary never re-derive them.
+    extra_discount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    extra_discount_reason = models.CharField(max_length=150, blank=True, default="")
+    extra_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    extra_charge_reason = models.CharField(max_length=150, blank=True, default="")
+    # The one CRM reward on the order: {id, title, kind, value} as the CRM gave it.
+    crm_reward = models.JSONField(null=True, blank=True)
+    reward_discount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    goods_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    payment_method = models.CharField(max_length=12, choices=PAYMENT_CHOICES, default="beam_qr")
+    # Beam payment links made for this order, newest last: {id, url, amount, status}.
+    beam_links = models.JSONField(default=list, blank=True)
+    paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+
+    customer_note = models.TextField(blank=True, default="")
+    internal_note = models.TextField(blank=True, default="")
+    # Buyer details for a tax invoice, when the customer asks for one (PDF).
+    tax_invoice = models.JSONField(null=True, blank=True)
+
+    # Kitchen slip: printed once it is due; an edit or cancel asks for a reprint.
+    printed_at = models.DateTimeField(null=True, blank=True)
+    print_claimed_at = models.DateTimeField(null=True, blank=True)
+    print_claimed_by = models.CharField(max_length=64, blank=True, default="")
+    needs_reprint = models.BooleanField(default=False)
+
+    created_by = models.ForeignKey(
+        Staff, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_orders_created")
+    created_by_name = models.CharField(max_length=120, blank=True, default="")
+    updated_by_name = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    placed_at = models.DateTimeField(null=True, blank=True)
+    fulfilled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.CharField(max_length=120, blank=True, default="")
+
+    class Meta:
+        ordering = ["delivery_at", "created_at"]
+        indexes = [
+            models.Index(fields=["status", "delivery_at"]),
+            models.Index(fields=["phone"]),
+        ]
+
+    def __str__(self) -> str:
+        return self.reference
+
+    @property
+    def outstanding(self):
+        """What is still owed: an edit that raised the price of a paid order."""
+        return max(self.total - self.paid_amount, 0) if self.status != "draft" else self.total
+
+
+class CsSlip(models.Model):
+    """A transfer slip attached to a CS order: the photo CS uploads as proof of
+    a bank transfer.  Stored like a stock document's photos — JPEG bytes,
+    downscaled and stripped of EXIF by ``images.compress_attachment``."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    cs_order = models.ForeignKey(CsOrder, on_delete=models.CASCADE, related_name="slips")
+    data = models.BinaryField()
+    width = models.PositiveIntegerField(default=0)
+    height = models.PositiveIntegerField(default=0)
+    uploaded_by_name = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
