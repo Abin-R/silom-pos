@@ -319,3 +319,21 @@ LOGGING = {
         },
     },
 }
+
+# ── Customer-service orders (bravepos/cs_orders.py) ──────────────────────────
+# Lalamove quotes for CS deliveries: secrets in env, the dispatch point (BIO
+# HOUSE) here.  Quotes are refused with a clear message when the keys are unset.
+LALAMOVE_API_KEY = os.environ.get('LALAMOVE_API_KEY', '')
+LALAMOVE_API_SECRET = os.environ.get('LALAMOVE_API_SECRET', '')
+LALAMOVE_BASE_URL = os.environ.get('LALAMOVE_BASE_URL', 'https://rest.lalamove.com')
+CS_DISPATCH_LAT = '13.7372332'
+CS_DISPATCH_LNG = '100.5713647'
+CS_DISPATCH_ADDRESS = 'Biohouse, 55 ซ. สุขุมวิท 39 แขวงคลองตันเหนือ เขตวัฒนา กรุงเทพมหานคร 10110'
+# Where a CS transfer is paid: the company PromptPay (QR in the summary) and
+# K-Bank account.  Not secrets — they are sent to every transfer customer.
+CS_PROMPTPAY_ID = '0105563083534'
+CS_BANK_NAME = 'K-Bank'
+CS_BANK_ACCOUNT_NAME = 'Brave Brand Co. Ltd.'
+CS_BANK_ACCOUNT_NUMBER = '070-8-50990-6'
+# The browser key for the take-order page's address search and map pin.
+GOOGLE_MAPS_BROWSER_KEY = os.environ.get('GOOGLE_MAPS_BROWSER_KEY', '')

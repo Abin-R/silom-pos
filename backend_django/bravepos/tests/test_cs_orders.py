@@ -137,12 +137,13 @@ class PlacingTests(CsOrderTestCase):
         self.assertEqual((placed.order.payment_method, placed.order.beam_charge_id),
                          ("Beam QR", "ch_1"))
 
-    def test_a_part_payment_does_not_place_it(self):
+    def test_a_part_payment_is_kept_but_does_not_place_it(self):
         cs = self.draft(payment_method="beam_qr")
-        with self.assertRaises(CsOrderError):
-            cs_orders.record_beam_payment(cs, Decimal("10"))
-        cs.refresh_from_db()
-        self.assertEqual(cs.status, "draft")
+        cs = cs_orders.record_beam_payment(cs, Decimal("10"))
+        self.assertEqual((cs.status, cs.paid_amount), ("draft", Decimal("10")))
+        self.assertEqual(cs.outstanding, cs.total - 10)
+        cs = cs_orders.record_beam_payment(cs, cs.outstanding)
+        self.assertEqual(cs.status, "placed")
 
     def test_a_placed_order_is_not_placed_twice(self):
         cs = cs_orders.place(self.draft(), self.agent)

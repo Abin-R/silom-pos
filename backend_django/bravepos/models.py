@@ -3026,8 +3026,9 @@ class CsOrder(models.Model):
 
     @property
     def outstanding(self):
-        """What is still owed: an edit that raised the price of a paid order."""
-        return max(self.total - self.paid_amount, 0) if self.status != "draft" else self.total
+        """What is still owed: the whole total (less any part payment) on a
+        draft, or what an edit that raised the price added on a placed order."""
+        return max(self.total - self.paid_amount, 0)
 
 
 class CsSlip(models.Model):
