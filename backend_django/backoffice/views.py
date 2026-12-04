@@ -6505,6 +6505,8 @@ def _apply_branch_form(b: Branch, post, user=None) -> Branch:
     b.active = post.get("active") == "on"
     # Always rendered next to "Branch active", so absent means unticked.
     b.is_test = post.get("is_test") == "on"
+    # Rendered beside "Test branch", so absent means unticked too.
+    b.is_cs = post.get("is_cs") == "on"
     # The "High volume branch" box.  This form always renders it, so an absent
     # field really does mean unticked.  It is the same flag that gates the menu,
     # the QR and the till's print poller, so unticking closes self-order here.

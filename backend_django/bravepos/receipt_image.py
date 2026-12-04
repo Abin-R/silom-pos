@@ -66,6 +66,7 @@ ORDER_TYPE_LABELS = {
     'counter': 'เคาน์เตอร์ / Counter Order',
     'self_order': 'สั่งเอง / Self Order',
     'delivery': 'เดลิเวอรี / Delivery',
+    'cs': 'สั่งผ่านแอดมิน / CS Order',
 }
 
 # A line can't start with a vowel that follows its consonant, and can't end on

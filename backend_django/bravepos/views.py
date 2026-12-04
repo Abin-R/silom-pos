@@ -2007,6 +2007,7 @@ CHANNEL_LABELS = {
     'delivery': 'Delivery',
     'self_order': 'Self Order',
     'other': 'Other',
+    'cs': 'CS order',
 }
 
 
