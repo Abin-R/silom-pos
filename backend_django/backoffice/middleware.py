@@ -186,6 +186,7 @@ CS_WRITE_URL_NAMES = frozenset({
     "cs_driver_new", "cs_driver_edit",
     "cs_delivery_quote", "cs_order_create", "cs_order_detail", "cs_order_place",
     "cs_order_cancel", "cs_order_fulfil", "cs_order_beam_link", "cs_order_slip_upload",
+    "cs_order_reprint",
 })
 CS_URL_NAMES = CS_WRITE_URL_NAMES | frozenset({
     "login", "app_css", "favicon", "apple_touch_icon", "product_image",

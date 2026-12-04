@@ -55,6 +55,7 @@ urlpatterns = [
     path("cs/api/orders/<uuid:order_id>/place", cs_views.order_place, name="cs_order_place"),
     path("cs/api/orders/<uuid:order_id>/cancel", cs_views.order_cancel, name="cs_order_cancel"),
     path("cs/api/orders/<uuid:order_id>/fulfil", cs_views.order_fulfil, name="cs_order_fulfil"),
+    path("cs/api/orders/<uuid:order_id>/reprint", cs_views.order_reprint, name="cs_order_reprint"),
     path("cs/api/orders/<uuid:order_id>/beam-link", cs_views.order_beam_link, name="cs_order_beam_link"),
     path("cs/api/orders/<uuid:order_id>/slips", cs_views.order_slip_upload, name="cs_order_slip_upload"),
     path("cs/api/orders/<uuid:order_id>/slips/<uuid:slip_id>.jpg", cs_views.order_slip_image,

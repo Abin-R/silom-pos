@@ -92,6 +92,7 @@ def order_json(cs):
         "customer_note": cs.customer_note, "internal_note": cs.internal_note,
         "tax_invoice": cs.tax_invoice,
         "needs_reprint": cs.needs_reprint,
+        "printed_at": timezone.localtime(cs.printed_at).isoformat() if cs.printed_at else None,
         "placing_errors": cs_orders.placing_errors(cs) if cs.status == "draft" else [],
         "summary": {"th": cs_orders.summary(cs, "th"), "en": cs_orders.summary(cs, "en")},
         "created_by": cs.created_by_name, "updated_by": cs.updated_by_name,
@@ -169,6 +170,7 @@ def _action(fn):
 order_place = _action(cs_orders.place)
 order_cancel = _action(cs_orders.cancel)
 order_fulfil = _action(cs_orders.fulfil)
+order_reprint = _action(cs_orders.request_reprint)
 
 
 @login_required
