@@ -23,6 +23,7 @@ Order sources and tags are fixed here, not edited anywhere: they are labels
 """
 from __future__ import annotations
 
+import json
 import logging
 from decimal import Decimal, InvalidOperation
 
@@ -394,6 +395,14 @@ def place(cs, staff, *, gateway_ids=None, paid=None):
         return cs
 
 
+def _sale_snapshot(cs):
+    """What the rung-up sale is made of; if this is unchanged, so is the bill."""
+    return (json.dumps(cs.items, sort_keys=True, default=str), Decimal(cs.delivery_fee or 0),
+            Decimal(cs.extra_charge or 0), Decimal(cs.extra_discount or 0),
+            Decimal(cs.reward_discount or 0), Decimal(cs.goods_total or 0), Decimal(cs.total or 0),
+            cs.payment_method, cs.customer_id, cs.customer_name)
+
+
 def edit_placed(cs, data, staff):
     """Change a paid order: void its sale and ring up the corrected one.  A
     higher price leaves the difference outstanding; the kitchen gets a new slip."""
@@ -402,20 +411,46 @@ def edit_placed(cs, data, staff):
         if cs.status != "placed":
             raise CsOrderError(f"Only a placed order is edited; {cs.reference} is "
                                f"{cs.get_status_display().lower()}.")
+        before = _sale_snapshot(cs)
         _apply(cs, data)
         errors = placing_errors(cs)
         if errors:
             raise CsOrderError(errors)
         _link_customer(cs)
+        price(cs)
         old = cs.order
-        if old is not None:
-            _void_sale(old, staff, f"{cs.reference} edited")
-            cs.sale_history = list(cs.sale_history or []) + [old.order_number]
-        cs.order = _ring_sale(cs, staff)
+        # Only re-ring when the sale itself would differ.  Moving the time, the
+        # address, the driver or a note leaves the bill (and PEAK) alone.
+        if old is None or _sale_snapshot(cs) != before:
+            if old is not None:
+                _void_sale(old, staff, f"{cs.reference} edited")
+                cs.sale_history = list(cs.sale_history or []) + [old.order_number]
+            cs.order = _ring_sale(cs, staff)
         cs.needs_reprint = cs.printed_at is not None
         cs.updated_by_name = getattr(staff, "name", "") or cs.updated_by_name
         cs.save()
         return cs
+
+
+def assign_driver(order_ids, driver, staff):
+    """Give ``driver`` (or nobody, if None) to several delivery orders at once.
+    Only the driver changes: no sale is touched.  Returns ``(assigned,
+    skipped)``: the references done and, for the rest, why not."""
+    if driver is not None and not driver.active:
+        raise CsOrderError(f"{driver.name} is switched off.")
+    assigned, skipped = [], []
+    with transaction.atomic():
+        for cs in CsOrder.objects.select_for_update().filter(pk__in=list(order_ids)).order_by("reference"):
+            if cs.status == "cancelled":
+                skipped.append(f"{cs.reference} is cancelled")
+            elif not cs.is_delivery:
+                skipped.append(f"{cs.reference} is a pickup")
+            else:
+                cs.driver = driver
+                cs.updated_by_name = getattr(staff, "name", "") or cs.updated_by_name
+                cs.save(update_fields=["driver", "updated_by_name", "updated_at"])
+                assigned.append(cs.reference)
+    return assigned, skipped
 
 
 def cancel(cs, staff):
