@@ -33,6 +33,7 @@ from django.db.models.functions import Coalesce, Length, TruncDate
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 
 from bravepos.models import (
     AppRelease,
@@ -4088,6 +4089,7 @@ def product_detail(request, product_id):
         "mode": "edit",
         "window_rows": window_rows,
         "addon_tab": _product_addon_tab(product, product.branch or branch, request),
+        "channel_tab": _product_channel_tab(product),
         "schedule": sale_windows.status(product.sale_windows.all()),
         "schedule_returns": bool(sale_windows.next_launch(
             product.sale_windows.all(), sale_windows.today())),
@@ -4242,6 +4244,46 @@ def product_new(request):
         "qs": _filter_qs(request),
     }
     return render(request, "backoffice/product_form.html", context)
+
+
+def _product_channel_tab(product):
+    """The Sales channels tab: a Grab tick per Grab-linked branch, one TikTok
+    tick, and what has been sent so far (bravepos.channels)."""
+    from bravepos import channels
+    listings = list(channels.listings_for(product))
+    grab_done = {str(l.product.branch_id): l for l in listings if l.channel == "grab"}
+    tiktok = next((l for l in listings if l.channel == "tiktok"), None)
+    return {
+        "grab": [{"branch": b, "listing": grab_done.get(str(b.id))} for b in channels.grab_branches()],
+        "tiktok": tiktok,
+        "listings": listings,
+    }
+
+
+@login_required
+@require_POST
+def product_channels(request, product_id):
+    """Queue the ticked channels (or retry one) and come back to the tab."""
+    from bravepos import channels
+    from bravepos.models import ChannelListing
+    product = get_object_or_404(Product, id=product_id)
+    back = reverse("backoffice:product_detail", args=[product.id]) + "#channels"
+    retry_id = request.POST.get("retry")
+    if retry_id:
+        listing = get_object_or_404(ChannelListing, id=retry_id)
+        if channels.retry(listing, request.user):
+            messages.success(request, f"{listing.get_channel_display()} will be tried again within a minute.")
+        return redirect(back)
+    queued, problems = channels.request(
+        product, request.POST.getlist("grab_branch"), bool(request.POST.get("tiktok")), request.user)
+    if queued:
+        messages.success(request, "Sending to " + ", ".join(queued)
+                         + " within a minute. The result shows on this tab.")
+    for problem in problems:
+        messages.error(request, problem)
+    if not queued and not problems:
+        messages.error(request, "Tick at least one channel.")
+    return redirect(back)
 
 
 def _product_addon_tab(product, branch, request):
