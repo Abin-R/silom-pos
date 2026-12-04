@@ -33,7 +33,7 @@ from django.utils import timezone
 
 from . import customers
 from .gateways import BEAM_CARD_METHOD, BEAM_QR_METHOD, compute_order_charges, get_shop_settings
-from .models import AddOn, Branch, CsOrder, CsSlip, Customer, Order, Product
+from .models import AddOn, Branch, CsOrder, CsSlip, Customer, Order, Product, Staff
 from .orders import create_order_from_items, return_bill_stock
 from .peak import flag_branch_day_for_reissue
 
@@ -261,7 +261,9 @@ def placing_errors(cs):
     if cs.is_delivery:
         if not cs.address:
             errors.append("A delivery needs an address.")
-        if cs.lat is None or cs.lng is None:
+        # A marketplace order is shipped by its carrier from the address
+        # alone (TikTok: Inter Express); the pin is for Lalamove quotes.
+        if (cs.lat is None or cs.lng is None) and not cs.channel_order_id:
             errors.append("A delivery needs its map pin.")
     if cs.source != "shop" and cs.delivery_at is None:
         errors.append("Choose the delivery or pickup date and time.")
@@ -270,7 +272,8 @@ def placing_errors(cs):
         if items_subtotal(cs.items) < Decimal(str(reward["min_order_amount"])):
             errors.append(f"The reward \u201c{reward.get('title', '')}\u201d needs an order of at least "
                           f"\u0e3f{reward['min_order_amount']}.")
-    if cs.payment_method == "transfer" and not (cs.pk and cs.slips.exists()):
+    # A marketplace order was paid to the marketplace: there is no slip.
+    if cs.payment_method == "transfer" and not cs.channel_order_id and not (cs.pk and cs.slips.exists()):
         errors.append("A transfer needs its payment slip.")
     return errors
 
@@ -362,7 +365,8 @@ def _void_sale(order, staff, reason):
         order = Order.objects.select_for_update().get(pk=order.pk)
         if order.status == "cancel":
             return order
-        return_bill_stock(order, staff)
+        # A stock movement can only name a real account; an import has none.
+        return_bill_stock(order, staff if isinstance(staff, Staff) else None)
         order.status = "cancel"
         order.cancel_type = "void"
         order.stock_returned = True
