@@ -16,9 +16,10 @@ step can be run again: what is already there is skipped.
   product and to a variant (its leftover test variants), the product wins.
 * **orders** — paid orders not yet delivered become CS orders, **placed but
   without a BravePOS sale** (decided 2026-12-04): Shopster already receipted
-  them at PEAK and gave CRM points, so a sale here would bill them twice.
-  Their products and price cannot change in BravePOS (``cs_orders.
-  sale_elsewhere``).  A slip Shopster already printed is not printed again.
+  them at PEAK and gave CRM points, so a sale here would bill them twice.  They
+  are edited like any order; the first change to the bill, or a cancel, voids
+  Shopster's PEAK receipt and CRM order and bills it here instead
+  (``cs_orders.take_over``).  A slip Shopster already printed is not printed again.
   A TikTok order keeps its TikTok number, so the TikTok importer does not make
   it a second time.
 
@@ -100,7 +101,8 @@ def read_open_orders(since):
                o.payment_method, o.order_source_id, o.order_source_name, o.order_source_url, o.note,
                o.note_internal, o.shipping_price, o.total_price, o.additional_charges,
                o.additional_charges_reason, o.printed, o.tiktok_shop_order_number, o.created_at,
-               o.transaction_datetime, o.cart_chat, d.name AS driver, l.name AS location,
+               o.transaction_datetime, o.cart_chat, o.peak_response, o.reggu_response,
+               d.name AS driver, l.name AS location,
                sl.full_name AS agent, o.staff_username,
                ARRAY(SELECT ordertag_id FROM instamator_app_order_tags t WHERE t.order_id = o.id) AS tag_ids
         FROM instamator_app_order o
@@ -215,6 +217,30 @@ def _coords(text):
         return None, None
 
 
+def _billing(row):
+    """What Shopster billed the order with, for ``cs_orders.take_over``."""
+    def as_dict(value):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return {}
+        return value if isinstance(value, dict) else {}
+    peak, reggu = as_dict(row.get("peak_response")), as_dict(row.get("reggu_response"))
+    billing = {}
+    receipt = peak.get("receipt") if isinstance(peak.get("receipt"), dict) else {}
+    if receipt.get("code"):
+        billing["peak_receipt_code"] = receipt["code"]
+    elif peak and not set(row.get("tag_ids") or []) & {8, 9}:
+        # Something was sent to PEAK but no receipt was recorded: voiding
+        # cannot be done safely from here.
+        billing["unknown"] = True
+    # Only the CRM's own orders (marked "crm"), not Reggu's from before it.
+    if reggu.get("order_id") and reggu.get("system") == "crm":
+        billing["crm_order_id"] = reggu["order_id"]
+    return billing
+
+
 def _chat_link(url):
     url = (url or "").strip()
     return "" if not url or "shopster.ai" in url else url[:500]
@@ -301,7 +327,7 @@ def _open_order(cs, row, lines, pickup_default):
     source = SOURCES.get(row.get("order_source_id"), "")
     internal = (row.get("note_internal") or "").strip()
     cs_order = CsOrder(
-        branch=cs, status="placed", shopster_order_id=row["id"],
+        branch=cs, status="placed", shopster_order_id=row["id"], shopster_billing=_billing(row),
         channel_order_id=(row.get("tiktok_shop_order_number") or "").strip(),
         customer_name=(row.get("name") or "").strip()[:200],
         phone=customers.to_e164(row.get("billing_phone") or "") or "",

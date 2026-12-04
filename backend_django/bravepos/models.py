@@ -2957,6 +2957,10 @@ class CsOrder(models.Model):
     # it has no BravePOS sale and its items and price cannot change here
     # (bravepos.shopster_import, decided 2026-12-04).
     shopster_order_id = models.PositiveIntegerField(null=True, blank=True, unique=True)
+    # What Shopster billed it with: {"peak_receipt_code", "crm_order_id",
+    # "unknown"}.  The first change to its bill (or a cancel) voids these and
+    # bills it here instead ("voided_at" is then set) — cs_orders.take_over.
+    shopster_billing = models.JSONField(default=dict, blank=True)
     branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name="cs_orders")
     status = models.CharField(max_length=12, choices=STATUS_CHOICES, default="draft")
     order = models.OneToOneField(

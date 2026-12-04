@@ -47,7 +47,7 @@ def order_row(**over):
         "cart_chat": [{"items": [{"id": "48000", "itemType": "product", "price": 1200, "quantity": 1},
                                  {"id": "30893", "itemType": "product", "price": 95, "quantity": 2}]}, {}],
         "driver": "Navee Car", "location": "Biohouse ชั้น 2B", "agent": "ploy@chat.test", "staff_username": "ploy",
-        "tag_ids": [2, 1],
+        "tag_ids": [2, 1], "peak_response": {}, "reggu_response": {},
     }
     row.update(over)
     return row
@@ -149,18 +149,81 @@ class OrderTests(ShopsterTestCase):
         self.assertEqual(again["already there"], [328785])
         self.assertEqual(CsOrder.objects.count(), 1)
 
-    def test_details_can_change_but_not_the_bill(self):
-        cs = self.imported()
-        cs = cs_orders.edit_placed(cs, {"address": "2 Sathorn Rd", "driver_id": None}, self.agent)
+    def test_shopsters_billing_is_kept_with_the_order(self):
+        cs = self.imported(peak_response={"receipt": {"id": "r1", "code": "RT-1001"}},
+                           reggu_response={"order_id": 555, "system": "crm"})
+        self.assertEqual(cs.shopster_billing, {"peak_receipt_code": "RT-1001", "crm_order_id": 555})
+        reggu = self.imported(id=2, reggu_response={"order_id": 9, "ok": True})          # a Reggu payload, not ours
+        self.assertEqual(reggu.shopster_billing, {})
+        odd = self.imported(id=3, peak_response={"queue": "q1"})
+        self.assertEqual(odd.shopster_billing, {"unknown": True})
+        no_receipt = self.imported(id=4, peak_response={"queue": "q1"}, tag_ids=[9])
+        self.assertEqual(no_receipt.shopster_billing, {})
+
+    def billed(self):
+        return self.imported(peak_response={"receipt": {"id": "r1", "code": "RT-1001"}},
+                             reggu_response={"order_id": 555, "system": "crm"})
+
+    @mock.patch("bravepos.crm.void_order")
+    @mock.patch("bravepos.peak.void_receipt")
+    def test_changing_delivery_details_keeps_shopsters_bill(self, void_receipt, void_order):
+        cs = cs_orders.edit_placed(self.billed(), {"address": "2 Sathorn Rd", "driver_id": None}, self.agent)
         self.assertEqual((cs.address, cs.driver), ("2 Sathorn Rd", None))
+        void_receipt.assert_not_called()
+        void_order.assert_not_called()
         self.assertFalse(Order.objects.exists())
-        with self.assertRaisesMessage(cs_orders.CsOrderError, "was paid in Shopster"):
+        self.assertTrue(cs_orders.sale_elsewhere(cs))
+
+    @mock.patch("bravepos.crm.void_order")
+    @mock.patch("bravepos.peak.void_receipt")
+    def test_changing_the_products_moves_the_bill_to_bravepos(self, void_receipt, void_order):
+        cs = cs_orders.edit_placed(self.billed(), {"items": [
+            {"product_id": str(self.cake.id), "qty": 1}, {"product_id": str(self.cookie.id), "qty": 4}]}, self.agent)
+        void_receipt.assert_called_once_with("RT-1001")
+        self.assertEqual(void_order.call_args.args[0], 555)
+        self.assertFalse(cs_orders.sale_elsewhere(cs))
+        self.assertIsNotNone(cs.order)
+        self.assertEqual(cs.order.status, "completed")
+        # It was paid 1300 in Shopster; the new bill is 1200 + 380 + 120 − 210 = 1490.
+        self.assertEqual((cs.paid_amount, cs.total, cs.outstanding),
+                         (Decimal("1300.00"), Decimal("1490.00"), Decimal("190.00")))
+        # From here it is an ordinary order: the next edit re-rings, nothing more is voided.
+        cs = cs_orders.edit_placed(cs, {"delivery_fee": "150"}, self.agent)
+        void_receipt.assert_called_once()
+        self.assertEqual(len(cs.sale_history), 1)
+
+    @mock.patch("bravepos.peak.void_receipt")
+    def test_if_peak_will_not_void_nothing_changes(self, void_receipt):
+        from bravepos.peak import PeakVoidFailed
+        void_receipt.side_effect = PeakVoidFailed("resCode 500")
+        cs = self.billed()
+        with self.assertRaisesMessage(cs_orders.CsOrderError, "Could not void Shopster's PEAK receipt RT-1001"):
+            cs_orders.edit_placed(cs, {"items": [{"product_id": str(self.cookie.id), "qty": 1}]}, self.agent)
+        cs.refresh_from_db()
+        self.assertTrue(cs_orders.sale_elsewhere(cs))
+        self.assertEqual(len(cs.items), 2)
+        self.assertFalse(Order.objects.exists())
+
+    def test_an_order_whose_receipt_is_unknown_is_not_taken_over(self):
+        cs = self.imported(peak_response={"queue": "q1"})
+        with self.assertRaisesMessage(cs_orders.CsOrderError, "was never recorded"):
             cs_orders.edit_placed(cs, {"items": [{"product_id": str(self.cookie.id), "qty": 1}]}, self.agent)
 
-    def test_cancelling_one_rings_nothing_back(self):
-        cs = cs_orders.cancel(self.imported(), self.agent)
+    @mock.patch("bravepos.crm.void_order")
+    @mock.patch("bravepos.peak.void_receipt")
+    def test_cancelling_voids_shopsters_bill(self, void_receipt, void_order):
+        cs = cs_orders.cancel(self.billed(), self.agent)
         self.assertEqual(cs.status, "cancelled")
+        void_receipt.assert_called_once_with("RT-1001")
+        void_order.assert_called_once()
         self.assertFalse(Order.objects.exists())
+
+    @mock.patch("bravepos.crm.void_order", side_effect=Exception("CRM down"))
+    @mock.patch("bravepos.peak.void_receipt")
+    def test_a_crm_failure_does_not_block_and_is_noted(self, void_receipt, void_order):
+        cs = cs_orders.cancel(self.billed(), self.agent)
+        self.assertEqual(cs.status, "cancelled")
+        self.assertIn("CRM down", CsOrder.objects.get(pk=cs.pk).shopster_billing["crm_void_failed"])
 
     def test_shopsters_own_page_links_are_dropped_and_source_names_kept(self):
         cs = self.imported(order_source_id=1604, order_source_name="NAMTAN (Silom Addict)",
