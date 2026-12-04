@@ -2213,6 +2213,10 @@ class ConsolidatedReceipt(models.Model):
         "Branch", on_delete=models.CASCADE, related_name="consolidated_receipts",
     )
     date = models.DateField(db_index=True)
+    # "" for a retail branch: one receipt a day.  The CS branch files one per
+    # channel (a source code, "internal", or "hr" for the monthly HR receipt
+    # dated the month's last day) — see bravepos.cs_peak.
+    channel = models.CharField(max_length=24, blank=True, default="")
     peak_queue_id = models.CharField(max_length=128, blank=True, default="")
     response = models.JSONField(null=True, blank=True)
     needs_reissue = models.BooleanField(default=False)
@@ -2227,10 +2231,11 @@ class ConsolidatedReceipt(models.Model):
 
     class Meta:
         ordering = ["-date"]
-        unique_together = [("branch", "date")]
+        unique_together = [("branch", "date", "channel")]
 
     def __str__(self):
-        return f"{self.date} {self.branch_id} ({self.peak_code or 'pending'})"
+        channel = f" {self.channel}" if self.channel else ""
+        return f"{self.date} {self.branch_id}{channel} ({self.peak_code or 'pending'})"
 
     @property
     def peak_code(self) -> str:

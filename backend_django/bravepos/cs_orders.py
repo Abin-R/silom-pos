@@ -400,7 +400,10 @@ def _sale_snapshot(cs):
     return (json.dumps(cs.items, sort_keys=True, default=str), Decimal(cs.delivery_fee or 0),
             Decimal(cs.extra_charge or 0), Decimal(cs.extra_discount or 0),
             Decimal(cs.reward_discount or 0), Decimal(cs.goods_total or 0), Decimal(cs.total or 0),
-            cs.payment_method, cs.customer_id, cs.customer_name)
+            cs.payment_method, cs.customer_id, cs.customer_name,
+            # Which PEAK receipt files the sale (bravepos.cs_peak): re-ringing
+            # voids the old sale, which flags the receipt it was filed on.
+            cs.source, sorted(cs.tags or ()))
 
 
 def edit_placed(cs, data, staff):

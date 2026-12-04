@@ -215,13 +215,12 @@ def create_consolidation_contact(name: str = CONSOLIDATION_CONTACT_NAME) -> str:
 
 
 def _payment_method(account_code: str, amount: float) -> dict:
-    """Per-branch Peak payment method.  A branch left on the default "BSV003"
-    is sent as Peak's generic payment-method ``code``; a branch configured
-    with a real chart-of-accounts code (e.g. "113105") is sent as an
-    ``accountCode`` instead."""
+    """A Peak payment.  Peak's own payment-method codes (letters then digits:
+    "BSV003" the bank, "CSH001" cash) are sent as a ``code``; a
+    chart-of-accounts number (e.g. "113105") as an ``accountCode``."""
     code = (account_code or "BSV003").strip() or "BSV003"
-    if code == "BSV003":
-        return {"code": "BSV003", "amount": amount}
+    if code[:1].isalpha():
+        return {"code": code, "amount": amount}
     return {"accountCode": code, "amount": amount}
 
 
@@ -250,12 +249,15 @@ def flag_branch_day_for_reissue(order: Order) -> bool:
     consolidated correctly the first time, because the consolidation reads the
     orders as they stand when it runs.
     """
-    if not order.branch_id or not order.created_at:
+    from .cs_peak import receipt_slot
+    slot = receipt_slot(order)
+    if slot is None:
+        # No date, no branch, or a CS sale that is never filed to Peak.
         return False
-    day = djtz.localtime(order.created_at).date()
+    day, channel = slot
     return bool(
         ConsolidatedReceipt.objects
-        .filter(branch_id=order.branch_id, date=day)
+        .filter(branch_id=order.branch_id, date=day, channel=channel)
         # No queue id means nothing was ever filed for this branch-day, so
         # there is no stale document to correct.
         .exclude(peak_queue_id="")
@@ -316,11 +318,18 @@ def ensure_consolidated_product_codes(rows: list[dict]) -> dict[str, str]:
     happens after a product delete, and the cost is a duplicate entry in
     Peak's catalogue, never a duplicated sale.
     """
+    from .cs_peak import FIXED_PEAK_PRODUCTS
     ids = {r["product_id"] for r in rows if r["product_id"]}
     codes: dict[str, str] = {
         str(m.product_id): m.peak_code
         for m in PeakProductMap.objects.filter(product_id__in=ids)
     }
+    # Lines with a standing Peak product (the CS delivery fee and extra
+    # charge), so they don't add a new Peak product every night.
+    codes.update({
+        key: code for key, code in FIXED_PEAK_PRODUCTS.items()
+        if any(not r["product_id"] and f"name:{r['name']}" == key for r in rows)
+    })
 
     # Deduplicate first: the same product appears once per price it sold at.
     to_create: dict[str, str] = {}
@@ -398,7 +407,7 @@ def build_consolidated_receipt(
             "price": r["unit_price"],
             "discount": 0,
             "vatType": 3,
-            "accountCode": "410107",
+            "accountCode": r.get("account_code") or "410107",
         }
         for r in rows
     ]
@@ -416,26 +425,39 @@ def build_consolidated_receipt(
 
     branch_name = branch_payload["branch_name"]
     branch_id = branch_payload["branch_id"]
-    payment_method = _payment_method(
-        branch_payload["peak_account_code"], float(amount),
-    )
+    channel = branch_payload.get("channel") or ""
+    # A retail branch pays the whole day into its one account.  The CS
+    # branch's receipts carry the split themselves (Beam, bank, cash, an
+    # expense account), and the parts add up to the amount.
+    split = branch_payload.get("peak_payments")
+    if split:
+        if sum(Decimal(str(p["amount"])) for p in split) != amount:
+            raise ValueError(f"payments {split!r} do not add up to {amount}")
+        methods = [_payment_method(p["account"], float(p["amount"])) for p in split]
+    else:
+        methods = [_payment_method(branch_payload["peak_account_code"], float(amount))]
+
+    label = f"-{branch_payload.get('channel_label') or channel}" if channel else ""
+    tags = [
+        f"Brave POS consolidated receipt {issued_date}",
+        f"branch_name:{branch_name}",
+        f"branch_id:{branch_id}",
+    ]
+    if channel:
+        tags.append(f"channel:{channel}")
 
     return {
         "contact": {"id": contact_id},
         "issuedDate": issued_date,
         "discountTotal": float(discount_total),
         "taxStatus": 1,
-        "remark": f"{issued_date}-{branch_name}({branch_id})",
-        "tags": [
-            f"Brave POS consolidated receipt {issued_date}",
-            f"branch_name:{branch_name}",
-            f"branch_id:{branch_id}",
-        ],
+        "remark": f"{issued_date}-{branch_name}({branch_id}){label}",
+        "tags": tags,
         "isTaxInvoice": 1,
         "products": products,
         "paidPayments": {
             "paymentDate": issued_date,
-            "payments": [{**payment_method, "paymentMethod": payment_method}],
+            "payments": [{**m, "paymentMethod": m} for m in methods],
         },
     }
 
@@ -506,7 +528,8 @@ def issue_consolidated_receipt(day, branch, branch_payload: dict,
     record of what has been billed, so a second run polls or no-ops instead of
     enqueuing a second receipt for the same sales.
     """
-    cr = ConsolidatedReceipt.objects.filter(branch=branch, date=day).first()
+    channel = branch_payload.get("channel") or ""
+    cr = ConsolidatedReceipt.objects.filter(branch=branch, date=day, channel=channel).first()
 
     if cr and cr.peak_code and not reissue:
         return cr, "already-issued"
@@ -540,7 +563,7 @@ def issue_consolidated_receipt(day, branch, branch_payload: dict,
         raise RuntimeError(f"Peak did not return a queueId: {resp!r}")
 
     with transaction.atomic():
-        cr, _ = ConsolidatedReceipt.objects.get_or_create(branch=branch, date=day)
+        cr, _ = ConsolidatedReceipt.objects.get_or_create(branch=branch, date=day, channel=channel)
         cr.peak_queue_id = queue_id
         cr.needs_reissue = False
         # response deliberately left alone until the poll confirms — see
