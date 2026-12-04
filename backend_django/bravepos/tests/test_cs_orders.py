@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from bravepos import cs_orders
 from bravepos.cs_orders import CsOrderError
-from bravepos.models import AddOn, Branch, CsOrder, Customer, Order, Product, StockMovement
+from bravepos.models import AddOn, Branch, CsOrder, CsSlip, Customer, Order, Product, StockMovement
 from bravepos.tests.test_user_management_and_audit import make_user
 
 
@@ -46,8 +46,7 @@ class CsOrderTestCase(TestCase):
         data.update(over)
         cs = cs_orders.save_draft(data, self.agent)
         if cs.payment_method == "transfer":
-            cs.slips = ["https://example.com/slip.jpg"]
-            cs.save(update_fields=["slips"])
+            CsSlip.objects.create(cs_order=cs, data=b"jpeg")
         return cs
 
 
@@ -203,3 +202,22 @@ class NoCsBranchTests(TestCase):
         with self.assertRaises(CsOrderError) as raised:
             cs_orders.save_draft({}, None)
         self.assertIn("CS team branch", str(raised.exception))
+
+
+class SlipTests(CsOrderTestCase):
+    def test_a_slip_photo_is_kept_downscaled_with_the_order(self):
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (3000, 2000), "white").save(buf, "PNG")
+        buf.seek(0)
+        cs = self.draft(payment_method="cash")
+        slip = cs_orders.add_slip(cs, buf, self.agent)
+        self.assertEqual((slip.width, slip.height), (1600, 1067))
+        self.assertTrue(bytes(slip.data).startswith(b"\xff\xd8"))   # JPEG
+
+    def test_something_that_is_not_an_image_is_refused(self):
+        import io
+        from bravepos import images
+        with self.assertRaises(images.InvalidImage):
+            cs_orders.add_slip(self.draft(), io.BytesIO(b"not an image"), self.agent)

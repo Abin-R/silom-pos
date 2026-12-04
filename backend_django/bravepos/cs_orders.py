@@ -14,6 +14,7 @@ consolidation and loyalty all see it the way they see any sale.
   ``sale_history``.  If the price went up, the difference is outstanding and is
   paid with a top-up Beam link; the kitchen does not wait for it.
 * **Cancelled**: the sale is voided.  Money back is handled by hand.
+* **Transfer slips** are photos kept with the order (:func:`add_slip`).
 * **Prices are the server's.**  Every save re-reads the CS branch's own product
   and add-on prices; what the page sends is only which products and how many.
 
@@ -30,7 +31,7 @@ from django.utils import timezone
 
 from . import customers
 from .gateways import BEAM_CARD_METHOD, BEAM_QR_METHOD, compute_order_charges, get_shop_settings
-from .models import AddOn, Branch, CsOrder, Customer, Order, Product
+from .models import AddOn, Branch, CsOrder, CsSlip, Customer, Order, Product
 from .orders import create_order_from_items, return_bill_stock
 from .peak import flag_branch_day_for_reissue
 
@@ -237,7 +238,7 @@ def placing_errors(cs):
             errors.append("A delivery needs its map pin.")
     if cs.source != "shop" and cs.delivery_at is None:
         errors.append("Choose the delivery or pickup date and time.")
-    if cs.payment_method == "transfer" and not cs.slips:
+    if cs.payment_method == "transfer" and not (cs.pk and cs.slips.exists()):
         errors.append("A transfer needs its payment slip.")
     return errors
 
@@ -429,3 +430,12 @@ def record_beam_payment(cs, amount, *, charge_id="", link_id="", staff=None):
         cs.paid_amount += amount
         cs.save(update_fields=["paid_amount", "updated_at"])
         return cs
+
+
+def add_slip(cs, fileobj, staff):
+    """Keep a transfer slip photo with the order.  Raises ``images.InvalidImage``
+    for anything that is not a readable image."""
+    from . import images
+    data, width, height = images.compress_attachment(fileobj)
+    return CsSlip.objects.create(cs_order=cs, data=data, width=width, height=height,
+                                 uploaded_by_name=getattr(staff, "name", "") or "")

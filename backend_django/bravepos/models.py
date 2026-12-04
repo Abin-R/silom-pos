@@ -2990,8 +2990,6 @@ class CsOrder(models.Model):
     payment_method = models.CharField(max_length=12, choices=PAYMENT_CHOICES, default="beam_qr")
     # Beam payment links made for this order, newest last: {id, url, amount, status}.
     beam_links = models.JSONField(default=list, blank=True)
-    # Transfer slips (image URLs).
-    slips = models.JSONField(default=list, blank=True)
     paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
 
     customer_note = models.TextField(blank=True, default="")
@@ -3030,3 +3028,19 @@ class CsOrder(models.Model):
     def outstanding(self):
         """What is still owed: an edit that raised the price of a paid order."""
         return max(self.total - self.paid_amount, 0) if self.status != "draft" else self.total
+
+
+class CsSlip(models.Model):
+    """A transfer slip attached to a CS order: the photo CS uploads as proof of
+    a bank transfer.  Stored like a stock document's photos — JPEG bytes,
+    downscaled and stripped of EXIF by ``images.compress_attachment``."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    cs_order = models.ForeignKey(CsOrder, on_delete=models.CASCADE, related_name="slips")
+    data = models.BinaryField()
+    width = models.PositiveIntegerField(default=0)
+    height = models.PositiveIntegerField(default=0)
+    uploaded_by_name = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
