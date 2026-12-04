@@ -90,6 +90,10 @@ VIEWER_LINK_TIMEOUT = 6.0
 # on the test branch — but it is the reason this is a single constant rather
 # than something a caller passes in and can vary.
 POS_SOURCE = "retail"
+# Customer-service orders (the CS branch's take-order page) are online trade,
+# not counter trade — decided 2026-12-02.  Chosen by the order's own source in
+# bravepos.loyalty.record_sale, never by a caller.
+ONLINE_SOURCE = "online"
 
 
 class CrmError(RuntimeError):
@@ -332,7 +336,8 @@ def record_order(*, phone: str, amount: Decimal | str, receipt_id: str,
                  branch_id: int | None = None, staff_name: str = "",
                  reward_ids: list[int] | None = None,
                  notify: bool = True,
-                 amount_before_discount: Decimal | str | None = None) -> dict[str, Any]:
+                 amount_before_discount: Decimal | str | None = None,
+                 source: str = POS_SOURCE) -> dict[str, Any]:
     """File a finished sale against a membership.  Returns the CRM's reply.
 
     ``receipt_id`` is the whole of the retry safety: re-posting one the CRM has
@@ -373,7 +378,7 @@ def record_order(*, phone: str, amount: Decimal | str, receipt_id: str,
         # Sent explicitly rather than left to the CRM's "api" default: a sale
         # rung up at a counter is retail trade, whatever pipe it reached the
         # CRM through.  See POS_SOURCE.
-        "source": POS_SOURCE,
+        "source": source,
     }
     if branch_id is not None:
         body["branch_id"] = int(branch_id)

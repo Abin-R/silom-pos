@@ -369,13 +369,89 @@ def _void_sale(order, staff, reason):
         order.voided_at = timezone.now()
         order.save(update_fields=["status", "cancel_type", "stock_returned", "voided_by", "voided_at"])
     flag_branch_day_for_reissue(order)
+    # Points and any confirmed reward go back once the void is committed.
+    transaction.on_commit(lambda: _reverse_loyalty(order.pk, reason))
     logger.info("CS sale %s voided: %s", order.order_number, reason)
     return order
+
+
+# ── Loyalty (CRM) ───────────────────────────────────────────────────────────
+# As at the till (bravepos.loyalty): the CRM is read-only, one reward per bill,
+# and a loyalty call never costs a sale — filing runs after the commit and
+# never raises.  CS differs in three ways (decided 2026-12-02): points are
+# earned on the goods only (no points on the delivery fee), the sale is filed
+# as "online", and CS's extra discount does not stop a reward (the reward's
+# minimum is checked against the products alone).
+
+def _file_loyalty_on_commit(cs):
+    pk = cs.pk
+    transaction.on_commit(lambda: _file_loyalty(pk))
+
+
+def _file_loyalty(cs_pk):
+    from . import loyalty
+    cs = CsOrder.objects.select_related("order", "branch").filter(pk=cs_pk).first()
+    if cs is None or cs.order is None or cs.order.status == "cancel":
+        return
+    reward = cs.crm_reward if isinstance(cs.crm_reward, dict) else None
+    reward_ids = [int(reward["id"])] if reward and str(reward.get("id", "")).isdigit() else []
+    goods = max(Decimal(cs.order.total or 0) - Decimal(cs.delivery_fee or 0), ZERO)
+    loyalty.record_sale(cs.order, reward_ids, amount=goods,
+                        amount_before_discount=items_subtotal(cs.items))
+
+
+def _reverse_loyalty(order_pk, reason):
+    from . import loyalty
+    order = Order.objects.filter(pk=order_pk).first()
+    if order is not None:
+        loyalty.reverse_sale(order, note=f"CS: {reason}.")
+
+
+def verify_reward(cs):
+    """Check the order's reward with the CRM and take its terms from there.
+
+    The reward on a draft is whatever the take-order page sent when CS ticked
+    it.  Before the customer pays, it must still be waiting to be confirmed
+    (the customer redeemed it in the app and nobody has used it since), and
+    its value and minimum are re-read from the CRM rather than trusted from
+    the page.  Raises :class:`CsOrderError` when it is gone or the CRM cannot
+    be asked."""
+    from types import SimpleNamespace
+
+    from . import crm, loyalty
+    reward = cs.crm_reward if isinstance(cs.crm_reward, dict) else None
+    if not reward:
+        return cs
+    title = reward.get("title") or "the reward"
+    try:
+        panel = loyalty.member_for_customer(cs.branch, SimpleNamespace(phone=cs.phone))
+    except crm.CrmError as exc:
+        raise CsOrderError(f"Could not check {title} with the loyalty system ({exc}). "
+                           f"Try again, or take the reward off the order.")
+    if not panel.get("enabled"):
+        raise CsOrderError("Rewards are not available for this order: the CS branch is not "
+                           "linked to the loyalty system, or the customer has no phone number.")
+    current = next((r for r in panel.get("rewards") or []
+                    if r.get("redeemable") and str(r.get("id")) == str(reward.get("id"))), None)
+    if current is None:
+        raise CsOrderError(f"\u201c{title}\u201d is no longer waiting to be used. The customer has to "
+                           f"redeem it in the app again, or take it off the order.")
+    with transaction.atomic():
+        cs = CsOrder.objects.select_for_update().get(pk=cs.pk)
+        cs.crm_reward = current
+        price(cs)
+        cs.save(update_fields=["crm_reward", "reward_discount", "goods_total", "total", "updated_at"])
+    return cs
 
 
 def place(cs, staff, *, gateway_ids=None, paid=None):
     """Ring up a paid draft.  Transfer and cash are paid the moment they are
     placed; a Beam order is placed by :func:`record_beam_payment`."""
+    if paid is None and cs.payment_method not in BEAM:
+        # Transfer and cash are placed by CS, so a reward the customer no
+        # longer has can still be caught.  A Beam order was checked when its
+        # link was made, and once Beam has the money it is placed regardless.
+        cs = verify_reward(cs)
     with transaction.atomic():
         cs = CsOrder.objects.select_for_update().get(pk=cs.pk)
         if cs.status != "draft":
@@ -392,6 +468,7 @@ def place(cs, staff, *, gateway_ids=None, paid=None):
         cs.paid_amount = cs.total if paid is None else paid
         cs.updated_by_name = getattr(staff, "name", "") or cs.updated_by_name
         cs.save()
+        _file_loyalty_on_commit(cs)
         return cs
 
 
@@ -429,6 +506,7 @@ def edit_placed(cs, data, staff):
                 _void_sale(old, staff, f"{cs.reference} edited")
                 cs.sale_history = list(cs.sale_history or []) + [old.order_number]
             cs.order = _ring_sale(cs, staff)
+            _file_loyalty_on_commit(cs)
         cs.needs_reprint = cs.printed_at is not None
         cs.updated_by_name = getattr(staff, "name", "") or cs.updated_by_name
         cs.save()
@@ -513,6 +591,13 @@ def create_beam_link(cs, staff):
         raise CsOrderError("The payment method is not Beam.")
     if cs.status not in ("draft", "placed"):
         raise CsOrderError(f"{cs.reference} is {cs.get_status_display().lower()}.")
+    if cs.status == "draft":
+        # Paying the link places the order with no one watching, so it has to
+        # be placeable now: a payment that cannot place would never be recorded.
+        cs = verify_reward(cs)
+        errors = placing_errors(cs)
+        if errors:
+            raise CsOrderError(errors)
     amount = cs.outstanding
     if amount <= 0:
         raise CsOrderError("Nothing is owed on this order.")

@@ -38,7 +38,7 @@
 <div class="shell">
   {# ══ RAIL ══════════════════════════════════════════════════════════════ #}
   <nav id="sidebar" class="side">
-    <a class="side-logo" href="{% if user.role == 'logistic' %}{% url 'backoffice:ninja_windows' %}{% elif user.role == 'stock_supervisor' %}{% url 'backoffice:production_request' %}{% else %}{% url 'backoffice:dashboard' %}{% endif %}">
+    <a class="side-logo" href="{% if user.role == 'logistic' %}{% url 'backoffice:ninja_windows' %}{% elif user.role == 'stock_supervisor' %}{% url 'backoffice:production_request' %}{% elif user.role == 'cs' %}{% url 'backoffice:cs_orders' %}{% else %}{% url 'backoffice:dashboard' %}{% endif %}">
       <img class="side-logo-img" src="{% url 'backoffice:apple_touch_icon' %}" alt="">
       <div>
         <b>{{ shop_name|default:"Brave POS" }}</b>
@@ -59,6 +59,14 @@
         <svg><use href="#i-plus"/></svg>Request production</a>
       <a class="nv {% if active == 'production_requests' %}on{% endif %}" href="{% url 'backoffice:production_requests' %}">
         <svg><use href="#i-orders"/></svg>My requests</a>
+      {% elif user.role == 'cs' %}
+      <div class="grp">Customer orders</div>
+      <a class="nv {% if active == 'cs_take_order' %}on{% endif %}" href="{% url 'backoffice:cs_take_order' %}">
+        <svg><use href="#i-plus"/></svg>Take order</a>
+      <a class="nv {% if active == 'cs_orders' %}on{% endif %}" href="{% url 'backoffice:cs_orders' %}">
+        <svg><use href="#i-orders"/></svg>Orders</a>
+      <a class="nv {% if active == 'cs_drivers' %}on{% endif %}" href="{% url 'backoffice:cs_drivers' %}">
+        <svg><use href="#i-truck"/></svg>Drivers</a>
       {% else %}
       <div class="grp">Overview</div>
       <a class="nv {% if active == 'dashboard' %}on{% endif %}" href="{% url 'backoffice:dashboard' %}">
@@ -222,7 +230,7 @@
 
     <div class="side-foot">
       <div class="side-sep"></div>
-      {% if user.role != 'viewer' and user.role != 'packer' and user.role != 'logistic' and user.role != 'stock_supervisor' %}
+      {% if user.role != 'viewer' and user.role != 'packer' and user.role != 'logistic' and user.role != 'stock_supervisor' and user.role != 'cs' %}
       <a class="nv {% if active == 'shop_settings' %}on{% endif %}" href="{% url 'backoffice:shop_settings' %}">
         <svg><use href="#i-cog"/></svg>Settings</a>
       {% endif %}
@@ -231,13 +239,13 @@
           <span class="av">{{ user.name|slice:":1"|default:"?" }}</span>
           <span class="nm">
             <b>{{ user.name|default:user.get_username|default:"Guest" }}</b>
-            <u>{% if user.role == 'admin' %}Admin{% elif user.role == 'viewer' %}Viewer{% elif user.role == 'packer' %}Packer{% elif user.role == 'logistic' %}Logistic{% elif user.role == 'stock_supervisor' %}Stock supervisor{% elif user.role == 'cashier' %}Manager{% else %}Signed in{% endif %}</u>
+            <u>{% if user.role == 'admin' %}Admin{% elif user.role == 'viewer' %}Viewer{% elif user.role == 'packer' %}Packer{% elif user.role == 'logistic' %}Logistic{% elif user.role == 'stock_supervisor' %}Stock supervisor{% elif user.role == 'cs' %}Customer service{% elif user.role == 'cashier' %}Manager{% else %}Signed in{% endif %}</u>
           </span>
           <svg><use href="#i-chev"/></svg>
         </button>
         <div class="menu-list">
           <div class="menu-head">{{ user.email|default:user.get_username }}</div>
-          {% if user.role != 'viewer' and user.role != 'packer' and user.role != 'logistic' and user.role != 'stock_supervisor' %}<a href="{% url 'backoffice:shop_settings' %}">Shop settings</a>{% endif %}
+          {% if user.role != 'viewer' and user.role != 'packer' and user.role != 'logistic' and user.role != 'stock_supervisor' and user.role != 'cs' %}<a href="{% url 'backoffice:shop_settings' %}">Shop settings</a>{% endif %}
           <form method="post" action="{% url 'backoffice:logout' %}">
             {% csrf_token %}
             <button type="submit" class="danger">Sign out</button>
