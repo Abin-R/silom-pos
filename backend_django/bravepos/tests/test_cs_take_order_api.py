@@ -143,6 +143,13 @@ class BeamLinkTests(CsOrderTestCase):
         with self.assertRaises(cs_orders.CsOrderError):
             cs_orders.create_beam_link(cs, self.agent)
 
+    def test_a_branch_without_beam_keys_is_refused_not_crashed(self, create, get, disable):
+        from bravepos.gateways import GatewayConfigError
+        cs = self.draft(payment_method="beam_qr")
+        create.side_effect = GatewayConfigError("Beam credentials not configured.")
+        with self.assertRaisesMessage(cs_orders.CsOrderError, "Beam credentials not configured"):
+            cs_orders.create_beam_link(cs, self.agent)
+
     def test_the_sweeper_places_paid_drafts_nobody_has_open(self, create, get, disable):
         cs = self.draft(payment_method="beam_card")
         create.return_value = made("lk_1", cs.total)

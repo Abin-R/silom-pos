@@ -468,7 +468,7 @@ def create_beam_link(cs, staff):
     """A Beam link for what the customer owes: the whole order while it is a
     draft (older unpaid links are switched off, so only the current total can
     be paid), or the outstanding top-up once it is placed."""
-    from .gateways import GatewayError, beam_create_link, beam_disable_link
+    from .gateways import GatewayConfigError, GatewayError, beam_create_link, beam_disable_link
     sync_beam_links(cs, staff)
     cs = CsOrder.objects.get(pk=cs.pk)
     if cs.payment_method not in BEAM:
@@ -485,14 +485,14 @@ def create_beam_link(cs, staff):
                 try:
                     beam_disable_link(link["id"], branch=cs.branch)
                     link["status"] = "disabled"
-                except GatewayError as exc:
+                except (GatewayError, GatewayConfigError) as exc:
                     logger.warning("CS %s: could not disable Beam link %s: %s",
                                    cs.reference, link.get("id"), exc)
     try:
         made = beam_create_link(amount, cs.reference, "card" if cs.payment_method == "beam_card" else "qr",
                                 description=f"Rolling Pinn order {cs.reference}", branch=cs.branch)
-    except GatewayError as exc:
-        raise CsOrderError(f"Beam refused the link: {exc}")
+    except (GatewayError, GatewayConfigError) as exc:
+        raise CsOrderError(f"No Beam link: {exc}")
     links.append({"id": made["link_id"], "url": made["payment_uri"], "amount": str(amount),
                   "method": cs.payment_method, "kind": "full" if cs.status == "draft" else "topup",
                   "status": "active", "created_at": timezone.now().isoformat(),
@@ -506,7 +506,7 @@ def sync_beam_links(cs, staff=None):
     """Ask Beam about every link still open and record what was paid, once.
     Returns the order as it now stands.  Safe to run from the page and the
     sweeper at the same time: the order row is locked while it runs."""
-    from .gateways import GatewayError, beam_get_link
+    from .gateways import GatewayConfigError, GatewayError, beam_get_link
     paid = []
     with transaction.atomic():
         cs = CsOrder.objects.select_for_update().get(pk=cs.pk)
@@ -517,7 +517,7 @@ def sync_beam_links(cs, staff=None):
                 continue
             try:
                 state = beam_get_link(link["id"], branch=cs.branch)
-            except GatewayError as exc:
+            except (GatewayError, GatewayConfigError) as exc:
                 logger.warning("CS %s: Beam link %s not checked: %s", cs.reference, link.get("id"), exc)
                 continue
             if state["status"] == "successful":
