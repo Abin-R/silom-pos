@@ -87,6 +87,10 @@
       <div class="grp">Customer orders</div>
       <a class="nv {% if active == 'cs_take_order' %}on{% endif %}" href="{% url 'backoffice:cs_take_order' %}">
         <svg><use href="#i-plus"/></svg>Take order</a>
+      <a class="nv {% if active == 'cs_orders' %}on{% endif %}" href="{% url 'backoffice:cs_orders' %}">
+        <svg><use href="#i-orders"/></svg>Orders</a>
+      <a class="nv {% if active == 'cs_drivers' %}on{% endif %}" href="{% url 'backoffice:cs_drivers' %}">
+        <svg><use href="#i-truck"/></svg>Drivers</a>
       {% endif %}
 
       <div class="grp">Reports</div>

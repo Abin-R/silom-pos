@@ -13,6 +13,10 @@
 {% block page_title %}<span id="pgTitle">Take order</span>{% endblock %}
 {% block page_sub %}<div class="tb-sub" id="pgSub">New order</div>{% endblock %}
 
+{% block topbar_end %}
+  <a class="btn" href="{% url 'backoffice:cs_orders' %}"><svg><use href="#i-orders"/></svg> All orders</a>
+{% endblock %}
+
 {% block extra_head %}
 <style>
   .to { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(420px, 1.3fr); gap: 16px; align-items: start; }

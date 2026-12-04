@@ -7,15 +7,23 @@ users only; the limited roles (viewer, packer, …) are kept out by
 """
 from __future__ import annotations
 
+import datetime
 import json
+import uuid
 from decimal import Decimal
+from urllib.parse import urlencode
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
+from django.db.models import Count, F, Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.conf import settings
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_POST
 
 from bravepos import cs_orders, images
@@ -247,3 +255,187 @@ def take_order_page(request, order_id=None):
         "order_id": str(order_id) if order_id else "",
         "maps_key": getattr(settings, "GOOGLE_MAPS_BROWSER_KEY", ""),
     })
+
+
+# ── Orders list and drivers (server-rendered pages) ─────────────────────────
+LIST_STATUSES = (
+    ("open", "Open", ("draft", "placed")),
+    ("draft", "Draft", ("draft",)),
+    ("placed", "Placed", ("placed",)),
+    ("fulfilled", "Fulfilled", ("fulfilled",)),
+    ("cancelled", "Cancelled", ("cancelled",)),
+    ("all", "All", None),
+)
+LIST_PAGE_SIZE = 100
+LIST_DEFAULT_DAYS = 7
+
+
+def _date_param(value, default):
+    try:
+        return datetime.date.fromisoformat(value) if value else default
+    except ValueError:
+        return default
+
+
+def _items_line(items):
+    return ", ".join(f"{it.get('qty', 1)}× {it.get('name', '')}" for it in items or [])
+
+
+@login_required
+@require_GET
+def orders_page(request):
+    """Every CS order by when it goes out, soonest first.  A search looks
+    across all dates.  Status changes happen on the order itself; the only
+    thing done to several at once is giving them a driver."""
+    today = timezone.localdate()
+    dfrom = _date_param(request.GET.get("from"), today)
+    dto = _date_param(request.GET.get("to"), today + datetime.timedelta(days=LIST_DEFAULT_DAYS - 1))
+    if dto < dfrom:
+        dfrom, dto = dto, dfrom
+    query = (request.GET.get("q") or "").strip()
+    status = request.GET.get("status") or "open"
+    if status not in {key for key, _, _ in LIST_STATUSES}:
+        status = "open"
+    kind = request.GET.get("kind") or ""
+    driver_param = request.GET.get("driver") or ""
+
+    qs = CsOrder.objects.select_related("order", "pickup_branch", "driver")
+    if query:
+        # Phones are stored as +66…: "0812345678" is found as "812345678".
+        digits = "".join(ch for ch in query if ch.isdigit()).lstrip("0")
+        match = (Q(reference__icontains=query) | Q(customer_name__icontains=query)
+                 | Q(recipient_name__icontains=query) | Q(address__icontains=query)
+                 | Q(order__order_number__icontains=query))
+        if len(digits) >= 4:
+            match |= Q(phone__contains=digits) | Q(recipient_phone__contains=digits)
+        qs = qs.filter(match)
+    else:
+        start = timezone.make_aware(datetime.datetime.combine(dfrom, datetime.time.min))
+        end = timezone.make_aware(datetime.datetime.combine(dto + datetime.timedelta(days=1), datetime.time.min))
+        # A draft with no time yet is still work to do, so it shows at the top.
+        qs = qs.filter(Q(delivery_at__gte=start, delivery_at__lt=end)
+                       | Q(delivery_at__isnull=True, status="draft"))
+    if kind == "delivery":
+        qs = qs.filter(is_delivery=True)
+    elif kind == "pickup":
+        qs = qs.filter(is_delivery=False)
+    if driver_param == "none":
+        qs = qs.filter(is_delivery=True, driver__isnull=True)
+    elif driver_param:
+        qs = qs.filter(driver_id=driver_param) if _is_uuid(driver_param) else qs.none()
+
+    counts = qs.aggregate(**{key: Count("id", filter=Q(status__in=wanted)) if wanted else Count("id")
+                             for key, _, wanted in LIST_STATUSES})
+    wanted = dict((key, w) for key, _, w in LIST_STATUSES)[status]
+    if wanted:
+        qs = qs.filter(status__in=wanted)
+    qs = qs.order_by(F("delivery_at").asc(nulls_first=True), "reference")
+
+    page_obj = Paginator(qs, LIST_PAGE_SIZE).get_page(request.GET.get("page"))
+    rows = [{"cs": cs, "items_line": _items_line(cs.items),
+             "day": timezone.localtime(cs.delivery_at).date() if cs.delivery_at else None,
+             "source_label": cs_orders.SOURCES.get(cs.source, (cs.source,))[0]}
+            for cs in page_obj]
+    keep = {k: v for k, v in {"q": query, "status": status, "kind": kind, "driver": driver_param,
+                              "from": request.GET.get("from"), "to": request.GET.get("to")}.items() if v}
+    return render(request, "backoffice/cs_orders.html", {
+        "active": "cs_orders", "hide_branch": True, "hide_dates": bool(query),
+        "date_from": dfrom.isoformat(), "date_to": dto.isoformat(), "today": today,
+        "query": query, "status": status, "kind": kind, "driver_param": driver_param,
+        "statuses": [(key, label, counts[key]) for key, label, _ in LIST_STATUSES],
+        "rows": rows, "page_obj": page_obj, "paginator": page_obj.paginator,
+        "qs": urlencode(keep), "back": request.get_full_path(),
+        "drivers": Driver.objects.filter(active=True),
+        "all_drivers": Driver.objects.all(),
+    })
+
+
+def _is_uuid(value):
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+def _safe_back(request, fallback):
+    back = request.POST.get("back") or ""
+    if back and url_has_allowed_host_and_scheme(back, allowed_hosts={request.get_host()}):
+        return back
+    return reverse(fallback)
+
+
+@login_required
+@require_POST
+def orders_assign_driver(request):
+    ids = [i for i in request.POST.getlist("order") if _is_uuid(i)]
+    back = _safe_back(request, "backoffice:cs_orders")
+    if not ids:
+        messages.error(request, "Tick the orders to give a driver.")
+        return redirect(back)
+    driver_id = request.POST.get("driver") or ""
+    driver = None
+    if driver_id:
+        driver = Driver.objects.filter(pk=driver_id).first() if _is_uuid(driver_id) else None
+        if driver is None:
+            messages.error(request, "That driver no longer exists.")
+            return redirect(back)
+    try:
+        assigned, skipped = cs_orders.assign_driver(ids, driver, request.user)
+    except CsOrderError as exc:
+        messages.error(request, " ".join(exc.errors))
+        return redirect(back)
+    if assigned:
+        who = driver.name if driver else "no driver"
+        messages.success(request, f"{len(assigned)} order{'s' if len(assigned) != 1 else ''} now with {who}: "
+                                  f"{', '.join(assigned)}.")
+    if skipped:
+        messages.warning(request, "Not changed: " + "; ".join(skipped) + ".")
+    return redirect(back)
+
+
+@login_required
+@require_GET
+def drivers_page(request):
+    today = timezone.localdate()
+    start = timezone.make_aware(datetime.datetime.combine(today, datetime.time.min))
+    drivers = Driver.objects.annotate(
+        upcoming=Count("cs_orders", filter=Q(cs_orders__status__in=("draft", "placed"),
+                                             cs_orders__delivery_at__gte=start)))
+    return render(request, "backoffice/cs_drivers.html", {
+        "active": "cs_drivers", "hide_branch": True, "hide_dates": True, "drivers": drivers,
+    })
+
+
+def _driver_form(request, driver, mode):
+    errors = []
+    if request.method == "POST":
+        driver.name = (request.POST.get("name") or "").strip()
+        driver.phone = (request.POST.get("phone") or "").strip()
+        driver.active = bool(request.POST.get("active"))
+        try:
+            driver.sort_order = int(request.POST.get("sort_order") or 0)
+        except ValueError:
+            errors.append("The order must be a whole number.")
+        if not driver.name:
+            errors.append("The driver needs a name.")
+        elif Driver.objects.filter(name__iexact=driver.name).exclude(pk=driver.pk).exists():
+            errors.append(f"There is already a driver called {driver.name}.")
+        if not errors:
+            driver.save()
+            messages.success(request, f"{driver.name} saved.")
+            return redirect("backoffice:cs_drivers")
+    return render(request, "backoffice/cs_driver_form.html", {
+        "active": "cs_drivers", "hide_branch": True, "hide_dates": True,
+        "driver": driver, "mode": mode, "errors": errors,
+    })
+
+
+@login_required
+def driver_new(request):
+    return _driver_form(request, Driver(), "new")
+
+
+@login_required
+def driver_edit(request, driver_id):
+    return _driver_form(request, get_object_or_404(Driver, pk=driver_id), "edit")

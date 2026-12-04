@@ -1,0 +1,50 @@
+{% extends "backoffice/base.html" %}
+{% comment %}Add / edit a driver for CS orders.{% endcomment %}
+
+{% block title %}{% if mode == 'new' %}Add driver{% else %}{{ driver.name }}{% endif %}{% endblock %}
+{% block page_title %}{% if mode == 'new' %}Add driver{% else %}{{ driver.name }}{% endif %}{% endblock %}
+{% block page_sub %}<div class="tb-sub">Drivers are offered on the take-order page and the orders list</div>{% endblock %}
+
+{% block topbar_end %}
+  <a class="btn" href="{% url 'backoffice:cs_drivers' %}"><svg><use href="#i-back"/></svg> Back to drivers</a>
+{% endblock %}
+
+{% block content %}
+<form method="post" style="max-width:720px">
+  {% csrf_token %}
+  {% for e in errors %}
+    <div class="banner b-red" style="margin-bottom:12px"><svg><use href="#i-alert"/></svg><span>{{ e }}</span></div>
+  {% endfor %}
+  <div class="panel">
+    <div class="panel-h">Driver</div>
+    <div class="form-grid">
+      <div class="field">
+        <label for="f-name">Name</label>
+        <input id="f-name" type="text" name="name" required maxlength="120" value="{{ driver.name }}"
+               placeholder="e.g. Navee Car, Inter Express">
+      </div>
+      <div class="field">
+        <label for="f-phone">Phone</label>
+        <input id="f-phone" type="tel" name="phone" maxlength="32" value="{{ driver.phone }}">
+      </div>
+      <div class="field">
+        <label for="f-order">Order</label>
+        <input id="f-order" type="number" name="sort_order" value="{{ driver.sort_order }}">
+        <span class="hint">Lower numbers show first in the driver lists.</span>
+      </div>
+      <div class="field wide">
+        <label class="check">
+          <input type="checkbox" name="active" {% if driver.active %}checked{% endif %}>
+          Working: offer this driver for new orders
+        </label>
+        <span class="hint">Switching off keeps the name on the orders they already took.</span>
+      </div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-blue"><svg><use href="#i-check"/></svg>
+        {% if mode == 'new' %}Add driver{% else %}Save changes{% endif %}</button>
+      <a class="btn" href="{% url 'backoffice:cs_drivers' %}">Cancel</a>
+    </div>
+  </div>
+</form>
+{% endblock %}

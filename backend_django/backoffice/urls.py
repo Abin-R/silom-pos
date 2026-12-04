@@ -42,6 +42,11 @@ urlpatterns = [
     # Customer-service orders: the take-order page's JSON API (cs_views).
     path("cs/take-order", cs_views.take_order_page, name="cs_take_order"),
     path("cs/take-order/<uuid:order_id>", cs_views.take_order_page, name="cs_take_order_edit"),
+    path("cs/orders", cs_views.orders_page, name="cs_orders"),
+    path("cs/orders/assign-driver", cs_views.orders_assign_driver, name="cs_orders_assign_driver"),
+    path("cs/drivers", cs_views.drivers_page, name="cs_drivers"),
+    path("cs/drivers/new", cs_views.driver_new, name="cs_driver_new"),
+    path("cs/drivers/<uuid:driver_id>", cs_views.driver_edit, name="cs_driver_edit"),
     path("cs/api/options", cs_views.options, name="cs_options"),
     path("cs/api/customer", cs_views.customer_lookup, name="cs_customer_lookup"),
     path("cs/api/quote", cs_views.delivery_quote, name="cs_delivery_quote"),

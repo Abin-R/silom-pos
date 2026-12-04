@@ -1,0 +1,48 @@
+{% extends "backoffice/base.html" %}
+{% comment %}
+  Who takes CS orders out: in-house riders and carriers. A driver who stops
+  working is switched off, never deleted, so old orders keep the name.
+{% endcomment %}
+
+{% block title %}Drivers{% endblock %}
+{% block page_title %}Drivers{% endblock %}
+{% block page_sub %}<div class="tb-sub">Who takes customer orders out · switched-off drivers stay on old orders</div>{% endblock %}
+
+{% block topbar_end %}
+  <a class="btn" href="{% url 'backoffice:cs_orders' %}"><svg><use href="#i-back"/></svg> Customer orders</a>
+  <a class="btn btn-blue" href="{% url 'backoffice:cs_driver_new' %}"><svg><use href="#i-plus"/></svg> Add driver</a>
+{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <table class="tbl">
+    <thead>
+      <tr>
+        <th style="width:70px">Order</th><th>Driver</th><th>Phone</th>
+        <th class="r" style="width:150px">Open orders from today</th>
+        <th style="width:110px">Status</th><th class="r" style="width:80px">Edit</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for d in drivers %}
+      <tr>
+        <td class="money" style="color:var(--mut)">{{ d.sort_order }}</td>
+        <td><a href="{% url 'backoffice:cs_driver_edit' driver_id=d.id %}"><b style="font-weight:620;color:var(--txt)">{{ d.name }}</b></a></td>
+        <td class="money">{{ d.phone|default:"—" }}</td>
+        <td class="r money">
+          {% if d.upcoming %}<a href="{% url 'backoffice:cs_orders' %}?driver={{ d.id }}">{{ d.upcoming }}</a>{% else %}0{% endif %}
+        </td>
+        <td>{% if d.active %}<span class="tag t-ok">Working</span>{% else %}<span class="tag t-out">Switched off</span>{% endif %}</td>
+        <td class="r"><a class="ico-btn" title="Edit" href="{% url 'backoffice:cs_driver_edit' driver_id=d.id %}"><svg><use href="#i-pencil"/></svg></a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6" class="empty">
+        <svg><use href="#i-truck"/></svg>
+        No drivers yet. Add the riders and carriers (e.g. Inter Express, Lalamove) that take orders out.
+        <div style="margin-top:16px"><a class="btn btn-blue" href="{% url 'backoffice:cs_driver_new' %}"><svg><use href="#i-plus"/></svg> Add the first driver</a></div>
+      </td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

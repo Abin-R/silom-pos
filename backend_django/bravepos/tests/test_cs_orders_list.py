@@ -1,0 +1,178 @@
+"""The CS orders list, giving drivers to several orders at once, the drivers
+page, and editing a placed order without re-ringing its sale when the bill
+would not change.
+
+Run:
+    python manage.py test bravepos.tests.test_cs_orders_list --settings=bravepos_api.settings_test
+"""
+from __future__ import annotations
+
+import datetime
+
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+
+from bravepos import cs_orders
+from bravepos.models import CsOrder, Driver, Order
+from bravepos.tests.test_cs_orders import CsOrderTestCase
+from bravepos.tests.test_user_management_and_audit import sign_in
+
+
+def at(days, hour=10):
+    day = timezone.localdate() + datetime.timedelta(days=days)
+    return timezone.make_aware(datetime.datetime.combine(day, datetime.time(hour)))
+
+
+class AssignDriverTests(CsOrderTestCase):
+    def setUp(self):
+        super().setUp()
+        self.navee = Driver.objects.create(name="Navee Car")
+
+    def test_delivery_orders_get_the_driver_and_no_sale_is_touched(self):
+        placed = cs_orders.place(self.draft(), self.agent)
+        draft = self.draft()
+        bill = placed.order.order_number
+        done, skipped = cs_orders.assign_driver([placed.id, draft.id], self.navee, self.agent)
+        self.assertEqual(done, sorted([placed.reference, draft.reference]))
+        self.assertEqual(skipped, [])
+        placed.refresh_from_db()
+        self.assertEqual(placed.driver, self.navee)
+        self.assertEqual(placed.order.order_number, bill)
+        self.assertEqual(Order.objects.count(), 1)
+        self.assertEqual(placed.sale_history, [])
+
+    def test_pickups_and_cancelled_orders_are_skipped_with_a_reason(self):
+        pickup = self.draft(is_delivery=False, pickup_branch_id=str(self.bio.id))
+        gone = cs_orders.cancel(self.draft(), self.agent)
+        done, skipped = cs_orders.assign_driver([pickup.id, gone.id], self.navee, self.agent)
+        self.assertEqual(done, [])
+        self.assertEqual(sorted(skipped), sorted([f"{pickup.reference} is a pickup",
+                                                  f"{gone.reference} is cancelled"]))
+
+    def test_none_takes_the_driver_off(self):
+        cs = self.draft(driver_id=str(self.navee.id))
+        cs_orders.assign_driver([cs.id], None, self.agent)
+        cs.refresh_from_db()
+        self.assertIsNone(cs.driver)
+
+    def test_a_switched_off_driver_is_refused(self):
+        self.navee.active = False
+        self.navee.save()
+        with self.assertRaises(cs_orders.CsOrderError):
+            cs_orders.assign_driver([self.draft().id], self.navee, self.agent)
+
+
+class EditPlacedResaleTests(CsOrderTestCase):
+    def test_changing_only_the_time_address_or_driver_keeps_the_bill(self):
+        cs = cs_orders.place(self.draft(), self.agent)
+        bill = cs.order.order_number
+        driver = Driver.objects.create(name="Navee Car")
+        cs = cs_orders.edit_placed(cs, {"delivery_at": at(3), "address": "2 Sathorn Rd",
+                                        "driver_id": str(driver.id), "internal_note": "gate B"},
+                                   self.agent)
+        self.assertEqual(cs.order.order_number, bill)
+        self.assertEqual(cs.sale_history, [])
+        self.assertEqual(Order.objects.filter(status="cancel").count(), 0)
+        self.assertEqual(cs.address, "2 Sathorn Rd")
+
+    def test_changing_what_is_bought_still_re_rings(self):
+        cs = cs_orders.place(self.draft(), self.agent)
+        bill = cs.order.order_number
+        cs = cs_orders.edit_placed(cs, {"delivery_fee": "150"}, self.agent)
+        self.assertNotEqual(cs.order.order_number, bill)
+        self.assertEqual(cs.sale_history, [bill])
+
+
+class PagesTests(CsOrderTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client = Client()
+        sign_in(self.client, self.agent)
+        self.navee = Driver.objects.create(name="Navee Car")
+
+    def refs(self, response):
+        return [r["cs"].reference for r in response.context["rows"]]
+
+    def test_the_list_is_by_delivery_time_within_the_dates(self):
+        late = self.draft(delivery_at=at(2, 15))
+        early = self.draft(delivery_at=at(2, 9))
+        far = self.draft(delivery_at=at(20))
+        untimed = self.draft(delivery_at=None)
+        response = self.client.get(reverse("backoffice:cs_orders"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.refs(response), [untimed.reference, early.reference, late.reference])
+        self.assertNotIn(far.reference, self.refs(response))
+        wider = self.client.get(reverse("backoffice:cs_orders"),
+                                {"to": (timezone.localdate() + datetime.timedelta(days=30)).isoformat()})
+        self.assertIn(far.reference, self.refs(wider))
+
+    def test_open_hides_finished_orders_and_the_tabs_count_them(self):
+        live = self.draft(delivery_at=at(1))
+        gone = cs_orders.cancel(self.draft(delivery_at=at(1)), self.agent)
+        response = self.client.get(reverse("backoffice:cs_orders"))
+        self.assertEqual(self.refs(response), [live.reference])
+        counts = {key: n for key, _, n in response.context["statuses"]}
+        self.assertEqual((counts["open"], counts["cancelled"], counts["all"]), (1, 1, 2))
+        cancelled = self.client.get(reverse("backoffice:cs_orders"), {"status": "cancelled"})
+        self.assertEqual(self.refs(cancelled), [gone.reference])
+
+    def test_search_finds_by_phone_or_reference_across_every_date(self):
+        old = self.draft(delivery_at=at(-40), phone="0899999999")
+        self.draft(delivery_at=at(1))
+        response = self.client.get(reverse("backoffice:cs_orders"), {"q": "089 999 9999"})
+        self.assertEqual(self.refs(response), [old.reference])
+        response = self.client.get(reverse("backoffice:cs_orders"), {"q": old.reference.lower()})
+        self.assertEqual(self.refs(response), [old.reference])
+
+    def test_filters_by_kind_and_driver(self):
+        pickup = self.draft(delivery_at=at(1), is_delivery=False, pickup_branch_id=str(self.bio.id))
+        mine = self.draft(delivery_at=at(1), driver_id=str(self.navee.id))
+        nobody = self.draft(delivery_at=at(1))
+        url = reverse("backoffice:cs_orders")
+        self.assertEqual(self.refs(self.client.get(url, {"kind": "pickup"})), [pickup.reference])
+        self.assertEqual(self.refs(self.client.get(url, {"driver": str(self.navee.id)})), [mine.reference])
+        self.assertEqual(self.refs(self.client.get(url, {"driver": "none"})), [nobody.reference])
+        self.assertEqual(self.refs(self.client.get(url, {"driver": "junk"})), [])
+
+    def test_ticking_orders_gives_them_a_driver_and_goes_back(self):
+        a, b = self.draft(delivery_at=at(1)), self.draft(delivery_at=at(1))
+        back = reverse("backoffice:cs_orders") + "?status=draft"
+        response = self.client.post(reverse("backoffice:cs_orders_assign_driver"),
+                                    {"order": [str(a.id), str(b.id)], "driver": str(self.navee.id),
+                                     "back": back})
+        self.assertRedirects(response, back, fetch_redirect_response=False)
+        self.assertEqual(CsOrder.objects.filter(driver=self.navee).count(), 2)
+
+    def test_assigning_never_redirects_off_site(self):
+        response = self.client.post(reverse("backoffice:cs_orders_assign_driver"),
+                                    {"order": [str(self.draft().id)], "back": "https://evil.example/"})
+        self.assertEqual(response["Location"], reverse("backoffice:cs_orders"))
+
+    def test_assigning_nothing_ticked_says_so(self):
+        response = self.client.post(reverse("backoffice:cs_orders_assign_driver"), {}, follow=True)
+        self.assertContains(response, "Tick the orders to give a driver.")
+
+    def test_drivers_are_added_edited_and_switched_off(self):
+        response = self.client.post(reverse("backoffice:cs_driver_new"),
+                                    {"name": "Inter Express", "phone": "021234567", "active": "on",
+                                     "sort_order": "2"})
+        self.assertRedirects(response, reverse("backoffice:cs_drivers"), fetch_redirect_response=False)
+        driver = Driver.objects.get(name="Inter Express")
+        self.client.post(reverse("backoffice:cs_driver_edit", args=[driver.id]),
+                         {"name": "Inter Express", "sort_order": "2"})
+        driver.refresh_from_db()
+        self.assertFalse(driver.active)
+        page = self.client.get(reverse("backoffice:cs_drivers"))
+        self.assertContains(page, "Switched off")
+
+    def test_a_duplicate_or_blank_driver_name_is_refused(self):
+        response = self.client.post(reverse("backoffice:cs_driver_new"), {"name": "navee car"})
+        self.assertContains(response, "There is already a driver called navee car.")
+        response = self.client.post(reverse("backoffice:cs_driver_new"), {"name": "  "})
+        self.assertContains(response, "The driver needs a name.")
+        self.assertEqual(Driver.objects.count(), 1)
+
+    def test_signed_out_is_sent_to_login(self):
+        for name in ("cs_orders", "cs_drivers", "cs_driver_new"):
+            self.assertEqual(Client().get(reverse(f"backoffice:{name}")).status_code, 302)
