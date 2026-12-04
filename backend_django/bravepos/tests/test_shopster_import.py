@@ -142,6 +142,20 @@ class OrderTests(ShopsterTestCase):
         self.assertEqual(due, [waiting.reference])
         self.assertIsNotNone(printed.printed_at)
 
+    @mock.patch("bravepos.crm.void_order")
+    @mock.patch("bravepos.peak.void_receipt")
+    def test_editing_or_cancelling_one_shopster_printed_prints_again(self, void_receipt, void_order):
+        detail = self.imported(id=1, printed=True, delivery_datetime=soon(days=1))
+        bill = self.imported(id=2, printed=True, delivery_datetime=soon(days=1),
+                             peak_response={"receipt": {"code": "RT-2"}})
+        gone = self.imported(id=3, printed=True, delivery_datetime=soon(days=1))
+        self.assertEqual(cs_orders.claim_due_slips(self.cs, "tablet"), [])
+        cs_orders.edit_placed(detail, {"customer_note": "No nuts"}, self.agent)
+        cs_orders.edit_placed(bill, {"items": [{"product_id": str(self.cookie.id), "qty": 3}]}, self.agent)
+        cs_orders.cancel(gone, self.agent)
+        slips = {s["reference"]: s["kind"] for s in cs_orders.claim_due_slips(self.cs, "tablet")}
+        self.assertEqual(slips, {detail.reference: "reprint", bill.reference: "reprint", gone.reference: "cancelled"})
+
     def test_a_tiktok_order_keeps_its_number_and_is_not_imported_twice(self):
         cs = self.imported(tiktok_shop_order_number="582731", order_source_id=1935)
         self.assertEqual((cs.channel_order_id, cs.source), ("582731", "tiktok_shop"))
