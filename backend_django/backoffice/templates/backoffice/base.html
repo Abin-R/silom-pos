@@ -83,6 +83,12 @@
         <svg><use href="#i-box"/></svg>Packing</a>
       {% endif %}
 
+      {% if user.role == 'admin' or user.role == 'cashier' %}
+      <div class="grp">Customer orders</div>
+      <a class="nv {% if active == 'cs_take_order' %}on{% endif %}" href="{% url 'backoffice:cs_take_order' %}">
+        <svg><use href="#i-plus"/></svg>Take order</a>
+      {% endif %}
+
       <div class="grp">Reports</div>
       {% if user.role != 'packer' %}
       <a class="nv {% if active == 'report_daily' %}on{% endif %}" href="{% url 'backoffice:report_daily' %}">

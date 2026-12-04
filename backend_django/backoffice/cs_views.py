@@ -12,7 +12,8 @@ from decimal import Decimal
 
 from django.contrib.auth.decorators import login_required
 from django.http import Http404, HttpResponse, JsonResponse
-from django.shortcuts import get_object_or_404
+from django.conf import settings
+from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_GET, require_POST
@@ -230,4 +231,19 @@ def options(request):
                         for a in c.add_ons.all() if a.active],
             "product_ids": [str(p.id) for p in c.products.all()],
         } for c in categories],
+    })
+
+
+@login_required
+@require_GET
+def take_order_page(request, order_id=None):
+    """The take-order page.  Everything on it talks to the JSON API above."""
+    if order_id is not None:
+        _order(order_id)  # a wrong id is a 404 here, not a blank page
+    return render(request, "backoffice/cs_take_order.html", {
+        "active": "cs_take_order",
+        # No branch picker or date range: this page is the CS branch's, today.
+        "hide_branch": True, "hide_dates": True,
+        "order_id": str(order_id) if order_id else "",
+        "maps_key": getattr(settings, "GOOGLE_MAPS_BROWSER_KEY", ""),
     })

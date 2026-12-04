@@ -222,3 +222,32 @@ class SlipTests(CsOrderTestCase):
         from bravepos import images
         with self.assertRaises(images.InvalidImage):
             cs_orders.add_slip(self.draft(), io.BytesIO(b"not an image"), self.agent)
+
+
+class RewardTests(CsOrderTestCase):
+    """The one CRM reward on an order: priced by the server, not the page."""
+
+    def test_a_fixed_reward(self):
+        cs = self.draft(crm_reward={"id": 1, "title": "฿100 off", "kind": "fixed", "discount_value": 100},
+                        reward_discount="999")
+        self.assertEqual(cs.reward_discount, Decimal("100.00"))
+        self.assertEqual(cs.total, Decimal("1460.00"))
+
+    def test_a_percent_reward_is_capped(self):
+        cs = self.draft(crm_reward={"id": 2, "kind": "percent", "discount_value": 10,
+                                    "max_discount_amount": 50})
+        self.assertEqual(cs.reward_discount, Decimal("50.00"))
+
+    def test_the_extra_discount_and_a_reward_go_together(self):
+        cs = self.draft(extra_discount="60",
+                        crm_reward={"id": 1, "kind": "fixed", "discount_value": 100})
+        self.assertEqual(cs.total, Decimal("1400.00"))
+
+    def test_a_free_item_reward_takes_nothing_off_the_price(self):
+        cs = self.draft(crm_reward={"id": 3, "kind": "free", "title": "Free cookie"})
+        self.assertEqual(cs.reward_discount, Decimal("0"))
+
+    def test_the_minimum_is_on_the_goods(self):
+        cs = self.draft(crm_reward={"id": 1, "title": "Big spender", "kind": "fixed",
+                                    "discount_value": 100, "min_order_amount": 5000})
+        self.assertTrue(any("Big spender" in e for e in cs_orders.placing_errors(cs)))
