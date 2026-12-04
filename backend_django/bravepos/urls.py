@@ -3,7 +3,7 @@ so the existing frontend doesn't need to change a single fetch URL."""
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from . import grab_views, views
+from . import cs_import_views, grab_views, views
 
 # Register the same ViewSets through two routers — one with the trailing slash,
 # one without — so both `/api/categories` (what the frontend sends) and
@@ -56,6 +56,8 @@ urlpatterns = [
 
     # Grab stock sync — called by the poller with an X-API-Key, no session.
     path('grab/outlets', grab_views.grab_outlets),
+    path('cs/tiktok-orders', cs_import_views.tiktok_order_import),
+    path('cs/tiktok-orders/<str:order_id>/cancel', cs_import_views.tiktok_order_cancel),
     path('grab/orders/deduct', grab_views.grab_deduct_orders),
     path('grab/heartbeat', grab_views.grab_heartbeat),
     path('grab/stock', grab_views.grab_stock),

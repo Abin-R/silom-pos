@@ -2949,6 +2949,9 @@ class CsOrder(models.Model):
     # "CS000123": what the customer is told before anything is paid.  The
     # sale's own order number only exists once it is.
     reference = models.CharField(max_length=16, unique=True)
+    # The marketplace's own order number for an order imported from it (TikTok
+    # Shop: bravepos.cs_imports).  Blank for an order CS took by hand.
+    channel_order_id = models.CharField(max_length=40, blank=True, default="")
     branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name="cs_orders")
     status = models.CharField(max_length=12, choices=STATUS_CHOICES, default="draft")
     order = models.OneToOneField(
@@ -3032,6 +3035,12 @@ class CsOrder(models.Model):
             models.Index(fields=["status", "delivery_at"]),
             models.Index(fields=["phone"]),
         ]
+        constraints = [
+            # One CS order per marketplace order: an import sent twice finds
+            # the first instead of making a second.
+            models.UniqueConstraint(fields=["channel_order_id"], condition=~models.Q(channel_order_id=""),
+                                    name="cs_order_channel_order_once"),
+        ]
 
     def __str__(self) -> str:
         return self.reference
@@ -3086,6 +3095,9 @@ class ChannelListing(models.Model):
     status = models.CharField(max_length=8, choices=STATUS_CHOICES, default="pending")
     external_id = models.CharField(max_length=64, blank=True, default="")      # Grab item / TikTok product
     external_sku_id = models.CharField(max_length=64, blank=True, default="")  # TikTok SKU
+    # Add-on names an imported SKU stands for on top of the product (an
+    # instamator variant, now an add-on: "1lb").  Empty for most.
+    add_ons = models.JSONField(default=list, blank=True)
     error = models.TextField(blank=True, default="")
     notes = models.TextField(blank=True, default="")
     attempts = models.PositiveIntegerField(default=0)
