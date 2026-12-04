@@ -263,7 +263,7 @@ def placing_errors(cs):
             errors.append("A delivery needs an address.")
         # A marketplace order is shipped by its carrier from the address
         # alone (TikTok: Inter Express); the pin is for Lalamove quotes.
-        if (cs.lat is None or cs.lng is None) and not cs.channel_order_id:
+        if (cs.lat is None or cs.lng is None) and not (cs.channel_order_id or cs.shopster_order_id):
             errors.append("A delivery needs its map pin.")
     if cs.source != "shop" and cs.delivery_at is None:
         errors.append("Choose the delivery or pickup date and time.")
@@ -272,8 +272,10 @@ def placing_errors(cs):
         if items_subtotal(cs.items) < Decimal(str(reward["min_order_amount"])):
             errors.append(f"The reward \u201c{reward.get('title', '')}\u201d needs an order of at least "
                           f"\u0e3f{reward['min_order_amount']}.")
-    # A marketplace order was paid to the marketplace: there is no slip.
-    if cs.payment_method == "transfer" and not cs.channel_order_id and not (cs.pk and cs.slips.exists()):
+    # A marketplace order was paid to the marketplace, and one imported from
+    # Shopster was paid before the switch (its slip is in Shopster).
+    if (cs.payment_method == "transfer" and not (cs.channel_order_id or cs.shopster_order_id)
+            and not (cs.pk and cs.slips.exists())):
         errors.append("A transfer needs its payment slip.")
     return errors
 
@@ -493,9 +495,68 @@ def _sale_snapshot(cs):
             cs.source, sorted(cs.tags or ()))
 
 
+def sale_elsewhere(cs):
+    """A Shopster order imported at go-live and still billed by Shopster
+    (its PEAK receipt and CRM points), with no BravePOS sale."""
+    return (cs.shopster_order_id is not None and cs.order_id is None
+            and not (cs.shopster_billing or {}).get("voided_at"))
+
+
+def take_over(cs, staff, why):
+    """Void what Shopster billed this order with — its PEAK receipt and its CRM
+    order — so BravePOS can bill it instead, as Shopster itself did when a
+    paid order was edited.  Committed on its own: once Shopster's receipt is
+    gone, the order is BravePOS's to bill even if what follows fails (the next
+    save rings the sale up).  Raises :class:`CsOrderError`, changing nothing,
+    when PEAK will not void the receipt."""
+    from . import crm
+    from .peak import PeakVoidFailed, void_receipt
+    billing = dict(cs.shopster_billing or {})
+    if billing.get("unknown"):
+        raise CsOrderError(f"Shopster's PEAK receipt for order #{cs.shopster_order_id} was never recorded, so it "
+                           f"cannot be voided from here. Check PEAK for it first; an admin can then clear it.")
+    code = billing.get("peak_receipt_code")
+    if code:
+        try:
+            void_receipt(code)
+        except PeakVoidFailed as exc:
+            raise CsOrderError(f"Could not void Shopster's PEAK receipt {code} ({exc}); nothing was changed. "
+                               f"Try again, or void it in PEAK first.")
+        except Exception as exc:     # noqa: BLE001 — PEAK unreachable: refuse rather than bill twice
+            raise CsOrderError(f"PEAK could not be reached to void receipt {code} ({exc}); nothing was changed.")
+    if billing.get("crm_order_id"):
+        try:
+            crm.void_order(int(billing["crm_order_id"]), note=f"CS {cs.reference}: {why} in BravePOS.")
+        except Exception as exc:     # noqa: BLE001 — never block on the CRM; say so for a person to fix
+            billing["crm_void_failed"] = str(exc)[:300]
+            logger.warning("CS %s: Shopster's CRM order %s not voided: %s",
+                           cs.reference, billing["crm_order_id"], exc)
+    billing["voided_at"] = timezone.now().isoformat()
+    billing["voided_by"] = getattr(staff, "name", "") or ""
+    CsOrder.objects.filter(pk=cs.pk).update(shopster_billing=billing)
+    cs.shopster_billing = billing
+    return cs
+
+
 def edit_placed(cs, data, staff):
     """Change a paid order: void its sale and ring up the corrected one.  A
-    higher price leaves the difference outstanding; the kitchen gets a new slip."""
+    higher price leaves the difference outstanding; the kitchen gets a new slip.
+
+    An order imported from Shopster keeps Shopster's bill until its bill
+    changes; then Shopster's PEAK receipt and CRM order are voided first
+    (:func:`take_over`) and it is rung up here like any other."""
+    probe = CsOrder.objects.get(pk=cs.pk)
+    if probe.status != "placed":
+        raise CsOrderError(f"Only a placed order is edited; {probe.reference} is "
+                           f"{probe.get_status_display().lower()}.")
+    if sale_elsewhere(probe):
+        before = _sale_snapshot(probe)
+        _apply(probe, data)
+        if _sale_snapshot(probe) != before:
+            errors = placing_errors(probe)
+            if errors:
+                raise CsOrderError(errors)
+            take_over(probe, staff, "edited")
     with transaction.atomic():
         cs = CsOrder.objects.select_for_update().get(pk=cs.pk)
         if cs.status != "placed":
@@ -503,6 +564,13 @@ def edit_placed(cs, data, staff):
                                f"{cs.get_status_display().lower()}.")
         before = _sale_snapshot(cs)
         _apply(cs, data)
+        if sale_elsewhere(cs):
+            # Only delivery details, driver or notes changed (a bill change
+            # was taken over above): Shopster's bill still stands.
+            cs.needs_reprint = cs.printed_at is not None
+            cs.updated_by_name = getattr(staff, "name", "") or cs.updated_by_name
+            cs.save()
+            return cs
         errors = placing_errors(cs)
         if errors:
             raise CsOrderError(errors)
@@ -510,7 +578,8 @@ def edit_placed(cs, data, staff):
         price(cs)
         old = cs.order
         # Only re-ring when the sale itself would differ.  Moving the time, the
-        # address, the driver or a note leaves the bill (and PEAK) alone.
+        # address, the driver or a note leaves the bill (and PEAK) alone.  An
+        # order with no sale yet (taken over from Shopster) is rung up now.
         if old is None or _sale_snapshot(cs) != before:
             if old is not None:
                 _void_sale(old, staff, f"{cs.reference} edited")
@@ -545,6 +614,10 @@ def assign_driver(order_ids, driver, staff):
 
 
 def cancel(cs, staff):
+    if sale_elsewhere(CsOrder.objects.get(pk=cs.pk)):
+        # Shopster billed it: its PEAK receipt and points go with it.  The
+        # customer's refund is still made by hand, as for any cancel.
+        take_over(CsOrder.objects.get(pk=cs.pk), staff, "cancelled")
     with transaction.atomic():
         cs = CsOrder.objects.select_for_update().get(pk=cs.pk)
         if cs.status == "cancelled":

@@ -92,6 +92,8 @@ def order_json(cs):
         "customer_note": cs.customer_note, "internal_note": cs.internal_note,
         "tax_invoice": cs.tax_invoice,
         "needs_reprint": cs.needs_reprint,
+        "shopster_order_id": cs.shopster_order_id,
+        "sale_elsewhere": cs_orders.sale_elsewhere(cs),
         "printed_at": timezone.localtime(cs.printed_at).isoformat() if cs.printed_at else None,
         "placing_errors": cs_orders.placing_errors(cs) if cs.status == "draft" else [],
         "summary": {"th": cs_orders.summary(cs, "th"), "en": cs_orders.summary(cs, "en")},

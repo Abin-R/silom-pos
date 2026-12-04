@@ -2952,6 +2952,15 @@ class CsOrder(models.Model):
     # The marketplace's own order number for an order imported from it (TikTok
     # Shop: bravepos.cs_imports).  Blank for an order CS took by hand.
     channel_order_id = models.CharField(max_length=40, blank=True, default="")
+    # The Shopster (instamator) order this was imported from at go-live.  Such
+    # an order was paid, receipted at PEAK and given CRM points by Shopster, so
+    # it has no BravePOS sale and its items and price cannot change here
+    # (bravepos.shopster_import, decided 2026-12-04).
+    shopster_order_id = models.PositiveIntegerField(null=True, blank=True, unique=True)
+    # What Shopster billed it with: {"peak_receipt_code", "crm_order_id",
+    # "unknown"}.  The first change to its bill (or a cancel) voids these and
+    # bills it here instead ("voided_at" is then set) — cs_orders.take_over.
+    shopster_billing = models.JSONField(default=dict, blank=True)
     branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name="cs_orders")
     status = models.CharField(max_length=12, choices=STATUS_CHOICES, default="draft")
     order = models.OneToOneField(
@@ -3110,7 +3119,12 @@ class ChannelListing(models.Model):
     class Meta:
         ordering = ["channel", "created_at"]
         constraints = [
-            models.UniqueConstraint(fields=["channel", "product"], name="channel_listing_once_per_product"),
+            # A product is created once per channel from BravePOS.  Imported
+            # rows may repeat it: each of its instamator variants had a SKU.
+            models.UniqueConstraint(fields=["channel", "product"], condition=models.Q(source="pushed"),
+                                    name="channel_listing_once_per_product"),
+            models.UniqueConstraint(fields=["channel", "external_sku_id"], condition=~models.Q(external_sku_id=""),
+                                    name="channel_listing_sku_once"),
         ]
         indexes = [models.Index(fields=["status"]), models.Index(fields=["channel", "external_sku_id"])]
 

@@ -66,6 +66,12 @@
 <div id="toBanner" class="banner b-red to-hidden" role="alert">
   <svg><use href="#i-alert"/></svg><span id="toBannerText"></span>
 </div>
+<div id="toShopster" class="banner b-amber to-hidden" style="margin-bottom:12px">
+  <svg><use href="#i-alert"/></svg>
+  <span>Paid and billed in Shopster (order <b id="toShopsterId"></b>) before the switch. Edit it as usual: the
+    first change to its products, price or payment, or cancelling it, voids its Shopster PEAK receipt and points
+    and bills it here instead. A refund is still made by hand.</span>
+</div>
 
 <div class="to">
   {# ── Products ──────────────────────────────────────────────────── #}
@@ -419,6 +425,8 @@
     $('pgTitle').textContent = `Take order · ${order.reference}`;
     $('pgSub').textContent = `${order.status_label}` + (order.sale_number ? ` · sale ${order.sale_number}` : '')
       + (order.created_by ? ` · by ${order.created_by}` : '');
+    $('toShopster').classList.toggle('to-hidden', !order.sale_elsewhere);
+    $('toShopsterId').textContent = order.shopster_order_id ? `#${order.shopster_order_id}` : '';
     const rows = [];
     const products = items.reduce((s, it) => s + (Number(it.price || 0) + (it.add_ons || []).reduce((a, x) => a + Number(x.price || 0), 0)) * it.qty, 0);
     rows.push(['Products', baht(products)]);

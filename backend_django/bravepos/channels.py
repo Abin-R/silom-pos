@@ -163,8 +163,12 @@ def request(product, grab_branch_ids, tiktok, staff):
         if found:
             problems.append(f"{label}: " + " ".join(found))
             continue
-        listing, made = ChannelListing.objects.get_or_create(
-            channel=channel, product=copy, defaults={"requested_by": who})
+        # Any listing counts, imported ones included: that product is already
+        # on the channel, and ticking again must not create it twice.
+        listing = ChannelListing.objects.filter(channel=channel, product=copy).order_by("created_at").first()
+        made = listing is None
+        if made:
+            listing = ChannelListing.objects.create(channel=channel, product=copy, requested_by=who)
         if made:
             queued.append(label)
         elif listing.status == "failed":
