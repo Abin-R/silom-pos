@@ -71,6 +71,7 @@ from bravepos.peak import (
     create_consolidation_contact,
     issue_consolidated_receipt,
     poll_consolidated_receipt,
+    retail_payment_account,
     retire_consolidated_receipt,
 )
 
@@ -480,8 +481,10 @@ class Command(BaseCommand):
         account = None
         if cs is not None:
             to = cs_peak.payment_account(cs, channel)
-            bucket["peak_payments"][to] = bucket["peak_payments"].get(to, ZERO) + filed
             account = cs_peak.revenue_account(cs)
+        else:
+            to = retail_payment_account(bucket["branch"], method)
+        bucket["peak_payments"][to] = bucket["peak_payments"].get(to, ZERO) + filed
 
         for item in order.items.all():
             qty = Decimal(item.qty or 0)
@@ -550,7 +553,9 @@ class Command(BaseCommand):
             "branch_name": bucket["branch_name"],
             "channel": channel,
             "channel_label": cs_peak.channel_label(channel) if channel else "",
-            # The CS branch's receipts say where each part of the money went.
+            # Where each part of the money is filed: Beam to the Beam
+            # receivable, the rest to the branch's account (and for the CS
+            # branch, the accounts in bravepos.cs_peak).
             "peak_payments": [
                 {"account": a, "amount": _f(v)}
                 for a, v in sorted(bucket["peak_payments"].items())

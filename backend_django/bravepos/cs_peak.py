@@ -29,6 +29,8 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.utils import timezone
 
+from .peak import BEAM_RECEIVABLE
+
 # Source → revenue account.  The sources are bravepos.cs_orders.SOURCES.
 REVENUE_ACCOUNTS = {
     "corporate": "410105",
@@ -45,8 +47,8 @@ REVENUE_ACCOUNTS = {
 # How the customer paid → where PEAK records the money.  "BSV003" and
 # "CSH001" are PEAK payment-method codes; the numbers are accounts.
 PAYMENT_ACCOUNTS = {
-    "beam_qr": "113115",       # Accounts Receivable – BEAM
-    "beam_card": "113115",
+    "beam_qr": BEAM_RECEIVABLE,
+    "beam_card": BEAM_RECEIVABLE,
     "transfer": "BSV003",      # Brave Brand Co. bank account (111301)
     "cash": "CSH001",
 }
