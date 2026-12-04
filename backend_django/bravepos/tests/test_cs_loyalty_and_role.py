@@ -60,6 +60,10 @@ class FilingTests(CsLoyaltyTestCase):
         self.assertEqual(kwargs["reward_ids"], [])
         self.assertEqual(Order.objects.get(pk=cs.order_id).crm_order_id, 900)
 
+    def test_a_tiktok_order_earns_no_points(self):
+        self.place(source="tiktok_shop")
+        self.record.assert_not_called()
+
     def test_the_reward_is_sent_with_the_products_as_its_minimum_base(self):
         cs = self.place(crm_reward=REWARD, extra_discount="50")
         kwargs = self.record.call_args.kwargs

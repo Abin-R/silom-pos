@@ -381,7 +381,10 @@ def _void_sale(order, staff, reason):
 # never raises.  CS differs in three ways (decided 2026-12-02): points are
 # earned on the goods only (no points on the delivery fee), the sale is filed
 # as "online", and CS's extra discount does not stop a reward (the reward's
-# minimum is checked against the products alone).
+# minimum is checked against the products alone).  As in instamator, a
+# marketplace order earns nothing: the marketplace owns that customer.
+NO_LOYALTY_SOURCES = {"tiktok_shop"}
+
 
 def _file_loyalty_on_commit(cs):
     pk = cs.pk
@@ -392,6 +395,8 @@ def _file_loyalty(cs_pk):
     from . import loyalty
     cs = CsOrder.objects.select_related("order", "branch").filter(pk=cs_pk).first()
     if cs is None or cs.order is None or cs.order.status == "cancel":
+        return
+    if cs.source in NO_LOYALTY_SOURCES:
         return
     reward = cs.crm_reward if isinstance(cs.crm_reward, dict) else None
     reward_ids = [int(reward["id"])] if reward and str(reward.get("id", "")).isdigit() else []
