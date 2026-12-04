@@ -6392,6 +6392,48 @@ def payment_errors(obj) -> list[str]:
     return errors
 
 
+SIGNATURE_MAX_SIDE = 900
+SIGNATURE_MAX_BYTES = 2 * 1024 * 1024
+
+
+@admin_required
+@require_POST
+def tax_invoice_signature(request):
+    """Upload (or remove) the authorised signature drawn on A4 tax invoices
+    (bravepos.tax_invoice), and the name printed under it.  Kept as a PNG so a
+    transparent signature stays transparent on the page."""
+    import base64
+    import io as _io
+
+    from PIL import Image as _Image, UnidentifiedImageError
+
+    from bravepos.gateways import get_shop_settings
+    s = get_shop_settings()
+    s.tax_invoice_signer = (request.POST.get("signer") or "").strip()[:120]
+    upload = request.FILES.get("signature")
+    if request.POST.get("remove"):
+        s.tax_invoice_signature = ""
+    elif upload is not None:
+        if upload.size > SIGNATURE_MAX_BYTES:
+            messages.error(request, "The signature image is over 2 MB; use a smaller one.")
+            return redirect("backoffice:shop_settings")
+        try:
+            image = _Image.open(upload)
+            image.load()
+        except (UnidentifiedImageError, OSError):
+            messages.error(request, "That file is not an image. Upload a PNG or JPEG of the signature.")
+            return redirect("backoffice:shop_settings")
+        image = image.convert("RGBA")
+        image.thumbnail((SIGNATURE_MAX_SIDE, SIGNATURE_MAX_SIDE))
+        out = _io.BytesIO()
+        image.save(out, format="PNG", optimize=True)
+        s.tax_invoice_signature = "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
+    s.save(update_fields=["tax_invoice_signature", "tax_invoice_signer"])
+    messages.success(request, "Tax invoice signature saved." if s.tax_invoice_signature
+                     else "Tax invoice signature removed: invoices are issued unsigned.")
+    return redirect("backoffice:shop_settings")
+
+
 def can_edit_payment(user) -> bool:
     """Only admins may see or change where the shop's money lands.
 

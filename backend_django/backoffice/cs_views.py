@@ -176,6 +176,25 @@ order_reprint = _action(cs_orders.request_reprint)
 
 
 @login_required
+@require_GET
+def order_tax_invoice(request, order_id):
+    """The order's A4 tax invoice as a PDF (bravepos.tax_invoice), to send the
+    customer.  It bills the order's sale, so it exists once the order is placed."""
+    from bravepos import tax_invoice
+    cs = _order(order_id)
+    if cs_orders.sale_elsewhere(cs):
+        return HttpResponse(f"{cs.reference} was paid and invoiced in Shopster before the switch; "
+                            f"its tax invoice comes from there.", status=400, content_type="text/plain")
+    try:
+        data = tax_invoice.invoice_data(cs)
+    except tax_invoice.NoInvoice as exc:
+        return HttpResponse(str(exc), status=400, content_type="text/plain; charset=utf-8")
+    response = HttpResponse(tax_invoice.render(data), content_type="application/pdf")
+    response["Content-Disposition"] = f'inline; filename="tax-invoice-{data["invoice"]["number"]}.pdf"'
+    return response
+
+
+@login_required
 @require_POST
 def order_beam_link(request, order_id):
     cs = _order(order_id)
