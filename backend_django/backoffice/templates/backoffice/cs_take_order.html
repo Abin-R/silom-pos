@@ -271,6 +271,8 @@
       <button type="button" class="btn btn-blue" id="toPlace">Place order</button>
       <button type="button" class="btn" id="toCopy">Copy summary</button>
       <span class="spacer" style="flex:1"></span>
+      <span class="sub to-hidden" id="toSlipState"></span>
+      <button type="button" class="btn to-hidden" id="toReprint">Print slip again</button>
       <button type="button" class="btn to-hidden" id="toFulfil">Mark fulfilled</button>
       <button type="button" class="btn btn-danger to-hidden" id="toCancel">Cancel order</button>
     </div>
@@ -446,6 +448,13 @@
     $('toPlace').classList.toggle('to-hidden', !draft || payMethod.startsWith('beam'));
     $('toFulfil').classList.toggle('to-hidden', !placed);
     $('toCancel').classList.toggle('to-hidden', closed);
+    // The kitchen slip prints on the CS branch's tablet 48 h before the time.
+    const printed = order.printed_at ? new Date(order.printed_at) : null;
+    $('toSlipState').textContent = draft ? '' : order.needs_reprint ? 'Kitchen slip: reprint waiting'
+      : printed ? `Kitchen slip printed ${printed.toLocaleString('en-GB', {dateStyle: 'short', timeStyle: 'short'})}`
+      : placed ? 'Kitchen slip prints 48 h before the time' : '';
+    $('toSlipState').classList.toggle('to-hidden', !$('toSlipState').textContent);
+    $('toReprint').classList.toggle('to-hidden', !printed || order.needs_reprint || draft);
     schedulePoll();
   }
 
@@ -687,6 +696,9 @@
   }));
   $('toFulfil').addEventListener('click', () => run(async () => {
     order = await api(`/orders/${orderId}/fulfil`, {method: 'POST', body: {}}); render();
+  }));
+  $('toReprint').addEventListener('click', () => run(async () => {
+    order = await api(`/orders/${orderId}/reprint`, {method: 'POST', body: {}}); render();
   }));
   $('toCancel').addEventListener('click', () => run(async () => {
     if (!confirm(`Cancel ${order.reference}?${order.sale_number ? ' Its sale is voided and stock goes back. Any refund is done by hand.' : ''}`)) return;

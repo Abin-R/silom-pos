@@ -47,9 +47,11 @@ class BranchSerializer(serializers.ModelSerializer):
         # rather than a request that is politely declined.
         fields = ['id', 'name', 'code', 'address', 'phone', 'tax_id', 'pos_id',
                   'peak_account_code', 'active', 'created_at', 'cashier_email',
-                  'self_order_enabled', 'crm_loyalty_enabled']
+                  'self_order_enabled', 'crm_loyalty_enabled', 'is_cs']
+        # ``is_cs``: a till signed in to the customer-service branch prints
+        # that branch's kitchen slips (bravepos.cs_orders.claim_due_slips).
         read_only_fields = ['created_at', 'cashier_email', 'self_order_enabled',
-                            'crm_loyalty_enabled']
+                            'crm_loyalty_enabled', 'is_cs']
         # The other half of that: from the same constraint DRF also builds a
         # serializer-level UniqueTogetherValidator, and that one forces every
         # field it covers to be *required* on create — a new branch normally has

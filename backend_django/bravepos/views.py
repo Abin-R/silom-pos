@@ -3074,6 +3074,21 @@ def self_orders_pending(request):
     return Response(OrderSerializer(orders, many=True).data)
 
 
+@api_view(['GET'])
+@require_session
+def cs_slips_pending(request):
+    """Kitchen slips this tablet should print for customer-service orders.
+
+    Only a till signed in to the CS branch gets any.  Like
+    :func:`self_orders_pending`, returning a slip *claims* it: a lost
+    connection means CS asks for the slip again from the backoffice, never
+    that the kitchen gets two.  See ``bravepos.cs_orders.claim_due_slips``.
+    """
+    from . import cs_orders
+    return Response(cs_orders.claim_due_slips(
+        request.session_obj.branch, request.session_obj.id))
+
+
 # ─── Order history filter choices ────────────────────────────────────────────
 ORDER_FILTER_LOOKBACK_DAYS = 90
 

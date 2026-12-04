@@ -23,6 +23,7 @@ Order sources and tags are fixed here, not edited anywhere: they are labels
 """
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 from decimal import Decimal, InvalidOperation
@@ -838,3 +839,100 @@ def summary(cs, lang="th"):
                     f"{settings.CS_BANK_NAME} {t['account']}: {settings.CS_BANK_ACCOUNT_NUMBER}"]
     out += ["", t["note"]]
     return "\n".join(out)
+
+
+# ── Kitchen slips ───────────────────────────────────────────────────────────
+# A CS order's slip prints on the till app signed in to the CS branch, the way
+# self-order receipts do (bravepos.views.self_orders_pending): the tablet polls,
+# the server claims each slip it hands over with a conditional UPDATE, and the
+# claim is the acknowledgement — a dropped connection loses a slip (CS can ask
+# for it again) rather than printing two.
+#
+# What is due:
+#   * a placed order whose delivery/pickup time is within SLIP_LEAD_HOURS and
+#     that has not printed yet;
+#   * a printed order that was edited since, or that CS asked to print again
+#     (``needs_reprint``), marked REPRINT;
+#   * a printed order that was cancelled since, marked CANCELLED, so the
+#     kitchen stops making it.
+# A draft never prints: it is not an order until it is paid.
+SLIP_LEAD_HOURS = 48
+
+
+def _due_slips_q(now):
+    from django.db.models import Q
+    soon = now + datetime.timedelta(hours=SLIP_LEAD_HOURS)
+    first_print = Q(status="placed", printed_at__isnull=True, delivery_at__lte=soon)
+    reprint = Q(status__in=("placed", "cancelled"), needs_reprint=True, printed_at__isnull=False)
+    return first_print | reprint
+
+
+def claim_due_slips(branch, claimant, now=None):
+    """Claim and return the CS orders whose slip this tablet should print now.
+
+    The claiming UPDATE also marks the slip printed (and clears any reprint
+    request), so the row stops being due in the same statement that wins it.
+    No lease is needed, unlike self-orders: there is no "claimed but not yet
+    printed" state for a dead tablet to leave behind."""
+    if branch is None or not branch.is_cs:
+        return []
+    now = now or timezone.now()
+    ids = list(CsOrder.objects.filter(_due_slips_q(now), branch=branch)
+               .order_by("delivery_at").values_list("id", flat=True))
+    won = []
+    for pk in ids:
+        row = CsOrder.objects.filter(pk=pk).values("status", "printed_at").first()
+        if row is None:
+            continue
+        # "reprint" covers both an edit and CS asking again: either way this
+        # slip replaces the one the kitchen already has.
+        kind = ("cancelled" if row["status"] == "cancelled"
+                else "reprint" if row["printed_at"] is not None else "new")
+        # Only one tablet can flip the row: rowcount decides who prints it.
+        if CsOrder.objects.filter(_due_slips_q(now), pk=pk).update(
+                print_claimed_at=now, print_claimed_by=str(claimant)[:64],
+                printed_at=now, needs_reprint=False):
+            won.append((pk, kind))
+    orders = CsOrder.objects.select_related("pickup_branch", "driver").in_bulk([pk for pk, _ in won])
+    return [slip(orders[pk], kind) for pk, kind in won if pk in orders]
+
+
+def slip(cs, kind="new"):
+    """What the kitchen slip says, ready to print."""
+    when = timezone.localtime(cs.delivery_at) if cs.delivery_at else None
+    items = []
+    for it in cs.items or []:
+        items.append({"name": it.get("name", ""), "qty": int(it.get("qty") or 1)})
+        for add_on in it.get("add_ons") or []:
+            items.append({"name": add_on.get("name", ""), "qty": int(add_on.get("qty") or 1), "addon": True})
+    return {
+        "id": str(cs.id),
+        "reference": cs.reference,
+        "kind": kind,
+        "when": when.strftime("%a %d %b %Y  %H:%M") if when else "",
+        "is_delivery": cs.is_delivery,
+        "pickup_branch": cs.pickup_branch.name if cs.pickup_branch and not cs.is_delivery else "",
+        "address": cs.address if cs.is_delivery else "",
+        "address_info": cs.address_info if cs.is_delivery else "",
+        "recipient": " ".join(x for x in (cs.recipient_name, cs.recipient_phone) if x) if cs.is_delivery else "",
+        "driver": cs.driver.name if cs.driver else "",
+        "customer": " ".join(x for x in (cs.customer_name, cs.phone) if x),
+        "source": SOURCES.get(cs.source, (cs.source,))[0],
+        "tags": [TAGS.get(t, t) for t in cs.tags or []],
+        "items": items,
+        "customer_note": cs.customer_note,
+        "internal_note": cs.internal_note,
+    }
+
+
+def request_reprint(cs, staff):
+    """CS asks for the slip again (lost, smudged).  A slip never printed is
+    simply left to print when it is due."""
+    if cs.status not in ("placed", "cancelled"):
+        raise CsOrderError("Only a placed order has a kitchen slip.")
+    if cs.printed_at is None:
+        raise CsOrderError(f"{cs.reference}'s slip has not printed yet; it prints "
+                           f"{SLIP_LEAD_HOURS} hours before the delivery time.")
+    CsOrder.objects.filter(pk=cs.pk).update(needs_reprint=True,
+                                            updated_by_name=getattr(staff, "name", "") or cs.updated_by_name)
+    return CsOrder.objects.get(pk=cs.pk)

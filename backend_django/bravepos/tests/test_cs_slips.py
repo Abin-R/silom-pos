@@ -1,0 +1,144 @@
+"""Kitchen slips for CS orders: printed by the till signed in to the CS
+branch, 48 hours before the delivery time, once; again when the order is
+edited or CS asks; and a CANCELLED slip when a printed order is cancelled.
+
+Run:
+    python manage.py test bravepos.tests.test_cs_slips --settings=bravepos_api.settings_test
+"""
+from __future__ import annotations
+
+import datetime
+import json
+
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+
+from bravepos import cs_orders
+from bravepos.models import BranchSession, CsOrder, Driver, Staff
+from bravepos.tests.test_cs_orders import CsOrderTestCase
+from bravepos.tests.test_user_management_and_audit import sign_in
+
+
+def hours(n):
+    return timezone.now() + datetime.timedelta(hours=n)
+
+
+class SlipTestCase(CsOrderTestCase):
+    def placed(self, when=None, **over):
+        return cs_orders.place(self.draft(delivery_at=when or hours(24), **over), self.agent)
+
+    def claim(self, now=None, branch=None):
+        return cs_orders.claim_due_slips(branch or self.cs, "tablet-1", now=now)
+
+
+class DueTests(SlipTestCase):
+    def test_a_placed_order_prints_once_within_48_hours(self):
+        cs = self.placed(hours(24), driver_id=str(Driver.objects.create(name="Navee").id))
+        slips = self.claim()
+        self.assertEqual([(s["reference"], s["kind"]) for s in slips], [(cs.reference, "new")])
+        self.assertEqual(self.claim(), [])
+        cs.refresh_from_db()
+        self.assertIsNotNone(cs.printed_at)
+        self.assertEqual(cs.print_claimed_by, "tablet-1")
+
+    def test_the_slip_carries_what_the_kitchen_needs(self):
+        self.placed(hours(5), customer_note="Write 'Happy birthday Nok'", recipient_name="Nok")
+        slip = self.claim()[0]
+        self.assertEqual([(i["name"], i["qty"], i.get("addon", False)) for i in slip["items"]],
+                         [("Forest Fairy Cake", 1, False), ("Congrats sign", 1, True),
+                          ("Red Velvet Cookie", 2, False)])
+        self.assertTrue(slip["is_delivery"])
+        self.assertEqual(slip["address"], "1 Silom Rd")
+        self.assertIn("Nok", slip["recipient"])
+        self.assertEqual(slip["customer_note"], "Write 'Happy birthday Nok'")
+        self.assertTrue(slip["when"])
+
+    def test_an_order_further_out_waits_until_48_hours_before(self):
+        cs = self.placed(hours(72))
+        self.assertEqual(self.claim(), [])
+        later = timezone.now() + datetime.timedelta(hours=25)
+        self.assertEqual([s["reference"] for s in self.claim(now=later)], [cs.reference])
+
+    def test_a_draft_never_prints(self):
+        self.draft(delivery_at=hours(2))
+        self.assertEqual(self.claim(), [])
+
+    def test_only_the_cs_branch_prints_them(self):
+        self.placed()
+        self.assertEqual(self.claim(branch=self.bio), [])
+        self.assertEqual(len(self.claim()), 1)
+
+
+class ReprintTests(SlipTestCase):
+    def test_an_edit_after_printing_prints_a_reprint(self):
+        cs = self.placed()
+        self.claim()
+        cs_orders.edit_placed(CsOrder.objects.get(pk=cs.pk), {"customer_note": "No nuts"}, self.agent)
+        slips = self.claim()
+        self.assertEqual([(s["kind"], s["customer_note"]) for s in slips], [("reprint", "No nuts")])
+        self.assertEqual(self.claim(), [])
+
+    def test_an_edit_before_printing_just_prints_the_latest(self):
+        cs = self.placed(hours(72))
+        cs_orders.edit_placed(cs, {"customer_note": "No nuts"}, self.agent)
+        later = timezone.now() + datetime.timedelta(hours=25)
+        self.assertEqual([s["kind"] for s in self.claim(now=later)], ["new"])
+
+    def test_cancelling_a_printed_order_prints_a_cancelled_slip(self):
+        cs = self.placed()
+        self.claim()
+        cs_orders.cancel(CsOrder.objects.get(pk=cs.pk), self.agent)
+        self.assertEqual([s["kind"] for s in self.claim()], ["cancelled"])
+
+    def test_cancelling_before_printing_prints_nothing(self):
+        cs = self.placed()
+        cs_orders.cancel(cs, self.agent)
+        self.assertEqual(self.claim(), [])
+
+    def test_cs_can_ask_for_the_slip_again(self):
+        cs = self.placed()
+        self.claim()
+        cs_orders.request_reprint(CsOrder.objects.get(pk=cs.pk), self.agent)
+        self.assertEqual([s["kind"] for s in self.claim()], ["reprint"])
+
+    def test_asking_before_it_printed_is_refused(self):
+        cs = self.placed(hours(72))
+        with self.assertRaisesMessage(cs_orders.CsOrderError, "has not printed yet"):
+            cs_orders.request_reprint(cs, self.agent)
+
+
+class EndpointTests(SlipTestCase):
+    def session(self, branch):
+        staff = Staff.objects.create(name="Tablet", email=f"t-{branch.pk}@test.local",
+                                     password_hash="x", role="cashier")
+        staff.branches.add(branch)
+        return BranchSession.objects.create(token=f"tok{branch.pk.hex}"[:36], branch=branch, staff=staff)
+
+    def get(self, session):
+        return self.client.get("/api/cs-slips/pending",
+                               HTTP_AUTHORIZATION=f"Bearer {session.token}")
+
+    def test_the_cs_tablet_gets_its_slips_and_others_get_none(self):
+        cs = self.placed()
+        other = self.get(self.session(self.bio))
+        self.assertEqual((other.status_code, other.json()), (200, []))
+        mine = self.get(self.session(self.cs))
+        self.assertEqual([s["reference"] for s in mine.json()], [cs.reference])
+
+    def test_the_branch_list_says_which_branch_is_cs(self):
+        response = self.client.get("/api/branches", HTTP_AUTHORIZATION=f"Bearer {self.session(self.cs).token}")
+        flags = {b["name"]: b["is_cs"] for b in response.json()}
+        self.assertTrue(flags["Biohouse CS team"])
+        self.assertFalse(flags["BIO HOUSE"])
+
+    def test_the_backoffice_reprint_button(self):
+        cs = self.placed()
+        self.claim()
+        client = Client()
+        sign_in(client, self.agent)
+        response = client.post(reverse("backoffice:cs_order_reprint", args=[cs.id]), "{}",
+                               content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["needs_reprint"])
+        self.assertIsNotNone(response.json()["printed_at"])
