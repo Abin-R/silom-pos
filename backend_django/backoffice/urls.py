@@ -40,6 +40,8 @@ urlpatterns = [
     # Custom Pay options on the till
     path("payment-types", views.payment_types, name="payment_types"),
     # Customer-service orders: the take-order page's JSON API (cs_views).
+    path("cs/take-order", cs_views.take_order_page, name="cs_take_order"),
+    path("cs/take-order/<uuid:order_id>", cs_views.take_order_page, name="cs_take_order_edit"),
     path("cs/api/options", cs_views.options, name="cs_options"),
     path("cs/api/customer", cs_views.customer_lookup, name="cs_customer_lookup"),
     path("cs/api/quote", cs_views.delivery_quote, name="cs_delivery_quote"),

@@ -143,6 +143,13 @@ class BeamLinkTests(CsOrderTestCase):
         with self.assertRaises(cs_orders.CsOrderError):
             cs_orders.create_beam_link(cs, self.agent)
 
+    def test_a_branch_without_beam_keys_is_refused_not_crashed(self, create, get, disable):
+        from bravepos.gateways import GatewayConfigError
+        cs = self.draft(payment_method="beam_qr")
+        create.side_effect = GatewayConfigError("Beam credentials not configured.")
+        with self.assertRaisesMessage(cs_orders.CsOrderError, "Beam credentials not configured"):
+            cs_orders.create_beam_link(cs, self.agent)
+
     def test_the_sweeper_places_paid_drafts_nobody_has_open(self, create, get, disable):
         cs = self.draft(payment_method="beam_card")
         create.return_value = made("lk_1", cs.total)
@@ -299,3 +306,32 @@ class ApiTests(CsOrderTestCase):
         sign_in(client, viewer)
         response = client.get(reverse("backoffice:cs_options"))
         self.assertNotEqual(response.status_code, 200)
+
+
+# ── The page ────────────────────────────────────────────────────────────────
+class PageTests(CsOrderTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client = Client()
+        sign_in(self.client, self.agent)
+
+    def test_the_page_loads_with_its_script(self):
+        response = self.client.get(reverse("backoffice:cs_take_order"))
+        self.assertContains(response, "Take order")
+        self.assertContains(response, "/backoffice/cs/api")
+        self.assertContains(response, "let orderId = '';")
+
+    def test_an_existing_order_opens_with_its_id(self):
+        cs = self.draft()
+        response = self.client.get(reverse("backoffice:cs_take_order_edit", args=[cs.id]))
+        from django.utils.html import escapejs
+        self.assertContains(response, f"let orderId = '{escapejs(str(cs.id))}';")
+
+    def test_an_unknown_order_is_a_404(self):
+        import uuid
+        self.assertEqual(self.client.get(reverse("backoffice:cs_take_order_edit",
+                                                 args=[uuid.uuid4()])).status_code, 404)
+
+    def test_the_sidebar_offers_it(self):
+        self.assertContains(self.client.get(reverse("backoffice:cs_take_order")),
+                            'href="/backoffice/cs/take-order"')

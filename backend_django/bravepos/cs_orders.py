@@ -157,11 +157,36 @@ def items_subtotal(items) -> Decimal:
     return total
 
 
+def reward_discount_for(reward, gross):
+    """What one CRM reward takes off, worked out here as the till does — never
+    taken from the page.  ``fixed``: baht off; ``percent``: per cent of the
+    order, capped at the reward's maximum; a free-item or other reward takes
+    nothing off the price."""
+    if not isinstance(reward, dict):
+        return ZERO
+    try:
+        value = Decimal(str(reward.get("discount_value") or 0))
+    except InvalidOperation:
+        return ZERO
+    kind = reward.get("kind")
+    if kind == "fixed":
+        off = value
+    elif kind == "percent":
+        off = gross * value / 100
+        cap = reward.get("max_discount_amount")
+        if cap not in (None, ""):
+            off = min(off, Decimal(str(cap)))
+    else:
+        return ZERO
+    return max(min(off, gross), ZERO).quantize(Decimal("0.01"))
+
+
 def price(cs):
     """Work out and store ``goods_total`` and ``total`` from the cart, the
     delivery fee, the extra charge and the discounts.  A Beam card payment adds
     the card fee the till adds, so the total is what the customer pays."""
     gross = items_subtotal(cs.items) + cs.delivery_fee + cs.extra_charge
+    cs.reward_discount = reward_discount_for(cs.crm_reward, gross)
     discount = min(cs.extra_discount + cs.reward_discount, gross)
     cs.goods_total = gross - discount
     settings = get_shop_settings()
@@ -178,7 +203,7 @@ EDITABLE = (
     "is_delivery", "pickup_branch_id", "delivery_at", "address", "address_info",
     "lat", "lng", "recipient_name", "recipient_phone", "vehicle", "delivery_quote",
     "delivery_fee", "driver_id", "extra_discount", "extra_discount_reason",
-    "extra_charge", "extra_charge_reason", "crm_reward", "reward_discount",
+    "extra_charge", "extra_charge_reason", "crm_reward",
     "payment_method", "customer_note", "internal_note", "tax_invoice",
 )
 
@@ -190,7 +215,7 @@ def _apply(cs, data):
         if key not in data:
             continue
         value = data[key]
-        if key in ("delivery_fee", "extra_discount", "extra_charge", "reward_discount"):
+        if key in ("delivery_fee", "extra_discount", "extra_charge"):
             value = _money(value, key.replace("_", " "))
         elif key == "delivery_quote":
             value = _money(value, "delivery quote") if value not in (None, "") else None
@@ -238,6 +263,11 @@ def placing_errors(cs):
             errors.append("A delivery needs its map pin.")
     if cs.source != "shop" and cs.delivery_at is None:
         errors.append("Choose the delivery or pickup date and time.")
+    reward = cs.crm_reward if isinstance(cs.crm_reward, dict) else None
+    if reward and reward.get("min_order_amount") not in (None, ""):
+        if items_subtotal(cs.items) < Decimal(str(reward["min_order_amount"])):
+            errors.append(f"The reward \u201c{reward.get('title', '')}\u201d needs an order of at least "
+                          f"\u0e3f{reward['min_order_amount']}.")
     if cs.payment_method == "transfer" and not (cs.pk and cs.slips.exists()):
         errors.append("A transfer needs its payment slip.")
     return errors
@@ -438,7 +468,7 @@ def create_beam_link(cs, staff):
     """A Beam link for what the customer owes: the whole order while it is a
     draft (older unpaid links are switched off, so only the current total can
     be paid), or the outstanding top-up once it is placed."""
-    from .gateways import GatewayError, beam_create_link, beam_disable_link
+    from .gateways import GatewayConfigError, GatewayError, beam_create_link, beam_disable_link
     sync_beam_links(cs, staff)
     cs = CsOrder.objects.get(pk=cs.pk)
     if cs.payment_method not in BEAM:
@@ -455,14 +485,14 @@ def create_beam_link(cs, staff):
                 try:
                     beam_disable_link(link["id"], branch=cs.branch)
                     link["status"] = "disabled"
-                except GatewayError as exc:
+                except (GatewayError, GatewayConfigError) as exc:
                     logger.warning("CS %s: could not disable Beam link %s: %s",
                                    cs.reference, link.get("id"), exc)
     try:
         made = beam_create_link(amount, cs.reference, "card" if cs.payment_method == "beam_card" else "qr",
                                 description=f"Rolling Pinn order {cs.reference}", branch=cs.branch)
-    except GatewayError as exc:
-        raise CsOrderError(f"Beam refused the link: {exc}")
+    except (GatewayError, GatewayConfigError) as exc:
+        raise CsOrderError(f"No Beam link: {exc}")
     links.append({"id": made["link_id"], "url": made["payment_uri"], "amount": str(amount),
                   "method": cs.payment_method, "kind": "full" if cs.status == "draft" else "topup",
                   "status": "active", "created_at": timezone.now().isoformat(),
@@ -476,7 +506,7 @@ def sync_beam_links(cs, staff=None):
     """Ask Beam about every link still open and record what was paid, once.
     Returns the order as it now stands.  Safe to run from the page and the
     sweeper at the same time: the order row is locked while it runs."""
-    from .gateways import GatewayError, beam_get_link
+    from .gateways import GatewayConfigError, GatewayError, beam_get_link
     paid = []
     with transaction.atomic():
         cs = CsOrder.objects.select_for_update().get(pk=cs.pk)
@@ -487,7 +517,7 @@ def sync_beam_links(cs, staff=None):
                 continue
             try:
                 state = beam_get_link(link["id"], branch=cs.branch)
-            except GatewayError as exc:
+            except (GatewayError, GatewayConfigError) as exc:
                 logger.warning("CS %s: Beam link %s not checked: %s", cs.reference, link.get("id"), exc)
                 continue
             if state["status"] == "successful":
