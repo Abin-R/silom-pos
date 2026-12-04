@@ -1043,6 +1043,11 @@ class Settings(models.Model):
     address_line_2 = models.CharField(max_length=200, blank=True, default="")
     # Legal entity printed above the address on tax-invoice receipts.
     company_name = models.CharField(max_length=200, blank=True, default="")
+    # The authorised signature on A4 tax invoices (bravepos.tax_invoice):
+    # accounting requires it.  A PNG data URI uploaded in Shop settings, kept
+    # here rather than in the code so it can be changed without a release.
+    tax_invoice_signature = models.TextField(blank=True, default="")
+    tax_invoice_signer = models.CharField(max_length=120, blank=True, default="")
     currency = models.CharField(max_length=8, default="THB")
     phone = models.CharField(max_length=32, blank=True, default="")
 

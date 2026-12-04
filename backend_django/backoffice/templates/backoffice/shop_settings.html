@@ -224,4 +224,35 @@
     </div>
   </div>
 </form>
+
+{% if user.role == 'admin' %}
+{% comment %}The authorised signature on CS orders' A4 tax invoices (bravepos.tax_invoice); accounting requires it.{% endcomment %}
+<form method="post" action="{% url 'backoffice:tax_invoice_signature' %}" enctype="multipart/form-data" style="margin-top:16px">
+  {% csrf_token %}
+  <div class="panel">
+    <div class="panel-h">Tax invoice signature <span class="sm">shop-wide · the authorised signature on A4 tax invoices</span></div>
+    <div class="form-grid">
+      <div class="field">
+        <label>Current signature</label>
+        {% if settings.tax_invoice_signature %}
+          <img src="{{ settings.tax_invoice_signature }}" alt="Signature" style="max-height:90px;max-width:280px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px">
+        {% else %}<span class="hint">None: invoices are issued unsigned.</span>{% endif %}
+      </div>
+      <div class="field">
+        <label for="f-sig">Upload a new one</label>
+        <input id="f-sig" type="file" name="signature" accept="image/png,image/jpeg">
+        <span class="hint">A PNG with a transparent background looks best.</span>
+      </div>
+      <div class="field">
+        <label for="f-signer">Name under it</label>
+        <input id="f-signer" type="text" name="signer" maxlength="120" value="{{ settings.tax_invoice_signer }}" placeholder="e.g. Accounting TRP">
+      </div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-blue"><svg><use href="#i-check"/></svg> Save signature</button>
+      {% if settings.tax_invoice_signature %}<button type="submit" name="remove" value="1" class="btn">Remove signature</button>{% endif %}
+    </div>
+  </div>
+</form>
+{% endif %}
 {% endblock %}

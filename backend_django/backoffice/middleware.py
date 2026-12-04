@@ -191,6 +191,7 @@ CS_WRITE_URL_NAMES = frozenset({
 CS_URL_NAMES = CS_WRITE_URL_NAMES | frozenset({
     "login", "app_css", "favicon", "apple_touch_icon", "product_image",
     "cs_orders", "cs_drivers", "cs_options", "cs_customer_lookup", "cs_order_slip_image",
+    "cs_order_tax_invoice",
 })
 
 # role -> (pages it may open, pages it may also POST to)

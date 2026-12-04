@@ -257,7 +257,9 @@
           <div class="field"><label for="ti-name">Name</label><input id="ti-name" class="inp" maxlength="128"></div>
           <div class="field"><label for="ti-tax">Tax ID</label><input id="ti-tax" class="inp" maxlength="13" inputmode="numeric"></div>
           <div class="field wide"><label for="ti-addr">Address</label><input id="ti-addr" class="inp" maxlength="300"></div>
-          <div class="field"><label for="ti-branch">Head office / branch</label><input id="ti-branch" class="inp" maxlength="60" placeholder="Head office"></div>
+          <div class="field"><label for="ti-branch">Head office / branch</label><input id="ti-branch" class="inp" maxlength="60" placeholder="สำนักงานใหญ่"></div>
+          <div class="field"><label for="ti-phone">Phone</label><input id="ti-phone" class="inp" maxlength="32"></div>
+          <div class="field"><label for="ti-email">Email</label><input id="ti-email" class="inp" type="email" maxlength="120"></div>
         </div>
       </details>
     </div>
@@ -279,6 +281,7 @@
       <span class="spacer" style="flex:1"></span>
       <span class="sub to-hidden" id="toSlipState"></span>
       <button type="button" class="btn to-hidden" id="toReprint">Print slip again</button>
+      <a class="btn to-hidden" id="toTaxInvoice" target="_blank" rel="noopener">Tax invoice (PDF)</a>
       <button type="button" class="btn to-hidden" id="toFulfil">Mark fulfilled</button>
       <button type="button" class="btn btn-danger to-hidden" id="toCancel">Cancel order</button>
     </div>
@@ -353,7 +356,8 @@
   }
   function payload() {
     const ti = {name: $('ti-name').value.trim(), tax_id: $('ti-tax').value.trim(),
-                address: $('ti-addr').value.trim(), branch: $('ti-branch').value.trim()};
+                address: $('ti-addr').value.trim(), branch: $('ti-branch').value.trim(),
+                phone: $('ti-phone').value.trim(), email: $('ti-email').value.trim()};
     return {
       phone: $('f-phone').value.trim(), customer_name: $('f-name').value.trim(),
       source: $('f-source').value, source_name: $('f-source-name').value.trim(), chat_url: $('f-chat').value.trim(),
@@ -417,6 +421,7 @@
     $('f-note').value = o.customer_note || ''; $('f-inote').value = o.internal_note || '';
     const ti = o.tax_invoice || {};
     $('ti-name').value = ti.name || ''; $('ti-tax').value = ti.tax_id || ''; $('ti-addr').value = ti.address || ''; $('ti-branch').value = ti.branch || '';
+    $('ti-phone').value = ti.phone || ''; $('ti-email').value = ti.email || '';
     placePin(false);
   }
   function render() {
@@ -463,6 +468,10 @@
       : placed ? 'Kitchen slip prints 48 h before the time' : '';
     $('toSlipState').classList.toggle('to-hidden', !$('toSlipState').textContent);
     $('toReprint').classList.toggle('to-hidden', !printed || order.needs_reprint || draft);
+    // The A4 tax invoice bills the sale: once placed, for a buyer with a tax ID.
+    const ti = order.tax_invoice || {};
+    $('toTaxInvoice').classList.toggle('to-hidden', !(order.sale_number && ti.name && ti.tax_id));
+    $('toTaxInvoice').href = `/backoffice/cs/api/orders/${order.id}/tax-invoice.pdf`;
     schedulePoll();
   }
 
