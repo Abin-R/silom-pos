@@ -10,7 +10,7 @@ The work is in these PRs (none merged yet):
 
 | Repo | PRs | What |
 |---|---|---|
-| silom-pos | #9 → #11 → #12 → … → #21 (each based on the previous) | Shopster ID optional; CS orders end to end; PEAK by channel; Grab/TikTok product push; TikTok import; cutover script |
+| silom-pos | #9 → #11 → #12 → … → #21 → #23 (each based on the previous) | Shopster ID optional; CS orders end to end; PEAK by channel; Grab/TikTok product push; TikTok import; cutover script; A4 tax invoice |
 | silom-pos | #10 | Calendar "create PEAK receipt" page |
 | shopify_django_app | #69, #70, #71, #72, #73 | PEAK token refresh, SeaTalk brain webhook, calendar receipt link, TikTok importer, agent report |
 
@@ -39,8 +39,8 @@ Order of events: **A** (any time before) → **B** (deploy, dormant) → **C**
 ## B. Deploy (dormant: nothing changes for CS yet)
 
 ### silom-pos (BravePOS)
-- [ ] Merge in order #9, #11, #12, #13, #14, #15, #16, #17, #18, #19, #20, #21 (and #10 on main).
-- [ ] Migrations **0112 → 0117** (`python manage.py migrate`). All additive except 0117, which
+- [ ] Merge in order #9, #11, #12, #13, #14, #15, #16, #17, #18, #19, #20, #21, #23 (and #10 on main).
+- [ ] Migrations **0112 → 0118** (`python manage.py migrate`). All additive except 0117, which
   replaces a ChannelListing constraint.
 - [ ] Environment:
 
@@ -85,6 +85,8 @@ Order of events: **A** (any time before) → **B** (deploy, dormant) → **C**
 - [ ] **CRM**: set its `crm_branch_id` (its CRM shop) and add it to `CRM_BRANCHES`, then restart.
   Until then CS sales earn no points and an order with a reward is refused.
 - [ ] **Users**: one account per agent, role **Customer service**, with their **Chatwoot email**.
+- [ ] **Shop settings → Tax invoice signature** (admin): upload the authorised signature and the name
+  under it (e.g. "Accounting TRP"). Accounting requires it on CS orders' A4 tax invoices.
 - [ ] CS tablet: till app signed in to **Biohouse CS team**, printer set and a test print done.
 - [ ] Smoke test on the live site with a 1-baht item, then cancel it: take order → delivery with
   Maps + Lalamove quote → Beam QR link opens → transfer order with slip places → it appears in
@@ -148,4 +150,5 @@ there. No data is lost either way.
   receipt endpoint to anything but the backoffice (#71, step 3).
 - [ ] Archive (never delete) the TikTok-only deal products once TikTok stops selling them.
 
-Still waiting on the owner: the **tax-invoice PDF format** for CS orders (O8).
+All decisions are made: the A4 tax-invoice format (O8) was approved by accounting with the
+authorised signature (#23).
