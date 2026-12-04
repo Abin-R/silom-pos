@@ -112,7 +112,7 @@ class ChannelReceiptTests(CsPeakTestCase):
         OrderItem.objects.create(order=order, name="Cookie", price=Decimal("95"), qty=1)
         Order.objects.filter(pk=order.pk).update(created_at=noon(self.yesterday))
         bio = self.receipts()[("BIO HOUSE", "")]
-        self.assertEqual(bio["peak_payments"], [])
+        self.assertEqual(bio["peak_payments"], [{"account": "BSV003", "amount": 95.0}])
         self.assertIsNone(bio["items"][0]["account_code"])
 
 

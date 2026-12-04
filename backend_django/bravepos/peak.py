@@ -214,6 +214,20 @@ def create_consolidation_contact(name: str = CONSOLIDATION_CONTACT_NAME) -> str:
         )
 
 
+# Accounts Receivable – BEAM.  Beam pays the money out later, so accounting
+# books every Beam payment (QR, card, and the wallets Beam collects for:
+# "Beam KPlus", "Beam TrueMoney", …) to this receivable rather than the bank.
+BEAM_RECEIVABLE = "113115"
+
+
+def retail_payment_account(branch, method: str) -> str:
+    """Where a till bill's money is filed: Beam to the Beam receivable,
+    everything else to the branch's own account (BSV003 unless set)."""
+    if (method or "").startswith("Beam"):
+        return BEAM_RECEIVABLE
+    return ((branch.peak_account_code if branch else "") or "BSV003").strip() or "BSV003"
+
+
 def _payment_method(account_code: str, amount: float) -> dict:
     """A Peak payment.  Peak's own payment-method codes (letters then digits:
     "BSV003" the bank, "CSH001" cash) are sent as a ``code``; a
