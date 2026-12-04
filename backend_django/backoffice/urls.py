@@ -1,7 +1,7 @@
 from django.contrib.auth import views as auth_views
 from django.urls import path
 
-from . import addon_views, periodic_check_views, production_views, views
+from . import addon_views, cs_views, periodic_check_views, production_views, views
 
 app_name = "backoffice"
 
@@ -39,6 +39,19 @@ urlpatterns = [
     path("dashboard", views.dashboard, name="dashboard"),
     # Custom Pay options on the till
     path("payment-types", views.payment_types, name="payment_types"),
+    # Customer-service orders: the take-order page's JSON API (cs_views).
+    path("cs/api/options", cs_views.options, name="cs_options"),
+    path("cs/api/customer", cs_views.customer_lookup, name="cs_customer_lookup"),
+    path("cs/api/quote", cs_views.delivery_quote, name="cs_delivery_quote"),
+    path("cs/api/orders", cs_views.order_create, name="cs_order_create"),
+    path("cs/api/orders/<uuid:order_id>", cs_views.order_detail, name="cs_order_detail"),
+    path("cs/api/orders/<uuid:order_id>/place", cs_views.order_place, name="cs_order_place"),
+    path("cs/api/orders/<uuid:order_id>/cancel", cs_views.order_cancel, name="cs_order_cancel"),
+    path("cs/api/orders/<uuid:order_id>/fulfil", cs_views.order_fulfil, name="cs_order_fulfil"),
+    path("cs/api/orders/<uuid:order_id>/beam-link", cs_views.order_beam_link, name="cs_order_beam_link"),
+    path("cs/api/orders/<uuid:order_id>/slips", cs_views.order_slip_upload, name="cs_order_slip_upload"),
+    path("cs/api/orders/<uuid:order_id>/slips/<uuid:slip_id>.jpg", cs_views.order_slip_image,
+         name="cs_order_slip_image"),
     path("payment-types/<uuid:type_id>/edit", views.payment_type_edit, name="payment_type_edit"),
     path("payment-types/<uuid:type_id>/toggle", views.payment_type_toggle, name="payment_type_toggle"),
     path("payment-types/<uuid:type_id>/delete", views.payment_type_delete, name="payment_type_delete"),

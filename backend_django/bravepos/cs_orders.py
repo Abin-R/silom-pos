@@ -417,19 +417,163 @@ def fulfil(cs, staff):
 
 
 def record_beam_payment(cs, amount, *, charge_id="", link_id="", staff=None):
-    """Beam says ``amount`` was paid on one of this order's links.  A draft
-    paid in full is placed; on a placed order it settles the outstanding top-up."""
+    """Beam says ``amount`` was paid on one of this order's links.
+
+    It is added to what the order has been paid.  A draft is placed once that
+    covers its total (a part payment is kept, not lost, and the order stays a
+    draft); on a placed order it settles the outstanding top-up."""
     amount = _money(amount)
-    if cs.status == "draft":
-        if amount < cs.total:
-            raise CsOrderError(f"{cs.reference}: ฿{amount} paid of ฿{cs.total}; not placed.")
-        return place(cs, staff, paid=amount,
-                     gateway_ids={"beam_charge_id": charge_id, "beam_link_id": link_id})
     with transaction.atomic():
         cs = CsOrder.objects.select_for_update().get(pk=cs.pk)
         cs.paid_amount += amount
         cs.save(update_fields=["paid_amount", "updated_at"])
+        if cs.status == "draft" and cs.paid_amount >= cs.total:
+            return place(cs, staff, paid=cs.paid_amount,
+                         gateway_ids={"beam_charge_id": charge_id, "beam_link_id": link_id})
         return cs
+
+
+# ── Beam links ──────────────────────────────────────────────────────────────
+def create_beam_link(cs, staff):
+    """A Beam link for what the customer owes: the whole order while it is a
+    draft (older unpaid links are switched off, so only the current total can
+    be paid), or the outstanding top-up once it is placed."""
+    from .gateways import GatewayError, beam_create_link, beam_disable_link
+    sync_beam_links(cs, staff)
+    cs = CsOrder.objects.get(pk=cs.pk)
+    if cs.payment_method not in BEAM:
+        raise CsOrderError("The payment method is not Beam.")
+    if cs.status not in ("draft", "placed"):
+        raise CsOrderError(f"{cs.reference} is {cs.get_status_display().lower()}.")
+    amount = cs.outstanding
+    if amount <= 0:
+        raise CsOrderError("Nothing is owed on this order.")
+    links = list(cs.beam_links or [])
+    if cs.status == "draft":
+        for link in links:
+            if link.get("status") == "active":
+                try:
+                    beam_disable_link(link["id"], branch=cs.branch)
+                    link["status"] = "disabled"
+                except GatewayError as exc:
+                    logger.warning("CS %s: could not disable Beam link %s: %s",
+                                   cs.reference, link.get("id"), exc)
+    try:
+        made = beam_create_link(amount, cs.reference, "card" if cs.payment_method == "beam_card" else "qr",
+                                description=f"Rolling Pinn order {cs.reference}", branch=cs.branch)
+    except GatewayError as exc:
+        raise CsOrderError(f"Beam refused the link: {exc}")
+    links.append({"id": made["link_id"], "url": made["payment_uri"], "amount": str(amount),
+                  "method": cs.payment_method, "kind": "full" if cs.status == "draft" else "topup",
+                  "status": "active", "created_at": timezone.now().isoformat(),
+                  "created_by": getattr(staff, "name", "") or ""})
+    CsOrder.objects.filter(pk=cs.pk).update(beam_links=links)
+    cs.beam_links = links
+    return links[-1]
+
+
+def sync_beam_links(cs, staff=None):
+    """Ask Beam about every link still open and record what was paid, once.
+    Returns the order as it now stands.  Safe to run from the page and the
+    sweeper at the same time: the order row is locked while it runs."""
+    from .gateways import GatewayError, beam_get_link
+    paid = []
+    with transaction.atomic():
+        cs = CsOrder.objects.select_for_update().get(pk=cs.pk)
+        links = list(cs.beam_links or [])
+        changed = False
+        for link in links:
+            if link.get("status") not in ("active", "disabled") or link.get("recorded"):
+                continue
+            try:
+                state = beam_get_link(link["id"], branch=cs.branch)
+            except GatewayError as exc:
+                logger.warning("CS %s: Beam link %s not checked: %s", cs.reference, link.get("id"), exc)
+                continue
+            if state["status"] == "successful":
+                link.update(status="paid", recorded=True, charge_id=state.get("charge_id", ""),
+                            paid_amount=str(state["amount"]))
+                paid.append(link)
+                changed = True
+            elif state["status"] == "failed" and link["status"] == "active":
+                link["status"] = "closed"
+                changed = True
+        if changed:
+            cs.beam_links = links
+            cs.save(update_fields=["beam_links", "updated_at"])
+        for link in paid:
+            cs = record_beam_payment(cs, Decimal(link["paid_amount"]), charge_id=link["charge_id"],
+                                     link_id=link["id"], staff=staff)
+    return CsOrder.objects.get(pk=cs.pk)
+
+
+# ── The transfer QR the customer opens ──────────────────────────────────────
+QR_SALT = "cs-transfer-qr"
+
+
+def transfer_qr_url(cs):
+    """A public link to a PromptPay QR for what this order owes.  Signed, so
+    references cannot be walked to see other orders' amounts."""
+    from django.conf import settings
+    from django.core import signing
+    base = settings.BRAVEPOS.get("PUBLIC_BASE_URL", "https://pos.rollingpinn.com")
+    return f"{base}/cs/pay/{signing.dumps(cs.reference, salt=QR_SALT)}/qr.png"
+
+
+def order_for_qr_token(token):
+    from django.core import signing
+    try:
+        reference = signing.loads(token, salt=QR_SALT)
+    except signing.BadSignature:
+        return None
+    return CsOrder.objects.filter(reference=reference).first()
+
+
+# ── Delivery quote ──────────────────────────────────────────────────────────
+def delivery_quote(lat, lng, vehicle):
+    """``{"quote", "fee"}``: Lalamove's price and the fee CS charges for it."""
+    from . import lalamove
+    try:
+        quoted = lalamove.quote(lat, lng, vehicle)
+    except lalamove.LalamoveError as exc:
+        raise CsOrderError(str(exc))
+    return {"quote": quoted, "fee": lalamove.delivery_fee(quoted)}
+
+
+# ── Who is this customer ────────────────────────────────────────────────────
+def lookup_customer(phone):
+    """What the take-order page shows for a phone: the customer book entry,
+    addresses earlier CS orders went to, and their CRM points and rewards."""
+    from types import SimpleNamespace
+
+    from . import crm, loyalty
+    e164 = customers.to_e164(phone)
+    if not e164:
+        raise CsOrderError("Type a phone number.")
+    customer = Customer.objects.filter(phone=e164).first()
+    seen, addresses = set(), []
+    for row in (CsOrder.objects.filter(phone=e164, is_delivery=True).exclude(address="")
+                .order_by("-created_at").values("address", "address_info", "lat", "lng",
+                                                 "recipient_name", "recipient_phone")[:20]):
+        key = row["address"].strip().lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        addresses.append({k: (str(v) if v is not None else None) for k, v in row.items()})
+        if len(addresses) == 5:
+            break
+    try:
+        crm_panel = loyalty.member_for_customer(
+            cs_branch(), SimpleNamespace(phone=e164, name=customer.name if customer else ""))
+    except (crm.CrmError, CsOrderError) as exc:
+        crm_panel = {"enabled": False, "error": str(exc)}
+    return {
+        "phone": e164,
+        "customer": ({"id": str(customer.id), "name": customer.name,
+                      "gender": getattr(customer, "gender", "")} if customer else None),
+        "addresses": addresses,
+        "crm": crm_panel,
+    }
 
 
 def add_slip(cs, fileobj, staff):
@@ -439,3 +583,100 @@ def add_slip(cs, fileobj, staff):
     data, width, height = images.compress_attachment(fileobj)
     return CsSlip.objects.create(cs_order=cs, data=data, width=width, height=height,
                                  uploaded_by_name=getattr(staff, "name", "") or "")
+
+
+# ── The summary CS pastes into the chat ─────────────────────────────────────
+# Shopster's wording.  Where Shopster had no Thai, the Thai summary keeps the
+# English label, as it always has.
+LABELS = {
+    "en": {"order": "Order", "date": "Date", "address": "Address", "address_info": "Address Info",
+           "name": "Name", "tel": "Tel", "recipient": "Recipient Name", "comments": "Comments",
+           "total_products": "Total Products", "products": "Products Cost", "shipping": "Shipping Cost",
+           "discount": "Discount", "charge": "Additional Charges", "card_fee": "Processing Fee",
+           "total": "Total Cost", "paid": "Paid", "due": "Amount due", "link": "Payment Link",
+           "qr": "Payment QR", "transfer": "Please transfer", "to": "To",
+           "account": "Account Number", "pickup": "Pickup at",
+           "note": "** Please note that the delivery address as well as time cannot be edited 24 hours "
+                   "prior to the delivery time, since our new delivery system is booking drivers in "
+                   "advance to ensure that we can get your sweets delivered as punctual as possible."},
+    "th": {"order": "Order", "date": "Date", "address": "ที่อยู่", "address_info": "Address Info",
+           "name": "ชื่อ", "tel": "โทร", "recipient": "ชื่อผู้รับ", "comments": "โน๊ตถึงร้าน",
+           "total_products": "สินค้าทั้งหมด", "products": "ราคาสินค้า", "shipping": "ค่าส่ง",
+           "discount": "ส่วนลด", "charge": "Additional Charges", "card_fee": "Processing Fee",
+           "total": "ยอดที่ชำระ", "paid": "ชำระแล้ว", "due": "ยอดค้างชำระ", "link": "Payment Link",
+           "qr": "การชำระเงิน คิวอาร์", "transfer": "Please transfer", "to": "To",
+           "account": "Account Number", "pickup": "รับที่",
+           "note": "** โปรดทราบว่า ทางเราไม่สามารถแก้ไขที่อยู่จัดส่งและเวลาจัดส่งได้ภายใน 24 ชั่วโมงก่อน"
+                   "เวลาทำการจัดส่งสินค้า เนื่องจากระบบการจัดส่งของเรา จะทำการวางแผนการเดินทาง "
+                   "และจองพนักงานขับรถล่วงหน้า เพื่อให้มั่นใจว่าสินค้าของคุณจะถูกจัดส่งได้ถูกต้องและตรงเวลา"},
+}
+DAYS = {"en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+        "th": ["วันจันทร์", "วันอังคาร", "วันพุธ", "วันพฤหัสบดี", "วันศุกร์", "วันเสาร์", "วันอาทิตย์"]}
+
+
+def _baht(amount):
+    amount = Decimal(amount)
+    return f"฿ {amount:,.0f}" if amount == amount.to_integral() else f"฿ {amount:,.2f}"
+
+
+def summary(cs, lang="th"):
+    """The order as CS sends it to the customer, in Thai or English."""
+    from django.conf import settings
+    t = LABELS[lang]
+    out = [f"{t['order']} #{cs.reference}"]
+    if cs.delivery_at:
+        start = timezone.localtime(cs.delivery_at)
+        end = start + timezone.timedelta(hours=1)
+        out.append(f"{t['date']}: *{start:%d/%m/%Y %H:%M} - {end:%H:%M}* ({DAYS[lang][start.weekday()]})")
+    if cs.is_delivery:
+        out.append(f"{t['address']}: {cs.address}")
+        if cs.address_info:
+            out.append(f"{t['address_info']}: {cs.address_info}")
+    elif cs.pickup_branch:
+        place_text = cs.pickup_branch.address or cs.pickup_branch.name
+        out.append(f"{t['pickup']}: {cs.pickup_branch.name}"
+                   + (f" ({place_text})" if place_text != cs.pickup_branch.name else ""))
+    out.append("")
+    out.append(" ".join(x for x in (f"{t['name']}: {cs.customer_name}" if cs.customer_name else "",
+                                    f"{t['tel']}: {cs.phone}" if cs.phone else "") if x))
+    if cs.recipient_name or cs.recipient_phone:
+        out.append(" ".join(x for x in (f"{t['recipient']}: {cs.recipient_name}" if cs.recipient_name else "",
+                                        f"{t['tel']}: {cs.recipient_phone}" if cs.recipient_phone else "") if x))
+    out.append("")
+    count = 0
+    for it in cs.items:
+        out.append(f"• {it['qty']}x - {it['name']}")
+        for a in it.get("add_ons") or []:
+            out.append(f"    + {a['name']}")
+        count += it["qty"]
+    out.append("")
+    out.append(f"{t['total_products']}: {count}")
+    out.append("")
+    if cs.customer_note:
+        out += [f"{t['comments']}:", cs.customer_note, ""]
+    if "marketing" not in (cs.tags or []):
+        out.append(f"{t['products']}: {_baht(items_subtotal(cs.items))}")
+        if cs.delivery_fee:
+            out.append(f"{t['shipping']}: {_baht(cs.delivery_fee)}")
+        discount = cs.extra_discount + cs.reward_discount
+        if discount:
+            out.append(f"{t['discount']}: - {_baht(discount)}")
+        if cs.extra_charge:
+            out.append(f"{cs.extra_charge_reason or t['charge']}: {_baht(cs.extra_charge)}")
+        if cs.total != cs.goods_total:
+            out.append(f"{t['card_fee']}: {_baht(cs.total - cs.goods_total)}")
+        out.append(f"{t['total']}: {_baht(cs.total)}")
+        due = cs.outstanding
+        if cs.paid_amount and due:
+            out.append(f"{t['paid']}: {_baht(cs.paid_amount)}")
+            out.append(f"{t['due']}: {_baht(due)}")
+        if due and cs.payment_method in BEAM:
+            active = [l for l in cs.beam_links or [] if l.get("status") == "active"]
+            if active:
+                out += ["", f"{t['link']}: {active[-1]['url']}"]
+        elif due and cs.payment_method == "transfer":
+            out += ["", f"{t['qr']}: {transfer_qr_url(cs)}", "",
+                    f"{t['transfer']} {_baht(due)} {t['to']} {settings.CS_BANK_ACCOUNT_NAME}",
+                    f"{settings.CS_BANK_NAME} {t['account']}: {settings.CS_BANK_ACCOUNT_NUMBER}"]
+    out += ["", t["note"]]
+    return "\n".join(out)

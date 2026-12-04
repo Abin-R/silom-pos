@@ -10,7 +10,7 @@ Django's auth login."""
 from django.urls import include, path
 
 from backoffice import views as backoffice_views
-from bravepos import appdist, legal_views, public_views
+from bravepos import appdist, cs_public_views, legal_views, public_views
 
 urlpatterns = [
     path('api/', include('bravepos.urls')),
@@ -25,6 +25,8 @@ urlpatterns = [
     path('order/<uuid:branch_id>/price/', public_views.order_price, name='selforder_price'),
     path('order/<uuid:branch_id>/suggest/', public_views.order_suggest, name='selforder_suggest'),
     path('order/<uuid:branch_id>/qr.png', public_views.order_qr_png, name='selforder_qr_png'),
+    # The PromptPay QR in a CS transfer order's summary (signed link).
+    path('cs/pay/<str:token>/qr.png', cs_public_views.transfer_qr_png, name='cs_transfer_qr'),
     # Product images as separate cacheable resources rather than base64 inlined
     # into the menu HTML — see public_views.product_image.
     path('order/<uuid:branch_id>/img/<uuid:product_id>/', public_views.product_image,
