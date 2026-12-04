@@ -493,6 +493,11 @@ def _sale_snapshot(cs):
             cs.source, sorted(cs.tags or ()))
 
 
+def sale_elsewhere(cs):
+    """A Shopster order imported at go-live: placed, but billed by Shopster."""
+    return cs.shopster_order_id is not None and cs.order_id is None
+
+
 def edit_placed(cs, data, staff):
     """Change a paid order: void its sale and ring up the corrected one.  A
     higher price leaves the difference outstanding; the kitchen gets a new slip."""
@@ -503,6 +508,17 @@ def edit_placed(cs, data, staff):
                                f"{cs.get_status_display().lower()}.")
         before = _sale_snapshot(cs)
         _apply(cs, data)
+        if sale_elsewhere(cs):
+            # Paid, receipted and given points by Shopster: there is no sale
+            # here to correct, and ringing one would bill it twice.
+            if _sale_snapshot(cs) != before:
+                raise CsOrderError(f"{cs.reference} was paid in Shopster before the switch, so its products, "
+                                   f"price, payment, customer, source and tags cannot change here. Cancel it "
+                                   f"(refund and void its PEAK receipt by hand) and take a new order.")
+            cs.needs_reprint = cs.printed_at is not None
+            cs.updated_by_name = getattr(staff, "name", "") or cs.updated_by_name
+            cs.save()
+            return cs
         errors = placing_errors(cs)
         if errors:
             raise CsOrderError(errors)
