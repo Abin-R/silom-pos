@@ -46,6 +46,9 @@ AUDITED = {
     "Shift", "ShiftMovement",
     "Customer", "PeakProductMap", "SuggestionOverride", "AppRelease",
     "Order", "OrderItem", "SelfOrder", "DiscountType",
+    # Customer-service orders: any CS agent may edit any of them (decided
+    # 2026-12-02), and this is how anyone finds out who changed what.
+    "CsOrder", "Driver",
 }
 
 # Creating one of these is already fully recorded by the row itself; only

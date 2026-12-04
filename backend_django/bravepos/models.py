@@ -41,7 +41,9 @@ class Staff(models.Model):
     # "logistic" is another backoffice-only login that opens just the Ninja
     # delivery windows page. "stock_supervisor" is a backoffice-only login
     # that asks the central kitchen for stock — the Request production page
-    # and its history, nothing else.
+    # and its history, nothing else. "cs" is a customer-service agent: a
+    # backoffice-only login to the Customer orders pages (take order, orders,
+    # drivers), one per agent so every order says who took it.
     ROLE_CHOICES = [
         ("admin", "Admin"),
         ("cashier", "Cashier"),
@@ -49,10 +51,11 @@ class Staff(models.Model):
         ("packer", "Packer"),
         ("logistic", "Logistic"),
         ("stock_supervisor", "Stock supervisor"),
+        ("cs", "Customer service"),
     ]
     # Roles that sign in to the backoffice only: refused by both till login
     # endpoints and never offered on the till's PIN picker.
-    BACKOFFICE_ONLY_ROLES = ("viewer", "packer", "logistic", "stock_supervisor")
+    BACKOFFICE_ONLY_ROLES = ("viewer", "packer", "logistic", "stock_supervisor", "cs")
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     email = models.EmailField(unique=True)
     # Backoffice sign-in accepts EITHER this username or the email above — the
@@ -83,6 +86,10 @@ class Staff(models.Model):
     # Till permissions ticked on the Staff page — see bravepos.permissions.
     # NULL = never customised, so the role's defaults apply.
     permissions = models.JSONField(null=True, blank=True, default=None)
+    # A CS agent's address in Chatwoot (the chat inbox), which can differ from
+    # their sign-in.  The agent daily report matches chats to the orders this
+    # agent took by it.
+    chatwoot_email = models.EmailField(blank=True, default="")
     last_login_at = models.DateTimeField(null=True, blank=True)
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

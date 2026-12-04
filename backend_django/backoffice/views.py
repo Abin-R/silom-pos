@@ -6996,6 +6996,14 @@ def _user_form_errors(post, instance=None) -> list[str]:
 
     if password and len(password) < 10:
         errors.append("Password must be at least 10 characters.")
+    chatwoot = (post.get("chatwoot_email") or "").strip()
+    if chatwoot:
+        from django.core.exceptions import ValidationError
+        from django.core.validators import validate_email
+        try:
+            validate_email(chatwoot)
+        except ValidationError:
+            errors.append(f"“{chatwoot}” is not an email address (Chatwoot email).")
     return errors
 
 
@@ -7019,6 +7027,7 @@ def _apply_user_form(member: Staff, post, *, is_new: bool) -> tuple[Staff, str]:
     member.role = _user_role(post.get("role"))
     member.active = post.get("active") == "on"
     member.backoffice_access = True
+    member.chatwoot_email = (post.get("chatwoot_email") or "").strip()
 
     email = (post.get("email") or "").strip()
     if email:
@@ -7080,6 +7089,7 @@ def user_new(request):
                 email=(request.POST.get("email") or "").strip(),
                 role=_user_role(request.POST.get("role")),
                 active=request.POST.get("active") == "on",
+                chatwoot_email=(request.POST.get("chatwoot_email") or "").strip(),
             )
             return render(request, "backoffice/user_form.html",
                           _user_context(request, draft, "new", errors))
@@ -7193,7 +7203,7 @@ AUDIT_MODEL_CHOICES = [
     "Staff", "Branch", "Settings", "Product", "Category", "Unit",
     "DrawerCategory", "StockOutReason", "StockInReason", "Order", "OrderItem", "SelfOrder",
     "StockDocument", "StockDocumentItem", "StockMovement", "Shift",
-    "ShiftMovement", "Customer", "DiscountType",
+    "ShiftMovement", "Customer", "DiscountType", "CsOrder", "Driver",
 ]
 
 
