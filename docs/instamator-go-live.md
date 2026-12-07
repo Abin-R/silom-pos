@@ -14,9 +14,16 @@ The work is in these PRs (none merged yet):
 | silom-pos | #10 | Calendar "create PEAK receipt" page |
 | shopify_django_app | #69, #70, #71, #72, #73 | PEAK token refresh, SeaTalk brain webhook, calendar receipt link, TikTok importer, agent report |
 
-Order of events: **A** (any time before) → **B** (deploy, dormant) → **C**
-(setup in the backoffice) → **D** (cutover, one evening) → **E** (first days) →
-**F** (later: instamator shutdown).
+Order of events: **A** (any time before) → **A2** (rehearse on a laptop) → **B**
+(deploy, dormant) → **C** (setup in the backoffice) → **C2** (dress rehearsal on
+production) → **D** (cutover, one evening) → **E** (first days) → **F** (later:
+instamator shutdown).
+
+There is no staging server: BravePOS and instamator share the production
+database, and the till app's test build talks to production too. So every
+rehearsal below is safe by construction: a laptop copy, a branch ticked **Test
+branch** (never filed to PEAK, its alerts go to the bot-testing group), or a
+preview that is rolled back.
 
 ---
 
@@ -35,6 +42,21 @@ Order of events: **A** (any time before) → **B** (deploy, dormant) → **C**
 - [ ] CS tablet: an Android tablet with the till app, and an Epson printer for the kitchen
   (the "packer" printer slot if the tablet also prints receipts).
 - [ ] One BravePOS login per CS agent: name, sign-in, and their **Chatwoot email**.
+
+## A2. Rehearse on a laptop (owner, with Claude)
+
+BravePOS on this machine with its own throwaway database, the live Beam,
+Lalamove and Google Maps keys, and BIO HOUSE's real products. Nothing touches
+production. Try each and note anything odd:
+
+- [ ] Take order: delivery with address search, pin and a Lalamove quote; pickup; tags; customer note.
+- [ ] Beam QR: make a link for a **1-baht** item, pay it, watch the order place itself.
+- [ ] Beam card link; transfer with a slip photo; cash.
+- [ ] Edit a paid order (price up → outstanding + top-up link; driver/time only → same bill); cancel; fulfil.
+- [ ] Orders list: dates, search, tabs; give several orders a driver; Drivers page.
+- [ ] A **Customer service** login: sees only Customer orders; an admin login sees everything.
+- [ ] Shop settings → upload the signature → **Tax invoice (PDF)** on a placed order with a buyer → send to accounting.
+- [ ] PEAK preview of the test day (read-only): one receipt per channel; Marketing + Compensation at 60%.
 
 ## B. Deploy (dormant: nothing changes for CS yet)
 
@@ -78,26 +100,45 @@ Order of events: **A** (any time before) → **B** (deploy, dormant) → **C**
 
 ## C. Backoffice setup (BravePOS)
 
-- [ ] **Branches → Add branch** "Biohouse CS team", tick **CS team branch**.
+- [ ] **Branches → Add branch** "Biohouse CS team", tick **CS team branch** and also
+  **Test branch** for the rehearsal (C2). It is unticked on the cutover evening (D).
 - [ ] **Sync products** from BIO HOUSE to it (products, add-ons, the 60 sale windows come along).
 - [ ] Its **Payment** tab: store 132's **Beam merchant ID + API key** (branches own their Beam keys;
   the shop row is not used).
-- [ ] **CRM**: set its `crm_branch_id` (its CRM shop) and add it to `CRM_BRANCHES`, then restart.
-  Until then CS sales earn no points and an order with a reward is refused.
+- [ ] **CRM**: set its `crm_branch_id` (its CRM shop). Add it to `CRM_BRANCHES` only on the cutover
+  evening (D), so rehearsal orders earn no points. Until then an order with a reward is refused.
 - [ ] **Users**: one account per agent, role **Customer service**, with their **Chatwoot email**.
 - [ ] **Shop settings → Tax invoice signature** (admin): upload the authorised signature and the name
   under it (e.g. "Accounting TRP"). Accounting requires it on CS orders' A4 tax invoices.
 - [ ] **Owner gives Claude the signature image** so it can render a signed A4 sample for accounting's
   final sign-off (the earlier copy was in a temporary folder and is gone).
 - [ ] CS tablet: till app signed in to **Biohouse CS team**, printer set and a test print done.
-- [ ] Smoke test on the live site with a 1-baht item, then cancel it: take order → delivery with
-  Maps + Lalamove quote → Beam QR link opens → transfer order with slip places → it appears in
-  **Orders**, its kitchen slip prints on the tablet, edit it (REPRINT prints), cancel it (CANCELLED prints).
+
+## C2. Dress rehearsal on production (CS branch still a Test branch)
+
+Nothing here is filed to PEAK or the CRM, and nothing reaches the real SeaTalk groups.
+
+- [ ] **Tablet + printer (Abin)**: install the app's **test build** (`eas build --profile test`, with
+  #18) on the CS tablet; take a test order due within 48 h → its **kitchen slip prints**; edit it →
+  **REPRINT**; cancel it → **CANCELLED**; "Print slip again" from the order page reprints.
+- [ ] **CS agents practise** on the real pages with their own logins; one **1-baht Beam QR** paid end to end.
+- [ ] **PEAK preview (read-only)**, shown to accounting before any real night:
+  `python manage.py consolidate_daily --date <rehearsal day> --branch "Biohouse CS team"`
+  (per-channel receipts) and the same for a retail branch on a normal day (Beam on 113115).
+- [ ] **Import preview**: `python manage.py shopster_cutover all` (no `--apply`): the exact list of
+  drivers, TikTok links and open orders the cutover would bring. Nothing is saved.
+- [ ] **TikTok preview** (shopster-vm-new): `python manage.py tiktok_shop_orders --dry-run` exports the
+  real CSV and shows, per order, what BravePOS would import or why it would refuse. Nothing is created.
+  Fix any unmatched product before the cutover.
+- [ ] **Grab / TikTok push**: create a test product on the unused Grab outlet (3-C36HR63DE3WBVT) and as a TikTok draft.
+- [ ] **Clean up**: cancel every rehearsal order (their test sales are voided, so nothing is ever filed).
 
 ## D. Cutover evening
 
 Pick a quiet evening; tell CS the minute they stop using instamator.
 
+0. [ ] **Out of test mode**: every rehearsal order cancelled; untick **Test branch** on the CS branch;
+   add it to `CRM_BRANCHES` and restart.
 1. [ ] **CS stops taking orders in instamator.**
 2. [ ] **Import from instamator** (BravePOS server):
    ```bash
