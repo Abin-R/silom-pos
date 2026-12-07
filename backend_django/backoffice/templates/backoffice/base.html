@@ -561,6 +561,20 @@
     document.addEventListener('click', close);
   })();
 </script>
+<div class="bo-toast" id="boToast" role="status" aria-live="polite"></div>
+<script>
+  // boToast("Added Red Velvet Cookie"): a short confirmation (see .bo-toast).
+  // A second toast replaces the first and restarts its clock.
+  window.boToast = (function () {
+    var el = document.getElementById('boToast'), timer = null;
+    return function (text, ms) {
+      el.textContent = text;
+      el.classList.add('on');
+      clearTimeout(timer);
+      timer = setTimeout(function () { el.classList.remove('on'); }, ms || 2600);
+    };
+  })();
+</script>
 {% block extra_scripts %}{% endblock %}
 </body>
 </html>

@@ -30,6 +30,24 @@
   @media (max-width: 1100px) { .to { grid-template-columns: 1fr; } }
   .to .panel { margin-bottom: 14px; }
   .to-pick { position: sticky; top: 8px; max-height: calc(100vh - 110px); display: flex; flex-direction: column; }
+  /* Panels bring no padding; their header and form-grid bring their own.
+     Anything else inside one sits in .to-pad. */
+  .to-pad { padding: 16px 20px 20px; }
+  .to-pick .to-pad { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  .to-pad > .seg { display: inline-flex; }
+  .to-row .to-time { flex: 0 0 110px; min-width: 110px; font-variant-numeric: tabular-nums; }
+  /* Only the product grid scrolls; the search box and categories keep their size. */
+  #toSearch, .to-cats { flex-shrink: 0; }
+  #toSearch { height: 40px; }
+  .to-grid { min-height: 0; }
+  /* Toasts sit above the sticky action bar at the foot of this page. */
+  .bo-toast { bottom: 92px; }
+  .to-ti { border-top: 1px solid var(--line2); }
+  .to-ti > summary { list-style: none; cursor: pointer; padding: 14px 20px; font-size: 13.5px; font-weight: 600; color: var(--txt2); display: flex; align-items: center; gap: 8px; }
+  .to-ti > summary::-webkit-details-marker { display: none; }
+  .to-ti > summary::before { content: "▸"; color: var(--mut); transition: transform .15s; }
+  .to-ti[open] > summary::before { transform: rotate(90deg); }
+  .to-ti > summary .sm { font-weight: 400; color: var(--mut); }
   .to-cats { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
   .to-cats button { border: 1px solid var(--line); background: #fff; border-radius: 99px; padding: 4px 11px; font-size: 12.5px; cursor: pointer; }
   .to-cats button.on { background: var(--blue); border-color: var(--blue); color: #fff; }
@@ -53,6 +71,8 @@
   .to-totals td { padding: 3px 0; }
   .to-totals td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
   .to-totals tr.big td { font-size: 18px; font-weight: 700; border-top: 1px solid var(--line); padding-top: 6px; }
+  #toPay.locked button:not(.on) { opacity: .35; pointer-events: none; }
+  .to-totals tr.vat td { font-size: 12.5px; color: var(--mut); padding: 1px 0; }
   .to-actions { position: sticky; bottom: 0; background: var(--bg, #f6f7f9); padding: 10px 0; display: flex; gap: 8px; flex-wrap: wrap; z-index: 3; }
   .to-summary { white-space: pre-wrap; font-size: 12.5px; background: #fafafa; border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-height: 260px; overflow: auto; }
   .to-slips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
@@ -84,9 +104,11 @@
   {# ── Products ──────────────────────────────────────────────────── #}
   <div class="panel to-pick">
     <div class="panel-h">Products <span class="sm" id="toBranchName"></span></div>
-    <input class="inp" id="toSearch" type="search" placeholder="Search products" autocomplete="off">
-    <div class="to-cats" id="toCats"></div>
-    <div class="to-grid" id="toGrid"></div>
+    <div class="to-pad">
+      <input class="inp" id="toSearch" type="search" placeholder="Search products" autocomplete="off">
+      <div class="to-cats" id="toCats"></div>
+      <div class="to-grid" id="toGrid"></div>
+    </div>
   </div>
 
   <div>
@@ -117,6 +139,7 @@
         <div class="field">
           <label for="f-source">Source</label>
           <select id="f-source" class="inp"><option value="">—</option></select>
+          <span class="hint" id="f-source-lock"></span>
         </div>
         <div class="field">
           <label for="f-source-name">Name in the chat</label>
@@ -144,14 +167,28 @@
     {# ── Fulfilment ────────────────────────────────────────────── #}
     <div class="panel">
       <div class="panel-h">Delivery or pickup</div>
-      <div class="seg" id="toMode" style="margin-bottom:10px">
-        <button type="button" data-mode="pickup" class="on">Pickup</button>
-        <button type="button" data-mode="delivery">Delivery</button>
+      <div class="to-pad" style="padding-bottom:0">
+        <div class="seg" id="toMode">
+          <button type="button" data-mode="pickup" class="on">Pickup</button>
+          <button type="button" data-mode="delivery">Delivery</button>
+        </div>
       </div>
       <div class="form-grid">
         <div class="field">
-          <label for="f-when">Date and time</label>
-          <input id="f-when" class="inp" type="datetime-local">
+          <label for="f-when-date">Date and time</label>
+          {% comment %}
+            Two fields, not datetime-local: that one shows AM/PM or 24 h by the
+            computer's language, and its hourly step breaks typed minutes. The
+            time is always 24 h; the list offers whole hours (as in Shopster's
+            picker), and any other time can be typed (18:30).
+          {% endcomment %}
+          <div class="to-row">
+            <input id="f-when-date" class="inp" type="date">
+            <input id="f-when-time" class="inp to-time" type="text" list="toHours" inputmode="numeric"
+                   placeholder="18:00" maxlength="5" autocomplete="off" aria-label="Time (24 h)">
+          </div>
+          <span class="sub" id="f-when-day"></span>
+          <datalist id="toHours">{% for h in hours %}<option value="{{ h }}">{% endfor %}</datalist>
         </div>
         <div class="field" id="toPickupField">
           <label for="f-pickup">Pickup at</label>
@@ -162,17 +199,19 @@
         <div class="form-grid">
           <div class="field wide">
             <label for="f-address">Address</label>
-            <input id="f-address" class="inp" type="text" placeholder="Search an address">
-            <div id="toAddrHistory"></div>
-            <div class="to-map" id="toMap"></div>
-            <span class="hint" id="toPinHint">Search the address, then drag the pin onto the door.</span>
-          </div>
-          <div class="field" id="toLatLng">
-            <label>Pin</label>
+            {% comment %}
+              As in Shopster: type the address and press Locate; Google finds it,
+              the map opens with a pin to drag onto the door, and dragging writes
+              that spot's address back.  The pin's coordinates are kept hidden.
+            {% endcomment %}
             <div class="to-row">
-              <input id="f-lat" class="inp" type="text" placeholder="lat">
-              <input id="f-lng" class="inp" type="text" placeholder="lng">
+              <input id="f-address" class="inp" type="text" placeholder="Type the address, then Locate">
+              <button type="button" class="btn btn-sm btn-blue" id="toLocate">Locate</button>
             </div>
+            <input id="f-lat" type="hidden"><input id="f-lng" type="hidden">
+            <div id="toAddrHistory"></div>
+            <div class="to-map to-hidden" id="toMap"></div>
+            <span class="hint" id="toPinHint">Press Locate, then drag the pin onto the door if it is not exact.</span>
           </div>
           <div class="field wide">
             <label for="f-address-info">Delivery info</label>
@@ -198,14 +237,11 @@
             <label for="f-fee">Delivery fee (฿)</label>
             <div class="to-row">
               <input id="f-fee" class="inp" type="number" min="0" step="1" value="0">
-              <button type="button" class="btn btn-sm" id="toQuote">Lalamove quote</button>
+              <button type="button" class="btn btn-sm" id="toQuote">Get Lalamove quote</button>
             </div>
             <span class="hint" id="toQuoteHint">Quote + 12.5%. Change it if it doesn't fit.</span>
           </div>
-          <div class="field">
-            <label for="f-driver">Driver</label>
-            <select id="f-driver" class="inp"><option value="">—</option></select>
-          </div>
+          {% comment %}No driver here: CS is not concerned with it on this page; drivers are given from the Orders list (owner, 2026-12-07).{% endcomment %}
         </div>
       </div>
     </div>
@@ -216,7 +252,9 @@
       <div class="form-grid">
         <div class="field">
           <label for="f-disc">Extra discount (฿)</label>
-          <input id="f-disc" class="inp" type="number" min="0" step="1" value="0">
+          <input id="f-disc" class="inp" type="number" min="0" step="0.01" value="0">
+          {% comment %}Shown with the Staff Only tag: Shopster's staff / QC-fail discounts, a share off the products.{% endcomment %}
+          <div class="to-chips to-hidden" id="toStaffDisc" style="margin-top:6px"></div>
         </div>
         <div class="field">
           <label for="f-disc-why">Why</label>
@@ -235,15 +273,16 @@
           <div class="seg" id="toPay"></div>
         </div>
       </div>
-      <table class="to-totals" id="toTotals"></table>
-
-      <div id="toBeam" class="to-hidden" style="margin-top:10px">
-        <button type="button" class="btn btn-blue btn-sm" id="toBeamLink">Create payment link</button>
-        <div id="toBeamLinks" class="sub" style="margin-top:6px"></div>
-      </div>
-      <div id="toSlip" class="to-hidden" style="margin-top:10px">
-        <label class="btn btn-sm">Add transfer slip<input type="file" id="toSlipFile" accept="image/*" hidden></label>
-        <div class="to-slips" id="toSlips"></div>
+      <div class="to-pad" style="padding-top:0">
+        <table class="to-totals" id="toTotals"></table>
+        <div id="toBeam" class="to-hidden" style="margin-top:12px">
+          <button type="button" class="btn btn-blue btn-sm" id="toBeamLink">Create payment link</button>
+          <div id="toBeamLinks" class="sub" style="margin-top:6px"></div>
+        </div>
+        <div id="toSlip" class="to-hidden" style="margin-top:12px">
+          <label class="btn btn-sm">Add transfer slip<input type="file" id="toSlipFile" accept="image/*" hidden></label>
+          <div class="to-slips" id="toSlips"></div>
+        </div>
       </div>
     </div>
 
@@ -260,9 +299,9 @@
           <textarea id="f-inote" class="inp" rows="2"></textarea>
         </div>
       </div>
-      <details style="margin-top:8px">
-        <summary class="sub" style="cursor:pointer">Tax invoice buyer (when the customer asks for one)</summary>
-        <div class="form-grid" style="margin-top:8px">
+      <details class="to-ti">
+        <summary>Tax invoice buyer <span class="sm">· when the customer asks for one</span></summary>
+        <div class="form-grid" style="padding-top:0">
           <div class="field"><label for="ti-name">Name</label><input id="ti-name" class="inp" maxlength="128"></div>
           <div class="field"><label for="ti-tax">Tax ID</label><input id="ti-tax" class="inp" maxlength="13" inputmode="numeric"></div>
           <div class="field wide"><label for="ti-addr">Address</label><input id="ti-addr" class="inp" maxlength="300"></div>
@@ -276,11 +315,13 @@
     {# ── Summary ───────────────────────────────────────────────── #}
     <div class="panel to-hidden" id="toSummaryPanel">
       <div class="panel-h">Summary for the chat</div>
-      <div class="seg sm" id="toLang" style="margin-bottom:8px">
-        <button type="button" data-lang="th" class="on">ไทย</button>
-        <button type="button" data-lang="en">English</button>
+      <div class="to-pad">
+        <div class="seg sm" id="toLang" style="margin-bottom:10px">
+          <button type="button" data-lang="th" class="on">ไทย</button>
+          <button type="button" data-lang="en">English</button>
+        </div>
+        <div class="to-summary" id="toSummary"></div>
       </div>
-      <div class="to-summary" id="toSummary"></div>
     </div>
 
     <div class="to-actions">
@@ -357,7 +398,11 @@
   phoneField('f-phone');
   phoneField('f-rphone');
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  const baht = (v) => '฿ ' + Number(v || 0).toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 2});
+  // Whole baht stay whole (฿ 590); anything with satang shows both digits (฿ 241.80).
+  const baht = (v) => {
+    const n = Number(v || 0), whole = Number.isInteger(Math.round(n * 100) / 100);
+    return '฿ ' + n.toLocaleString('en-US', {minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2});
+  };
 
   let opts = null;          // /options
   let order = null;         // the saved order, as the server last answered
@@ -400,10 +445,41 @@
   // ── The payload: what CS typed, nothing the server works out ───────────
   // Sent as typed (a Bangkok wall-clock time); the server reads it as Bangkok
   // time whatever time zone this computer is set to.
-  function localWhen() {
-    const v = $('f-when').value;
-    return v ? v + ':00' : null;
+  // "18" → 18:00, "1830" / "18.30" / "18:30" → 18:30, "9:5" → 09:05; else null.
+  function tidyTime(raw) {
+    const t = (raw || '').trim().replace(/[.\s]/g, ':');
+    let m = t.match(/^(\d{1,2})(?::(\d{1,2}))?$/) || t.match(/^(\d{2})(\d{2})$/);
+    if (!m) return null;
+    const h = +m[1], min = m[2] === undefined ? 0 : +m[2];
+    if (h > 23 || min > 59) return null;
+    return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
   }
+  function localWhen() {
+    const date = $('f-when-date').value, raw = $('f-when-time').value;
+    if (!date && !raw.trim()) return null;
+    const time = tidyTime(raw);
+    if (!date) throw new Error('Choose the delivery or pickup date as well as the time.');
+    if (!time) throw new Error('Type the time in 24-hour form, like 18:00 or 18:30.');
+    return `${date}T${time}:00`;
+  }
+  // As in Shopster's picker: a date picked with no time yet gets 10:00, and
+  // the weekday is shown, so "Saturday" can be read back to the customer.
+  function showDay() {
+    const date = $('f-when-date').value, time = tidyTime($('f-when-time').value);
+    if (!date) { $('f-when-day').textContent = ''; return; }
+    const day = new Date(`${date}T12:00:00`);
+    $('f-when-day').textContent = day.toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'})
+      + (time ? ` · ${time}` : '');
+  }
+  $('f-when-date').addEventListener('change', () => {
+    if ($('f-when-date').value && !$('f-when-time').value.trim()) $('f-when-time').value = '10:00';
+    showDay();
+  });
+  $('f-when-time').addEventListener('blur', () => {
+    const time = tidyTime($('f-when-time').value);
+    if (time) $('f-when-time').value = time;
+    showDay();
+  });
   function payload() {
     const ti = {name: $('ti-name').value.trim(), tax_id: $('ti-tax').value.trim(),
                 address: $('ti-addr').value.trim(), branch: $('ti-branch').value.trim(),
@@ -420,7 +496,6 @@
       recipient_name: $('f-rname').value.trim(), recipient_phone: phoneValue('f-rphone'),
       vehicle, delivery_fee: mode === 'delivery' ? ($('f-fee').value || '0') : '0',
       delivery_quote: $('f-fee').dataset.quote || null,
-      driver_id: $('f-driver').value || null,
       extra_discount: $('f-disc').value || '0', extra_discount_reason: $('f-disc-why').value.trim(),
       extra_charge: $('f-charge').value || '0', extra_charge_reason: $('f-charge-why').value.trim(),
       crm_reward: crmReward, payment_method: payMethod,
@@ -453,17 +528,22 @@
     $('f-source').value = o.source || ''; $('f-source-name').value = o.source_name || '';
     $('f-chat').value = o.chat_url || '';
     document.querySelectorAll('#toTags input').forEach((i) => { i.checked = (o.tags || []).includes(i.value); });
+    staffPreset = (o.tags || []).includes('staff_only')
+      ? opts.staff_discounts.find((d) => d.label === o.extra_discount_reason) || null : null;
+    applyTags();
+    $('toStaffDisc').querySelectorAll('input').forEach((i) => { i.checked = !!staffPreset && i.value === staffPreset.label; });
     items = itemsFrom(o);
     setMode(o.is_delivery ? 'delivery' : 'pickup');
     // The server sends Bangkok time ("2026-12-06T10:00:00+07:00"): show its wall clock as is.
-    $('f-when').value = o.delivery_at ? o.delivery_at.slice(0, 16) : '';
+    $('f-when-date').value = o.delivery_at ? o.delivery_at.slice(0, 10) : '';
+    $('f-when-time').value = o.delivery_at ? o.delivery_at.slice(11, 16) : '';
+    showDay();
     if (o.pickup_branch_id) $('f-pickup').value = o.pickup_branch_id;
     $('f-address').value = o.address || ''; $('f-address-info').value = o.address_info || '';
     $('f-lat').value = o.lat || ''; $('f-lng').value = o.lng || '';
     $('f-rname').value = o.recipient_name || ''; setPhone('f-rphone', o.recipient_phone);
     setVehicle(o.vehicle || 'bike');
     $('f-fee').value = Number(o.delivery_fee || 0); if (o.delivery_quote) $('f-fee').dataset.quote = o.delivery_quote;
-    $('f-driver').value = o.driver_id || '';
     $('f-disc').value = Number(o.extra_discount || 0); $('f-disc-why').value = o.extra_discount_reason || '';
     $('f-charge').value = Number(o.extra_charge || 0); $('f-charge-why').value = o.extra_charge_reason || '';
     crmReward = o.crm_reward || null;
@@ -472,30 +552,112 @@
     const ti = o.tax_invoice || {};
     $('ti-name').value = ti.name || ''; $('ti-tax').value = ti.tax_id || ''; $('ti-addr').value = ti.address || ''; $('ti-branch').value = ti.branch || '';
     $('ti-phone').value = ti.phone || ''; $('ti-email').value = ti.email || '';
-    placePin(false);
+    showPin(false);
+  }
+  // ── Tags that decide things (cs_orders.TAG_SOURCES / CASH_TAGS) ─────────
+  // As in Shopster: a tag like Marketing sets the source (which decides how
+  // PEAK files the order) and, for Marketing and HR, cash.  The server does
+  // the same on save; this shows it as CS ticks.
+  let staffPreset = null;   // {label, percent} while a Staff Only discount is chosen
+  const checkedTags = () => [...document.querySelectorAll('#toTags input:checked')].map((i) => i.value);
+  function applyTags() {
+    if (!opts) return;
+    const tags = checkedTags();
+    const rule = opts.tag_sources.find(([tag]) => tags.includes(tag));
+    const src = $('f-source');
+    if (rule) {
+      const label = (opts.tags.find((t) => t.code === rule[0]) || {}).label || rule[0];
+      if (src.value !== rule[1]) { src.value = rule[1]; src.dispatchEvent(new Event('change')); }
+      src.disabled = true;
+      $('f-source-lock').textContent = `Set by the ${label} tag.`;
+    } else {
+      src.disabled = false;
+      $('f-source-lock').textContent = '';
+    }
+    const cash = tags.some((t) => opts.cash_tags.includes(t));
+    if (cash && payMethod !== 'cash') setPay('cash');
+    $('toPay').classList.toggle('locked', cash);
+    const staff = tags.includes('staff_only');
+    $('toStaffDisc').classList.toggle('to-hidden', !staff);
+    if (!staff && staffPreset) { pickStaffDiscount(null); }
+  }
+  function pickStaffDiscount(preset) {
+    staffPreset = preset;
+    $('toStaffDisc').querySelectorAll('label').forEach((l) => l.classList.toggle('on', !!preset && l.dataset.label === preset.label));
+    $('toStaffDisc').querySelectorAll('input').forEach((i) => { i.checked = !!preset && i.value === preset.label; });
+    if (!preset) { $('f-disc').value = 0; $('f-disc-why').value = ''; }
+    dirty = true; render();
+  }
+  // The preset follows the cart: 25% of whatever the products come to now.
+  function staffDiscountFollow(products) {
+    if (!staffPreset) return;
+    $('f-disc').value = r2(products * staffPreset.percent / 100);   // exact, as Shopster did
+    $('f-disc-why').value = staffPreset.label;
+  }
+
+  // ── Live totals ─────────────────────────────────────────────────────────
+  // The server's pricing (cs_orders.price, gateways.compute_order_charges),
+  // worked out here as CS types so the figures are always current.  Saving
+  // still prices on the server; the two use the same rules.
+  const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+  const num = (id) => Math.max(Number($(id).value) || 0, 0);
+  function rewardOff(reward, gross) {
+    if (!reward) return 0;
+    const value = Number(reward.discount_value) || 0;
+    let off = 0;
+    if (reward.kind === 'fixed') off = value;
+    else if (reward.kind === 'percent') {
+      off = gross * value / 100;
+      if (reward.max_discount_amount !== null && reward.max_discount_amount !== undefined && reward.max_discount_amount !== '')
+        off = Math.min(off, Number(reward.max_discount_amount));
+    }
+    return r2(Math.max(Math.min(off, gross), 0));
+  }
+  function liveTotals() {
+    const products = items.reduce((s, it) => s + (Number(it.price || 0) + (it.add_ons || []).reduce((a, x) => a + Number(x.price || 0), 0)) * it.qty, 0);
+    staffDiscountFollow(products);
+    const fee = mode === 'delivery' ? num('f-fee') : 0, charge = num('f-charge'), extra = num('f-disc');
+    const gross = products + fee + charge;
+    const reward = rewardOff(crmReward, gross);
+    const goods = gross - Math.min(extra + reward, gross);
+    const tax = Number(opts.tax_percent) || 0;
+    let cardFee = 0;
+    if (payMethod === 'beam_card') {
+      const base = r2(goods * (Number(opts.card_fee_percent) || 0) / 100);
+      cardFee = base + r2(base * tax / 100);
+    }
+    const total = r2(goods + cardFee);
+    const exVat = tax ? r2(total / (1 + tax / 100)) : total;
+    return {products, fee, charge, extra, reward, cardFee, total, exVat, vat: r2(total - exVat), tax};
+  }
+  function renderTotals() {
+    if (!opts) return;
+    const t = liveTotals(), rows = [['Products', baht(t.products)]];
+    if (t.fee) rows.push(['Delivery', baht(t.fee)]);
+    if (t.charge) rows.push([$('f-charge-why').value.trim() || 'Extra charge', baht(t.charge)]);
+    if (t.extra) rows.push([`Discount${$('f-disc-why').value.trim() ? ' · ' + $('f-disc-why').value.trim() : ''}`, '− ' + baht(t.extra)]);
+    if (t.reward) rows.push([`Reward · ${(crmReward || {}).title || ''}`, '− ' + baht(t.reward)]);
+    if (t.cardFee) rows.push(['Card fee (incl. VAT)', baht(t.cardFee)]);
+    let html = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('');
+    html += `<tr class="big"><td>Total</td><td>${baht(t.total)}</td></tr>`;
+    html += `<tr class="vat"><td>Before VAT</td><td>${baht(t.exVat)}</td></tr>`;
+    html += `<tr class="vat"><td>VAT ${t.tax}% (included)</td><td>${baht(t.vat)}</td></tr>`;
+    if (order && Number(order.paid_amount)) {
+      html += `<tr><td>Paid</td><td>${baht(order.paid_amount)}</td></tr>`;
+      const owed = r2(t.total - Number(order.paid_amount));
+      if (owed > 0) html += `<tr><td><b>${order.status === 'draft' ? 'Still to pay' : 'Outstanding'}</b></td><td><b>${baht(owed)}</b></td></tr>`;
+    }
+    $('toTotals').innerHTML = html;
   }
   function render() {
     renderCart();
-    if (!order) { $('toTotals').innerHTML = ''; return; }
+    renderTotals();
+    if (!order) return;
     $('pgTitle').textContent = `Take order · ${order.reference}`;
     $('pgSub').textContent = `${order.status_label}` + (order.sale_number ? ` · sale ${order.sale_number}` : '')
       + (order.created_by ? ` · by ${order.created_by}` : '');
     $('toShopster').classList.toggle('to-hidden', !order.sale_elsewhere);
     $('toShopsterId').textContent = order.shopster_order_id ? `#${order.shopster_order_id}` : '';
-    const rows = [];
-    const products = items.reduce((s, it) => s + (Number(it.price || 0) + (it.add_ons || []).reduce((a, x) => a + Number(x.price || 0), 0)) * it.qty, 0);
-    rows.push(['Products', baht(products)]);
-    if (Number(order.delivery_fee)) rows.push(['Delivery', baht(order.delivery_fee)]);
-    if (Number(order.extra_charge)) rows.push([order.extra_charge_reason || 'Extra charge', baht(order.extra_charge)]);
-    if (Number(order.extra_discount)) rows.push([`Discount${order.extra_discount_reason ? ' · ' + order.extra_discount_reason : ''}`, '− ' + baht(order.extra_discount)]);
-    if (Number(order.reward_discount)) rows.push([`Reward · ${(order.crm_reward || {}).title || ''}`, '− ' + baht(order.reward_discount)]);
-    if (Number(order.total) !== Number(order.goods_total)) rows.push(['Card fee', baht(order.total - order.goods_total)]);
-    let html = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('');
-    html += `<tr class="big"><td>Total</td><td>${baht(order.total)}</td></tr>`;
-    if (Number(order.paid_amount)) html += `<tr><td>Paid</td><td>${baht(order.paid_amount)}</td></tr>`;
-    if (Number(order.outstanding) && order.status !== 'draft') html += `<tr><td><b>Outstanding</b></td><td><b>${baht(order.outstanding)}</b></td></tr>`;
-    if (dirty) html += `<tr><td colspan="2" class="sub">Changed since the last save — save to see the new total.</td></tr>`;
-    $('toTotals').innerHTML = html;
 
     $('toBeamLinks').innerHTML = (order.beam_links || []).slice().reverse().map((l) =>
       `<div>${esc(l.kind === 'topup' ? 'Top-up' : 'Link')} ${baht(l.amount)} · <b>${esc(l.status)}</b>`
@@ -573,6 +735,9 @@
     if (same) same.qty += 1;
     else items.push({product_id: id, qty: 1, name: product.name, price: product.price, add_ons});
     dirty = true; render();
+    const qty = (same || items[items.length - 1]).qty;
+    window.boToast(`Added ${product.name}${add_ons.length ? ' + ' + add_ons.map((a) => a.name).join(', ') : ''}`
+      + (qty > 1 ? ` · ${qty} in the order` : ''));
   }
   function renderCart() {
     if (!items.length) { $('toCart').innerHTML = '<tr><td class="sub">Pick products on the left.</td></tr>'; return; }
@@ -613,7 +778,7 @@
       $('f-address').value = a.address; $('f-address-info').value = a.address_info || '';
       $('f-lat').value = a.lat || ''; $('f-lng').value = a.lng || '';
       $('f-rname').value = a.recipient_name || ''; setPhone('f-rphone', a.recipient_phone);
-      placePin(true); dirty = true; render();
+      showPin(true); dirty = true; render();
     };
     const crm = data.crm || {};
     if (crm.error) { $('toCrm').innerHTML = `<span class="sub">Loyalty unavailable: ${esc(crm.error)}</span>`; return; }
@@ -659,43 +824,80 @@
     dirty = true; render();
   }));
 
-  // Google Maps: address search + draggable pin.  Without a key the lat/lng
-  // boxes are typed by hand.
+  // Google Maps, as in Shopster: Locate finds the typed address and opens the
+  // map with a draggable pin; dragging writes that spot's address back.  The
+  // pin itself (lat/lng) is hidden from CS.
   const MAPS_KEY = '{{ maps_key|escapejs }}';
+  let mapsLoading = null;
+  function loadMaps() {
+    if (window.google && google.maps) return Promise.resolve();
+    if (!MAPS_KEY) return Promise.reject(new Error('Google Maps is not set up here (GOOGLE_MAPS_BROWSER_KEY).'));
+    mapsLoading = mapsLoading || new Promise((resolve) => {
+      window.__toMapsReady = resolve;
+      const s = document.createElement('script');
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(MAPS_KEY)}&callback=__toMapsReady`;
+      s.async = true; document.head.appendChild(s);
+    });
+    return mapsLoading;
+  }
   function initMap() {
-    if (!MAPS_KEY) { $('toMap').classList.add('to-hidden'); $('toPinHint').textContent = 'No map key set: type the pin by hand.'; return; }
-    if (window.google && google.maps) { buildMap(); return; }
-    window.__toMapsReady = buildMap;
-    const s = document.createElement('script');
-    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(MAPS_KEY)}&libraries=places&callback=__toMapsReady`;
-    s.async = true; document.head.appendChild(s);
+    // Opening Delivery on an order that already has a pin shows it.
+    if ($('f-lat').value && $('f-lng').value) loadMaps().then(() => placePin(true)).catch(() => {});
   }
   function buildMap() {
-    map = new google.maps.Map($('toMap'), {center: {lat: 13.7372, lng: 100.5714}, zoom: 12, streetViewControl: false, mapTypeControl: false});
-    marker = new google.maps.Marker({map, draggable: true, visible: false});
+    if (map) return;
+    $('toMap').classList.remove('to-hidden');
+    map = new google.maps.Map($('toMap'), {center: {lat: 13.7372, lng: 100.5714}, zoom: 18, streetViewControl: false, mapTypeControl: false});
+    marker = new google.maps.Marker({map, draggable: true, title: 'Drag onto the door'});
     marker.addListener('dragend', () => { setPin(marker.getPosition()); reverseGeocode(marker.getPosition()); });
-    const ac = new google.maps.places.Autocomplete($('f-address'), {componentRestrictions: {country: 'th'}, fields: ['formatted_address', 'geometry', 'name']});
-    ac.addListener('place_changed', () => {
-      const p = ac.getPlace(); if (!p.geometry) return;
-      $('f-address').value = (p.name && !p.formatted_address.startsWith(p.name) ? p.name + ', ' : '') + p.formatted_address;
-      setPin(p.geometry.location); placePin(true);
-    });
-    placePin(true);
   }
   function setPin(pos) { $('f-lat').value = pos.lat().toFixed(6); $('f-lng').value = pos.lng().toFixed(6); dirty = true; render(); }
+  // The pin as saved (an order loaded, a past address picked): only for a
+  // delivery, and only once Maps has loaded.
+  function showPin(center) {
+    if (mode !== 'delivery') return;
+    if (!($('f-lat').value && $('f-lng').value)) { $('toMap').classList.add('to-hidden'); return; }
+    loadMaps().then(() => placePin(center)).catch(() => {});
+  }
   function placePin(center) {
-    if (!map) return;
     const lat = parseFloat($('f-lat').value), lng = parseFloat($('f-lng').value);
-    if (isNaN(lat) || isNaN(lng)) { marker.setVisible(false); return; }
-    marker.setPosition({lat, lng}); marker.setVisible(true);
-    if (center) { map.setCenter({lat, lng}); map.setZoom(17); }
+    if (isNaN(lat) || isNaN(lng)) { $('toMap').classList.add('to-hidden'); return; }
+    buildMap();
+    $('toMap').classList.remove('to-hidden');
+    marker.setPosition({lat, lng});
+    if (center) { map.setCenter({lat, lng}); map.setZoom(18); }
   }
   function reverseGeocode(pos) {
     new google.maps.Geocoder().geocode({location: pos}, (res, status) => {
-      if (status === 'OK' && res[0] && !$('f-address').value) $('f-address').value = res[0].formatted_address;
+      if (status === 'OK' && res[0]) { $('f-address').value = res[0].formatted_address; dirty = true; }
     });
   }
-  ['f-lat', 'f-lng'].forEach((id) => $(id).addEventListener('change', () => placePin(true)));
+  function locate() {
+    let address = $('f-address').value.trim();
+    if (!address) throw new Error('Type the address first, then press Locate.');
+    // Shopster's rule: say it is in Thailand unless the address already does.
+    if (!/thailand|ประเทศไทย/i.test(address)) address += ', Thailand';
+    return loadMaps().then(() => new Promise((resolve, reject) => {
+      new google.maps.Geocoder().geocode({address}, (res, status) => {
+        if (status !== 'OK' || !res[0]) {
+          reject(new Error(`Google could not find that address (${status}). Check it, or drag the pin by hand.`));
+          return;
+        }
+        // Something Google cannot place answers "Thailand" or just a city:
+        // a pin there would be wrong, and so would its Lalamove quote.
+        const vague = ['country', 'administrative_area_level_1', 'administrative_area_level_2', 'locality'];
+        if (res[0].types.some((t) => vague.includes(t))) {
+          reject(new Error(`Too vague: Google only found "${res[0].formatted_address}". Add the street, building or area, then Locate again.`));
+          return;
+        }
+        $('f-address').value = res[0].formatted_address;
+        setPin(res[0].geometry.location); placePin(true);
+        resolve();
+      });
+    }));
+  }
+  $('toLocate').addEventListener('click', () => run(locate));
+  $('f-address').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); run(locate); } });
 
   // ── Payment ────────────────────────────────────────────────────────────
   function setPay(m) {
@@ -743,11 +945,8 @@
   function copy(text, done) {
     navigator.clipboard.writeText(text).then(() => flash(done), () => prompt('Copy this:', text));
   }
-  function flash(text) {
-    const b = $('toBanner'); b.classList.remove('b-red'); b.classList.add('b-green');
-    $('toBannerText').textContent = text; b.classList.remove('to-hidden');
-    setTimeout(() => { b.classList.add('to-hidden'); b.classList.add('b-red'); b.classList.remove('b-green'); }, 3500);
-  }
+  // Good news is a toast; errors stay in the red banner at the top.
+  function flash(text) { window.boToast(text, 3500); }
   $('toSave').addEventListener('click', () => run(async () => { await save(); flash('Saved.'); }));
   $('toPlace').addEventListener('click', () => run(async () => {
     await save();
@@ -770,6 +969,9 @@
   $('toCancel').addEventListener('click', () => run(async () => {
     if (!confirm(`Cancel ${order.reference}?${order.sale_number ? ' Its sale is voided and stock goes back. Any refund is done by hand.' : ''}`)) return;
     order = await api(`/orders/${orderId}/cancel`, {method: 'POST', body: {}}); render();
+    const stillOpen = (order.beam_links || []).filter((l) => l.status === 'active');
+    if (stillOpen.length) showErrors([`Cancelled, but Beam would not switch off ${stillOpen.length === 1 ? 'its payment link' : stillOpen.length + ' payment links'}. Tell the customer not to pay it.`]);
+    else flash(`${order.reference} cancelled.`);
   }));
   $('toLang').addEventListener('click', (ev) => {
     const b = ev.target.closest('button'); if (!b) return;
@@ -781,7 +983,11 @@
     const s = opts.sources.find((x) => x.code === $('f-source').value);
     $('toChatReq').textContent = s && s.needs_chat_link ? '(required)' : '';
   });
-  document.addEventListener('input', (ev) => { if (ev.target.closest('.panel') && !ev.target.closest('.to-pick')) dirty = true; }, true);
+  document.addEventListener('input', (ev) => {
+    if (!ev.target.closest('.panel') || ev.target.closest('.to-pick')) return;
+    dirty = true;
+    renderTotals();          // figures follow every keystroke, before any save
+  }, true);
   window.addEventListener('beforeunload', (ev) => { if (dirty) { ev.preventDefault(); ev.returnValue = ''; } });
 
   // ── Start ──────────────────────────────────────────────────────────────
@@ -790,10 +996,17 @@
     $('toBranchName').textContent = opts.branch.name;
     $('f-source').insertAdjacentHTML('beforeend', opts.sources.map((s) => `<option value="${s.code}">${esc(s.label)}</option>`).join(''));
     $('toTags').innerHTML = opts.tags.map((t) => `<label><input type="checkbox" value="${t.code}">${esc(t.label)}</label>`).join('');
+    $('toTags').addEventListener('change', () => { applyTags(); dirty = true; render(); });
+    $('toStaffDisc').innerHTML = opts.staff_discounts.map((d) =>
+      `<label data-label="${esc(d.label)}"><input type="radio" name="staffdisc" value="${esc(d.label)}">${esc(d.label)}</label>`).join('')
+      + '<label><input type="radio" name="staffdisc" value="">None</label>';
+    $('toStaffDisc').addEventListener('change', (ev) => {
+      pickStaffDiscount(opts.staff_discounts.find((d) => d.label === ev.target.value) || null);
+    });
     $('f-pickup').innerHTML = opts.pickup_branches.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
     const bio = opts.pickup_branches.find((b) => b.name.toUpperCase() === 'BIO HOUSE');
     if (bio) $('f-pickup').value = bio.id;
-    $('f-driver').insertAdjacentHTML('beforeend', opts.drivers.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join(''));
+
     $('toPay').innerHTML = opts.payment_methods.map((m) => `<button type="button" data-m="${m.code}">${esc(m.label)}</button>`).join('');
     const cats = [...new Set(opts.products.map((p) => p.category).filter(Boolean))];
     $('toCats').innerHTML = `<button type="button" data-cat="" class="on">All</button>` + cats.map((c) => `<button type="button" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
