@@ -87,6 +87,11 @@ Order of events: **A** (any time before) → **B** (deploy, dormant) → **C**
 - [ ] **Users**: one account per agent, role **Customer service**, with their **Chatwoot email**.
 - [ ] **Shop settings → Tax invoice signature** (admin): upload the authorised signature and the name
   under it (e.g. "Accounting TRP"). Accounting requires it on CS orders' A4 tax invoices.
+- [ ] **Owner gives Claude the signature image** so it can render a signed A4 sample for accounting's
+  final sign-off (the earlier copy was in a temporary folder and is gone).
+- [ ] **Ask accounting about POS ID / POS #** on the CS A4 invoice: they boxed POS ID in red without a
+  note. CS invoices are issued by the head office, not a till, so POS ID would be blank — remove both
+  lines, or keep them?
 - [ ] CS tablet: till app signed in to **Biohouse CS team**, printer set and a test print done.
 - [ ] Smoke test on the live site with a 1-baht item, then cancel it: take order → delivery with
   Maps + Lalamove quote → Beam QR link opens → transfer order with slip places → it appears in
