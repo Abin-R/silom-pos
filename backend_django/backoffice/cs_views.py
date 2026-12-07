@@ -27,6 +27,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_POST
 
 from bravepos import cs_orders, images
+from bravepos.gateways import get_shop_settings
 from bravepos.cs_orders import CsOrderError
 from bravepos.models import CsOrder, CsSlip, Driver
 
@@ -81,6 +82,7 @@ def order_json(cs):
         "delivery_quote": _money(cs.delivery_quote) if cs.delivery_quote is not None else None,
         "delivery_fee": _money(cs.delivery_fee),
         "driver_id": str(cs.driver_id) if cs.driver_id else None,
+        "driver_name": cs.driver.name if cs.driver_id else "",
         "extra_discount": _money(cs.extra_discount), "extra_discount_reason": cs.extra_discount_reason,
         "extra_charge": _money(cs.extra_charge), "extra_charge_reason": cs.extra_charge_reason,
         "crm_reward": cs.crm_reward, "reward_discount": _money(cs.reward_discount),
@@ -230,6 +232,18 @@ def order_slip_image(request, order_id, slip_id):
     return response
 
 
+def _product_image(product):
+    """The product's photo: a hosted URL as it is, or a photo stored in the
+    row (a data URI) through the backoffice's own image endpoint, cached by
+    content hash — the same way the catalogue shows them."""
+    raw = product.image_url or product.image_base64 or ""
+    if raw.startswith("http"):
+        return raw
+    if images.is_data_uri(raw):
+        return reverse("backoffice:product_image", args=[product.id]) + "?v=" + images.digest(raw)
+    return ""
+
+
 @login_required
 @require_GET
 def options(request):
@@ -244,7 +258,16 @@ def options(request):
                 .select_related("category").order_by("category__order", "sort_order", "name"))
     categories = (AddOnCategory.objects.filter(branch=branch, active=True)
                   .prefetch_related("add_ons", "products").order_by("order", "name"))
+    shop = get_shop_settings()
     return JsonResponse({
+        # For the page's live totals; the server's price() uses the same two.
+        "tax_percent": str(shop.tax_percent or 0),
+        "card_fee_percent": str(shop.beam_card_fee_percent or 0),
+        # Tags that set the source / mean cash, and the Staff Only discounts
+        # (cs_orders.TAG_SOURCES / CASH_TAGS / STAFF_DISCOUNTS).
+        "tag_sources": [list(pair) for pair in cs_orders.TAG_SOURCES],
+        "cash_tags": sorted(cs_orders.CASH_TAGS),
+        "staff_discounts": [{"label": l, "percent": p} for l, p in cs_orders.STAFF_DISCOUNTS],
         "branch": {"id": str(branch.id), "name": branch.name},
         "sources": [{"code": c, "label": l, "needs_chat_link": n} for c, (l, n) in cs_orders.SOURCES.items()],
         "tags": [{"code": c, "label": l} for c, l in cs_orders.TAGS.items()],
@@ -254,7 +277,7 @@ def options(request):
                             for b in Branch.objects.filter(active=True, is_cs=False).order_by("name")],
         "products": [{"id": str(p.id), "name": p.name, "name_th": p.name_th, "price": str(p.price),
                       "category": p.category.name if p.category_id else "",
-                      "image": p.image_url if (p.image_url or "").startswith("http") else ""}
+                      "image": _product_image(p)}
                      for p in products],
         "add_on_categories": [{
             "id": str(c.id), "name": c.name, "min": c.min_select, "max": c.max_select,
@@ -276,6 +299,8 @@ def take_order_page(request, order_id=None):
         # No branch picker or date range: this page is the CS branch's, today.
         "hide_branch": True, "hide_dates": True,
         "order_id": str(order_id) if order_id else "",
+        # The time field's list: whole hours, 24 h.  Other times are typed.
+        "hours": [f"{h:02d}:00" for h in range(24)],
         "maps_key": getattr(settings, "GOOGLE_MAPS_BROWSER_KEY", ""),
     })
 

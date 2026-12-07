@@ -190,6 +190,13 @@ class OrderTests(ShopsterTestCase):
 
     @mock.patch("bravepos.crm.void_order")
     @mock.patch("bravepos.peak.void_receipt")
+    def test_retagging_an_imported_order_applies_the_tag_rule(self, void_receipt, void_order):
+        cs = cs_orders.edit_placed(self.billed(), {"tags": ["marketing"]}, self.agent)
+        self.assertEqual((cs.source, cs.payment_method), ("marketing", "cash"))
+        void_receipt.assert_called_once_with("RT-1001")     # a new source is a new bill
+
+    @mock.patch("bravepos.crm.void_order")
+    @mock.patch("bravepos.peak.void_receipt")
     def test_changing_the_products_moves_the_bill_to_bravepos(self, void_receipt, void_order):
         cs = cs_orders.edit_placed(self.billed(), {"items": [
             {"product_id": str(self.cake.id), "qty": 1}, {"product_id": str(self.cookie.id), "qty": 4}]}, self.agent)

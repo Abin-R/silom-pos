@@ -251,3 +251,27 @@ class RewardTests(CsOrderTestCase):
         cs = self.draft(crm_reward={"id": 1, "title": "Big spender", "kind": "fixed",
                                     "discount_value": 100, "min_order_amount": 5000})
         self.assertTrue(any("Big spender" in e for e in cs_orders.placing_errors(cs)))
+
+
+class TagRuleTests(CsOrderTestCase):
+    """Tags that set the source (and cash), as Shopster's take-order page did,
+    so PEAK files the order the way accounting agreed."""
+
+    def test_a_marketing_order_is_marketing_and_cash_whatever_was_sent(self):
+        cs = self.draft(tags=["marketing"], source="line", payment_method="beam_qr")
+        self.assertEqual((cs.source, cs.payment_method), ("marketing", "cash"))
+
+    def test_free_wins_over_marketing_as_in_shopster(self):
+        self.assertEqual(self.draft(tags=["marketing", "free"]).source, "compensation")
+
+    def test_corporate_tags_and_staff_only(self):
+        self.assertEqual(self.draft(tags=["no_receipt_corporate"]).source, "corporate")
+        self.assertEqual(self.draft(tags=["advance_corporate"]).source, "corporate")
+        self.assertEqual(self.draft(tags=["staff_only"]).source, "shop")
+
+    def test_hr_is_hr_and_cash(self):
+        cs = self.draft(tags=["hr"], payment_method="transfer")
+        self.assertEqual((cs.source, cs.payment_method), ("hr", "cash"))
+
+    def test_no_deciding_tag_leaves_the_source_alone(self):
+        self.assertEqual(self.draft(tags=[], source="instagram").source, "instagram")

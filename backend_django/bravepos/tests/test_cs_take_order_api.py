@@ -137,6 +137,25 @@ class BeamLinkTests(CsOrderTestCase):
         link = cs_orders.create_beam_link(cs, self.agent)
         self.assertEqual((link["kind"], Decimal(link["amount"])), ("topup", cs.outstanding))
 
+    def test_cancelling_switches_off_its_open_links(self, create, get, disable):
+        cs = self.draft(payment_method="beam_qr")
+        create.return_value = made("lk_1", cs.total)
+        cs_orders.create_beam_link(cs, self.agent)
+        cs = cs_orders.cancel(CsOrder.objects.get(pk=cs.pk), self.agent)
+        disable.assert_called_once()
+        self.assertEqual([l["status"] for l in cs.beam_links], ["disabled"])
+
+    def test_a_link_beam_will_not_switch_off_is_noted(self, create, get, disable):
+        from bravepos.gateways import GatewayError
+        cs = self.draft(payment_method="beam_qr")
+        create.return_value = made("lk_1", cs.total)
+        cs_orders.create_beam_link(cs, self.agent)
+        disable.side_effect = GatewayError("Beam is down")
+        cs = cs_orders.cancel(CsOrder.objects.get(pk=cs.pk), self.agent)
+        self.assertEqual(cs.status, "cancelled")
+        self.assertEqual(cs.beam_links[0]["status"], "active")
+        self.assertIn("Beam is down", cs.beam_links[0]["disable_failed"])
+
     def test_nothing_owed_no_link(self, create, get, disable):
         cs = self.draft(payment_method="beam_qr")
         cs = cs_orders.record_beam_payment(cs, cs.total)
@@ -230,6 +249,16 @@ class ApiTests(CsOrderTestCase):
         self.assertEqual([d["name"] for d in body["drivers"]], ["Navee Car"])
         self.assertEqual({p["name"] for p in body["products"]}, {"Forest Fairy Cake", "Red Velvet Cookie"})
         self.assertNotIn("Biohouse CS team", [b["name"] for b in body["pickup_branches"]])
+
+    def test_products_carry_their_photo_hosted_or_stored(self):
+        self.cake.image_url = "https://cdn.test/cake.jpg"
+        self.cake.save()
+        self.cookie.image_url = "data:image/jpeg;base64,/9j/AAAA"
+        self.cookie.save()
+        products = {p["name"]: p["image"] for p in self.client.get(reverse("backoffice:cs_options")).json()["products"]}
+        self.assertEqual(products["Forest Fairy Cake"], "https://cdn.test/cake.jpg")
+        self.assertTrue(products["Red Velvet Cookie"].startswith(
+            reverse("backoffice:product_image", args=[self.cookie.id]) + "?v="))
 
     def test_create_save_and_place(self):
         response = self.post("cs_order_create", self.payload())

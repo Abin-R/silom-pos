@@ -212,6 +212,7 @@ EDITABLE = (
 
 def _apply(cs, data):
     """Copy ``data`` onto ``cs`` (only the keys it carries), checking each."""
+    tags_before = set(cs.tags or ())
     errors = []
     for key in EDITABLE:
         if key not in data:
@@ -243,6 +244,43 @@ def _apply(cs, data):
         raise CsOrderError(errors)
     if "items" in data:
         cs.items = normalize_items(cs.branch, data["items"])
+    # An order imported from Shopster keeps the source it was billed under
+    # unless CS changes its tags: an address edit must not move it.
+    if cs.shopster_order_id is None or set(cs.tags or ()) != tags_before:
+        apply_tag_rules(cs)
+
+
+# Tags that decide the order's source, and with it how PEAK files it
+# (bravepos.cs_peak keys on the source).  Shopster's take-order page forced
+# these, which is why source and tag always agreed in its data; without them a
+# "Marketing" order left on LINE would be filed as LINE revenue at full price.
+# First match wins, in Shopster's order (FREE + Marketing → Compensation).
+TAG_SOURCES = (
+    ("free", "compensation"),
+    ("corporate", "corporate"), ("advance_corporate", "corporate"), ("no_receipt_corporate", "corporate"),
+    ("marketing", "marketing"),
+    ("hr", "hr"),
+    ("staff_only", "shop"),
+)
+# Internal orders nobody pays for at a counter: recorded as cash, as in Shopster.
+CASH_TAGS = {"marketing", "hr"}
+# Shopster's "Staff Only" discounts, offered as presets with that tag: a share
+# off the products, filled in as the extra discount with this reason.
+STAFF_DISCOUNTS = (("Staff discount 25%", 25), ("QC fail 50%", 50))
+
+
+def tag_source(tags):
+    """The source the tags set, or None when none of them does."""
+    tags = set(tags or ())
+    return next((source for tag, source in TAG_SOURCES if tag in tags), None)
+
+
+def apply_tag_rules(cs):
+    forced = tag_source(cs.tags)
+    if forced:
+        cs.source = forced
+    if set(cs.tags or ()) & CASH_TAGS:
+        cs.payment_method = "cash"
 
 
 def placing_errors(cs):
@@ -629,7 +667,30 @@ def cancel(cs, staff):
         cs.cancelled_by = getattr(staff, "name", "") or ""
         cs.needs_reprint = cs.printed_at is not None
         cs.save()
+    # A link the customer still has must not take money for a cancelled order.
+    return _disable_open_links(cs)
+
+
+def _disable_open_links(cs):
+    """Switch off every Beam link still open on ``cs``.  One Beam will not
+    switch off is noted on the link ("disable_failed") and logged, so CS can
+    tell the customer not to pay it."""
+    from .gateways import GatewayConfigError, GatewayError, beam_disable_link
+    links = list(cs.beam_links or [])
+    if not any(l.get("status") == "active" for l in links):
         return cs
+    for link in links:
+        if link.get("status") != "active":
+            continue
+        try:
+            beam_disable_link(link["id"], branch=cs.branch)
+            link["status"] = "disabled"
+        except (GatewayError, GatewayConfigError) as exc:
+            link["disable_failed"] = str(exc)[:200]
+            logger.warning("CS %s cancelled but Beam link %s is still open: %s", cs.reference, link.get("id"), exc)
+    CsOrder.objects.filter(pk=cs.pk).update(beam_links=links)
+    cs.beam_links = links
+    return cs
 
 
 def fulfil(cs, staff):
