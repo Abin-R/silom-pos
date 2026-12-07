@@ -53,6 +53,8 @@ class DataTests(InvoiceTestCase):
         cs = self.placed()
         data = tax_invoice.invoice_data(cs)
         self.assertEqual(data["invoice"]["number"], cs.order.order_number)
+        # Issued by the head office (accounting, 2026-12-07), whichever branch the sale is at.
+        self.assertEqual(data["shop"]["branch"], "00000")
         self.assertEqual(data["buyer"]["tax_id"], "0105560000000")
         self.assertEqual(data["grand_total"], cs.order.total)
         self.assertEqual(data["grand_total"], data["ex_vat"] + data["vat"])
@@ -85,6 +87,10 @@ class RenderTests(InvoiceTestCase):
         data = tax_invoice.invoice_data(self.placed())
         data["lines"] = data["lines"] * 6
         self.assertEqual(pages(tax_invoice.render(data)), 2)
+
+    def test_it_carries_the_brave_brand_logo(self):
+        self.assertTrue((tax_invoice.ASSETS / tax_invoice.LOGO).exists())
+        self.assertEqual(tax_invoice.LOGO, "brave-brand-logo.png")
 
     def test_without_a_signature_it_is_issued_unsigned(self):
         pdf = tax_invoice.render(tax_invoice.invoice_data(self.placed()))

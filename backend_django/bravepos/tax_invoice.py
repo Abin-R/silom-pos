@@ -30,6 +30,11 @@ MARGIN = 95
 CONTENT = W - 2 * MARGIN
 BLACK, GREY, LIGHT, RULE = (0, 0, 0), (85, 85, 85), (242, 242, 242), (40, 40, 40)
 INK = 21                          # body text size in px (~10 pt)
+# Accounting (2026-12-07): the company's own logo, and branch 00000 — these
+# invoices are issued by the head office, not by a branch.
+LOGO = "brave-brand-logo.png"
+LOGO_BOX = (260, 128)
+HEAD_OFFICE_BRANCH = "00000"
 
 
 class NoInvoice(Exception):
@@ -81,7 +86,7 @@ def invoice_data(cs):
             "address": address or _shop_lines(shop),
             "phone": field(branch, "phone") or field(shop, "phone") or SHOP_DEFAULTS["phone"],
             "tax_id": field(branch, "tax_id") or field(shop, "tax_id") or SHOP_DEFAULTS["tax_id"],
-            "branch": branch.name if branch is not None else SHOP_DEFAULTS["branch"],
+            "branch": HEAD_OFFICE_BRANCH,
         },
         "buyer": {key: str(buyer.get(key) or "").strip()
                   for key in ("name", "tax_id", "branch", "address", "phone", "email")},
@@ -126,9 +131,10 @@ class _Pages:
 
 def _header(p, data):
     shop = data["shop"]
-    logo = Image.open(ASSETS / "rolling-pinn-logo.png").convert("RGBA").resize((150, 150), Image.LANCZOS)
-    p.image.paste(logo, (MARGIN, p.y), logo)
-    x, y = MARGIN + 175, p.y + 2
+    logo = Image.open(ASSETS / LOGO).convert("RGB")
+    logo.thumbnail(LOGO_BOX, Image.LANCZOS)
+    p.image.paste(logo, (MARGIN, p.y + 8))
+    x, y = MARGIN + LOGO_BOX[0] + 30, p.y + 2
     p.text(x, y, shop["company"], 23, bold=True)
     y += 32
     for line in shop["address"]:
@@ -141,7 +147,7 @@ def _header(p, data):
     y += 28
     p.text(x, y, "สาขา / Branch: ")
     p.text(x + _font(INK).getlength("สาขา / Branch: "), y, shop["branch"], bold=True)
-    p.y = max(p.y + 150, y + 28) + 22
+    p.y = max(p.y + LOGO_BOX[1] + 8, y + 28) + 22
     p.rule(p.y)
     p.y += 22
     p.text(W // 2, p.y, "ใบเสร็จรับเงิน / ใบกำกับภาษี", 34, bold=True, anchor="ma")
