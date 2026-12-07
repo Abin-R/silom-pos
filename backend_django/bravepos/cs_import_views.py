@@ -5,6 +5,10 @@ matching ``CS_IMPORT_API_KEY`` (environment); unset answers 503.
 * ``POST /api/cs/tiktok-orders`` — 201 ``{"reference", "status", "created": true}``
   for a new order, 200 with ``"created": false`` for one already imported,
   400 ``{"detail"}`` with what to fix.
+  With ``"dry_run": true`` nothing is saved: the order is imported in a
+  transaction that is rolled back, and the answer says what would happen
+  (200 ``{"dry_run": true, "created", "lines", "total"}`` or the 400) — for
+  rehearsing the importer against real TikTok orders before the switch.
 * ``POST /api/cs/tiktok-orders/<order_id>/cancel`` — 200 with the CS order's
   state, or 404 when it was never imported.
 """
@@ -13,6 +17,7 @@ from __future__ import annotations
 import hmac
 import os
 
+from django.db import transaction
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
@@ -47,10 +52,19 @@ def tiktok_order_import(request):
         return denied
     if not isinstance(request.data, dict):
         return Response({"detail": "Send the order as a JSON object."}, status=400)
+    dry_run = bool(request.data.get("dry_run"))
     try:
-        cs, created = cs_imports.import_tiktok_order(request.data)
+        with transaction.atomic():
+            cs, created = cs_imports.import_tiktok_order(request.data)
+            if dry_run:
+                preview = {"dry_run": True, "created": created, "total": str(cs.total),
+                           "lines": [{"name": l["name"], "qty": l["qty"], "price": l["price"],
+                                      "add_ons": [a["name"] for a in l.get("add_ons") or []]} for l in cs.items]}
+                transaction.set_rollback(True)
+                return Response(preview)
     except (cs_imports.ImportRefused, CsOrderError) as exc:
-        return Response({"detail": " ".join(getattr(exc, "errors", None) or [str(exc)])}, status=400)
+        return Response({"detail": " ".join(getattr(exc, "errors", None) or [str(exc)]),
+                         **({"dry_run": True} if dry_run else {})}, status=400)
     return Response(_state(cs, created), status=201 if created else 200)
 
 

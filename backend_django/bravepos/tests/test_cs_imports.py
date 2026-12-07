@@ -120,6 +120,19 @@ class EndpointTests(ImportTestCase):
         self.assertEqual(cancel.json()["status"], "cancelled")
         self.assertEqual(self.post("/api/cs/tiktok-orders/999/cancel", {}).status_code, 404)
 
+    def test_a_dry_run_says_what_would_happen_and_saves_nothing(self):
+        response = self.post("/api/cs/tiktok-orders", tiktok(dry_run=True))
+        self.assertEqual(response.status_code, 200, response.content)
+        body = response.json()
+        self.assertEqual((body["dry_run"], body["created"], body["total"]), (True, True, "210.00"))
+        self.assertEqual(body["lines"][0]["name"], "Red Velvet Cookie")
+        self.assertFalse(CsOrder.objects.exists())
+        self.assertFalse(Order.objects.exists())
+        refused = self.post("/api/cs/tiktok-orders", tiktok(dry_run=True, items=[
+            {"sku_id": "1", "seller_sku": "p_1", "name": "Mystery box", "qty": 1, "unit_price": "100"}]))
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("Mystery box", refused.json()["detail"])
+
     def test_a_refusal_is_a_400_with_the_reason(self):
         response = self.post("/api/cs/tiktok-orders", tiktok(items=[]))
         self.assertEqual((response.status_code, response.json()["detail"]), (400, "The order has no items."))
