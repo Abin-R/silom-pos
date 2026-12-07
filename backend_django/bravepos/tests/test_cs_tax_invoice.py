@@ -55,6 +55,7 @@ class DataTests(InvoiceTestCase):
         self.assertEqual(data["invoice"]["number"], cs.order.order_number)
         # Issued by the head office (accounting, 2026-12-07), whichever branch the sale is at.
         self.assertEqual(data["shop"]["branch"], "00000")
+        self.assertNotIn("pos_id", data["invoice"])
         self.assertEqual(data["buyer"]["tax_id"], "0105560000000")
         self.assertEqual(data["grand_total"], cs.order.total)
         self.assertEqual(data["grand_total"], data["ex_vat"] + data["vat"])

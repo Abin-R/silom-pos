@@ -92,8 +92,7 @@ def invoice_data(cs):
                   for key in ("name", "tax_id", "branch", "address", "phone", "email")},
         "invoice": {
             "number": order.order_number, "date": when.strftime("%d/%m/%Y, %H:%M:%S"),
-            "pos_number": field(shop, "pos_number") or SHOP_DEFAULTS["pos_number"],
-            "pos_id": field(branch, "pos_id"), "cashier": order.staff or cs.created_by_name,
+            "cashier": order.staff or cs.created_by_name,
         },
         "lines": lines, "count": count,
         "payments": [(order.payment_method or "-", grand)],
@@ -186,8 +185,9 @@ def _boxes(p, data):
             y += 28
     left_bottom = y + 18
     ry = p.y + 22
+    # No POS # / POS ID (accounting, 2026-12-07): the head office issues these,
+    # not a till with a registered machine number.
     meta = (("Invoice #:", inv["number"]), ("วันที่ / Date:", inv["date"]),
-            ("POS #:", inv["pos_number"]), ("POS ID:", inv["pos_id"]),
             ("พนักงาน / Cashier:", inv["cashier"]))
     value_x = right_x + 20 + max(int(body.getlength(label)) for label, _ in meta) + 14
     for label, value in meta:
