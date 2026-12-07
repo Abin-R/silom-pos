@@ -18,7 +18,14 @@
 {% endblock %}
 
 {% block extra_head %}
+{# The phone picker CS used in Shopster (intl-tel-input 17): every country, flags, search, validation. #}
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/intl-tel-input/17.0.3/css/intlTelInput.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/intl-tel-input/17.0.3/js/intlTelInput.min.js"></script>
 <style>
+  .to .iti { width: 100%; }
+  .to .to-row .iti { flex: 1 1 auto; width: auto; min-width: 0; }
+  .to .iti input.inp { width: 100%; }
+  .to-phone-warn { color: var(--amber); font-size: 12px; }
   .to { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(420px, 1.3fr); gap: 16px; align-items: start; }
   @media (max-width: 1100px) { .to { grid-template-columns: 1fr; } }
   .to .panel { margin-bottom: 14px; }
@@ -87,12 +94,13 @@
     <div class="panel">
       <div class="panel-h">Customer</div>
       <div class="form-grid">
-        <div class="field">
+        <div class="field wide">
           <label for="f-phone">Phone</label>
           <div class="to-row">
-            <input id="f-phone" class="inp" type="tel" placeholder="081 234 5678">
+            <input id="f-phone" class="inp" type="tel">
             <button type="button" class="btn btn-sm" id="toLookup">Look up</button>
           </div>
+          <span class="to-phone-warn" id="f-phone-warn"></span>
         </div>
         <div class="field">
           <label for="f-name">Name</label>
@@ -177,6 +185,7 @@
           <div class="field">
             <label for="f-rphone">Recipient phone</label>
             <input id="f-rphone" class="inp" type="tel" maxlength="32">
+            <span class="to-phone-warn" id="f-rphone-warn"></span>
           </div>
           <div class="field">
             <label>Vehicle</label>
@@ -306,6 +315,47 @@
   const API = '/backoffice/cs/api';
   const token = (document.querySelector('input[name=csrfmiddlewaretoken]') || {}).value || '';
   const $ = (id) => document.getElementById(id);
+
+  // ── Phone numbers ──────────────────────────────────────────────────────
+  // Shopster's picker: every country, Thailand first.  Numbers go to the
+  // server in full international form (+66…); "081…" typed under Thailand
+  // becomes +6681….  An unusual number is warned about, never refused: CS
+  // sometimes has to use a landline.  Without the picker (offline CDN) the
+  // fields stay plain and the server reads a leading 0 as Thai.
+  const PHONES = {};
+  function phoneField(id) {
+    const input = $(id);
+    if (!window.intlTelInput) return;
+    PHONES[id] = window.intlTelInput(input, {
+      initialCountry: 'th', separateDialCode: true, nationalMode: true,
+      preferredCountries: ['th', 'cn', 'sg', 'my', 'jp', 'kr', 'in', 'us', 'gb', 'au'],
+      utilsScript: 'https://cdnjs.cloudflare.com/ajax/libs/intl-tel-input/17.0.3/js/utils.min.js',
+    });
+    const warn = () => {
+      const iti = PHONES[id];
+      const bad = input.value.trim() && window.intlTelInputUtils && !iti.isValidNumber();
+      $(id + '-warn').textContent = bad ? `This doesn't look like a valid ${iti.getSelectedCountryData().name || ''} number. Check it.` : '';
+    };
+    input.addEventListener('blur', warn);
+    input.addEventListener('countrychange', warn);
+  }
+  function phoneValue(id) {
+    const iti = PHONES[id], raw = $(id).value.trim();
+    if (!raw) return '';
+    if (!iti) return raw;
+    const number = iti.getNumber();
+    if (number && number.startsWith('+')) return number;
+    // Before the formatting script has loaded: build it from the dial code.
+    const digits = raw.replace(/\D+/g, '').replace(/^0/, '');
+    return raw.startsWith('+') ? raw : `+${iti.getSelectedCountryData().dialCode}${digits}`;
+  }
+  function setPhone(id, value) {
+    if (PHONES[id] && value) PHONES[id].setNumber(value);
+    else $(id).value = value || '';
+    if ($(id + '-warn')) $(id + '-warn').textContent = '';
+  }
+  phoneField('f-phone');
+  phoneField('f-rphone');
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const baht = (v) => '฿ ' + Number(v || 0).toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 2});
 
@@ -359,7 +409,7 @@
                 address: $('ti-addr').value.trim(), branch: $('ti-branch').value.trim(),
                 phone: $('ti-phone').value.trim(), email: $('ti-email').value.trim()};
     return {
-      phone: $('f-phone').value.trim(), customer_name: $('f-name').value.trim(),
+      phone: phoneValue('f-phone'), customer_name: $('f-name').value.trim(),
       source: $('f-source').value, source_name: $('f-source-name').value.trim(), chat_url: $('f-chat').value.trim(),
       tags: [...document.querySelectorAll('#toTags input:checked')].map((i) => i.value),
       items: items.map((it) => ({product_id: it.product_id, qty: it.qty, add_ons: it.add_ons})),
@@ -367,7 +417,7 @@
       pickup_branch_id: $('f-pickup').value || null,
       address: $('f-address').value.trim(), address_info: $('f-address-info').value.trim(),
       lat: $('f-lat').value.trim() || null, lng: $('f-lng').value.trim() || null,
-      recipient_name: $('f-rname').value.trim(), recipient_phone: $('f-rphone').value.trim(),
+      recipient_name: $('f-rname').value.trim(), recipient_phone: phoneValue('f-rphone'),
       vehicle, delivery_fee: mode === 'delivery' ? ($('f-fee').value || '0') : '0',
       delivery_quote: $('f-fee').dataset.quote || null,
       driver_id: $('f-driver').value || null,
@@ -399,7 +449,7 @@
       price: it.price, add_ons: (it.add_ons || []).map((a) => ({add_on_id: a.add_on_id, name: a.name, price: a.price}))}));
   }
   function fill(o) {
-    $('f-phone').value = o.phone || ''; $('f-name').value = o.customer_name || '';
+    setPhone('f-phone', o.phone); $('f-name').value = o.customer_name || '';
     $('f-source').value = o.source || ''; $('f-source-name').value = o.source_name || '';
     $('f-chat').value = o.chat_url || '';
     document.querySelectorAll('#toTags input').forEach((i) => { i.checked = (o.tags || []).includes(i.value); });
@@ -410,7 +460,7 @@
     if (o.pickup_branch_id) $('f-pickup').value = o.pickup_branch_id;
     $('f-address').value = o.address || ''; $('f-address-info').value = o.address_info || '';
     $('f-lat').value = o.lat || ''; $('f-lng').value = o.lng || '';
-    $('f-rname').value = o.recipient_name || ''; $('f-rphone').value = o.recipient_phone || '';
+    $('f-rname').value = o.recipient_name || ''; setPhone('f-rphone', o.recipient_phone);
     setVehicle(o.vehicle || 'bike');
     $('f-fee').value = Number(o.delivery_fee || 0); if (o.delivery_quote) $('f-fee').dataset.quote = o.delivery_quote;
     $('f-driver').value = o.driver_id || '';
@@ -551,9 +601,9 @@
 
   // ── Customer & CRM ─────────────────────────────────────────────────────
   async function lookup() {
-    const phone = $('f-phone').value.trim(); if (!phone) return;
+    const phone = phoneValue('f-phone'); if (!phone) return;
     const data = await api('/customer?phone=' + encodeURIComponent(phone));
-    $('f-phone').value = data.phone;
+    setPhone('f-phone', data.phone);
     if (data.customer && !$('f-name').value) $('f-name').value = data.customer.name;
     $('toAddrHistory').innerHTML = data.addresses.map((a, i) => `<button type="button" class="to-addr" data-addr="${i}">↺ ${esc(a.address)}${a.address_info ? ' · ' + esc(a.address_info) : ''}</button>`).join('');
     $('toAddrHistory').onclick = (ev) => {
@@ -562,7 +612,7 @@
       setMode('delivery');
       $('f-address').value = a.address; $('f-address-info').value = a.address_info || '';
       $('f-lat').value = a.lat || ''; $('f-lng').value = a.lng || '';
-      $('f-rname').value = a.recipient_name || ''; $('f-rphone').value = a.recipient_phone || '';
+      $('f-rname').value = a.recipient_name || ''; setPhone('f-rphone', a.recipient_phone);
       placePin(true); dirty = true; render();
     };
     const crm = data.crm || {};
