@@ -182,3 +182,72 @@ class EndpointTests(SlipTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["needs_reprint"])
         self.assertIsNotNone(response.json()["printed_at"])
+
+
+class ConfirmedPrintingTests(SlipTestCase):
+    """The Android background printer (``?confirm=1``): a slip counts as
+    printed only when the tablet says so; one not confirmed is handed out
+    again after ``SLIP_CONFIRM_HOLD``, so nothing is lost to a dropped
+    connection, a printer that is off or an app killed mid-print."""
+
+    def claim_c(self, now=None):
+        return cs_orders.claim_due_slips(self.cs, "tablet-1", now=now, confirm=True)
+
+    def test_a_confirmed_slip_is_printed_once(self):
+        cs = self.placed()
+        slip = self.claim_c()[0]
+        self.assertEqual(self.claim_c(), [])                       # held for this tablet
+        self.assertEqual(cs_orders.confirm_slip_printed(self.cs, cs.id, slip["claim"]), "printed")
+        cs.refresh_from_db()
+        self.assertIsNotNone(cs.printed_at)
+        self.assertEqual(self.claim_c(now=timezone.now() + datetime.timedelta(minutes=10)), [])
+
+    def test_an_unconfirmed_slip_comes_back_after_the_hold(self):
+        cs = self.placed()
+        self.claim_c()                                             # printer off: never confirmed
+        cs.refresh_from_db()
+        self.assertIsNone(cs.printed_at)
+        later = timezone.now() + cs_orders.SLIP_CONFIRM_HOLD + datetime.timedelta(seconds=1)
+        again = self.claim_c(now=later)
+        self.assertEqual([(s["reference"], s["kind"]) for s in again], [(cs.reference, "new")])
+
+    def test_an_edit_while_it_prints_brings_a_reprint(self):
+        cs = self.placed()
+        slip = self.claim_c()[0]
+        cs = cs_orders.edit_placed(cs, {"customer_note": "No nuts"}, self.agent)
+        self.assertEqual(cs_orders.confirm_slip_printed(self.cs, cs.id, slip["claim"]), "reprint")
+        self.assertEqual([s["kind"] for s in self.claim_c()], ["reprint"])
+
+    def test_a_cancel_while_it_prints_brings_a_cancelled_slip(self):
+        cs = self.placed()
+        slip = self.claim_c()[0]
+        cs_orders.cancel(cs, self.agent)
+        cs_orders.confirm_slip_printed(self.cs, cs.id, slip["claim"])
+        self.assertEqual([s["kind"] for s in self.claim_c()], ["cancelled"])
+
+    def test_a_reprint_is_held_and_confirmed_the_same_way(self):
+        cs = self.placed()
+        cs_orders.confirm_slip_printed(self.cs, cs.id, self.claim_c()[0]["claim"])
+        cs = cs_orders.edit_placed(CsOrder.objects.get(pk=cs.pk), {"customer_note": "No nuts"}, self.agent)
+        slip = self.claim_c()[0]
+        self.assertEqual(slip["kind"], "reprint")
+        self.assertEqual(cs_orders.confirm_slip_printed(self.cs, cs.id, slip["claim"]), "printed")
+        self.assertFalse(CsOrder.objects.get(pk=cs.pk).needs_reprint)
+
+    def test_the_read_only_cs_tablet_may_confirm_through_the_api(self):
+        cs = self.placed()
+        staff = Staff.objects.create(name="Tablet", email="t@test.local", password_hash="x", role="cashier")
+        staff.branches.add(self.cs)
+        session = BranchSession.objects.create(token="tokcsconfirm", branch=self.cs, staff=staff)
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {session.token}"}
+        slips = self.client.get("/api/cs-slips/pending?confirm=1", **auth).json()
+        self.assertEqual(len(slips), 1)
+        response = self.client.post(f"/api/cs-slips/{cs.id}/printed", {"claim": slips[0]["claim"]},
+                                    content_type="application/json", **auth)
+        self.assertEqual((response.status_code, response.json()), (200, {"result": "printed"}))
+
+    def test_an_older_app_without_confirm_works_as_before(self):
+        cs = self.placed()
+        self.assertNotIn("claim", self.claim()[0])
+        cs.refresh_from_db()
+        self.assertIsNotNone(cs.printed_at)

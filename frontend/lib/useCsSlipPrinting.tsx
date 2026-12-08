@@ -14,14 +14,32 @@
 //
 // Mount this ONCE, in pos.tsx only, for the same reason as the self-order
 // poller: /pos and /admin can be mounted together.
+//
+// Android + Epson (the CS tablet): the polling and printing run in a native
+// foreground service (CsSlipService in plugins/native/bravepos-printer), so
+// slips keep printing with the screen locked, the app in the background or
+// swiped away, and after a restart — what the old Shopster POS app's
+// background job did.  It confirms each slip it printed, so a slip the
+// printer missed comes back.  This hook only starts it and keeps its sign-in
+// and printer settings current.  An older build without the service, and
+// iOS, poll here while the app is open, as before.
 
 import { useEffect, useRef, useState } from "react";
-import { apiFetch } from "./api";
+import { NativeModules, Platform } from "react-native";
+import { API_ROOT, apiFetch, getAuthToken } from "./api";
 import { loadLocalPrinterConfig, loadPackerPrinterConfig, printerForSlip } from "./localPrinterConfig";
 import { setBusy as setOtaBusy } from "./otaAutoUpdate";
 import type { CsSlip, PrinterConfig, ReceiptOrder, ReceiptShop } from "./starPrinter";
 
-const POLL_MS = 30_000;
+const POLL_MS = 60_000;   // owner, 2026-12-08
+
+// The Android printer module with the background service, or null (iOS, or a
+// build from before it).
+function backgroundPrinter(): any | null {
+  if (Platform.OS !== "android") return null;
+  const m = (NativeModules as any).BravePosPrinter;
+  return m && typeof m.startCsSlipService === "function" ? m : null;
+}
 
 type PrintFn = (
   config: PrinterConfig,
@@ -57,28 +75,81 @@ export function useCsSlipPrinting(
   useEffect(() => { printRef.current = printReceipt; }, [printReceipt]);
 
   // Only the CS branch has these slips; every other branch never polls.
-  const [allowed, setAllowed] = useState(false);
+  // null: not known yet (the branch list is loading).
+  const [allowed, setAllowed] = useState<boolean | null>(null);
   useEffect(() => {
     let cancelled = false;
-    if (!enabled || !branchId) { setAllowed(false); return; }
+    // Sign-in still loading: unknown, so a running background printer is left alone.
+    if (!enabled) { setAllowed(null); return; }
+    if (!branchId) { setAllowed(false); return; }
     (async () => {
       try {
         const res = await apiFetch("/branches");
-        if (!res.ok || cancelled) return;
+        if (!res.ok || cancelled) return;   // unknown: leave things as they are
         const list = await res.json();
         const b = (Array.isArray(list) ? list : []).find(
           (x: any) => String(x?.id) === String(branchId),
         );
         if (!cancelled) setAllowed(!!b?.is_cs);
       } catch {
-        if (!cancelled) setAllowed(false);   // fail closed
+        // Fail closed for polling here, but a network blip must not stop the
+        // background printer: unknown, not "no".
+        if (!cancelled) setAllowed(null);
       }
     })();
     return () => { cancelled = true; };
   }, [enabled, branchId]);
 
+  // Android: hand the work to the background service.
+  const [background, setBackground] = useState<boolean | null>(null);
   useEffect(() => {
-    if (!enabled || !allowed) return;
+    const native = backgroundPrinter();
+    if (!native) { setBackground(false); return; }
+    if (allowed === false) {
+      // Not the CS branch (or signed out): no background printing here.
+      native.stopCsSlipService().catch(() => {});
+      setBackground(false);
+      return;
+    }
+    if (!enabled || allowed !== true) return;
+    let stopped = false;
+    let prepared = false;
+    const sync = async () => {
+      try {
+        const cfg = await loadLocalPrinterConfig();
+        const packerCfg = await loadPackerPrinterConfig();
+        const printer = printerForSlip("packer", cfg, packerCfg);
+        const token = await getAuthToken();
+        if (stopped) return;
+        if (!printer.enabled || !printer.identifier || !token) {
+          // No printer: do not claim slips this tablet cannot print.
+          await native.stopCsSlipService();
+          setBackground(true);
+          return;
+        }
+        await native.startCsSlipService({
+          apiRoot: API_ROOT, token, printer: printer.identifier,
+          rightPad: printer.receiptRightPad ?? null, intervalMs: POLL_MS,
+        });
+        setBackground(true);
+        if (!prepared) {
+          prepared = true;
+          native.prepareBackgroundPrinting().catch(() => {});
+        }
+      } catch (e) {
+        console.warn("CS slip background printer did not start; printing while the app is open", e);
+        if (!stopped) setBackground(false);
+      }
+    };
+    sync();
+    // Keeps the service's sign-in and printer current while the app is open.
+    // Not stopped on unmount: closing the app must not stop the printing.
+    const timer = setInterval(sync, POLL_MS);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [enabled, allowed]);
+
+  useEffect(() => {
+    if (!enabled || allowed !== true || background !== false) return;
     let stopped = false;
     let busy = false;
 
@@ -121,5 +192,5 @@ export function useCsSlipPrinting(
     tick();
     const timer = setInterval(tick, POLL_MS);
     return () => { stopped = true; clearInterval(timer); };
-  }, [enabled, allowed]);
+  }, [enabled, allowed, background]);
 }
