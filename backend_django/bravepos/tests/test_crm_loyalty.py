@@ -798,3 +798,145 @@ class VoidTests(ApiTestCase):
         self.assertEqual(rec.call_args.kwargs["receipt_id"], order.order_number)
         order.refresh_from_db()
         self.assertEqual(order.crm_order_id, 60001)
+
+
+class RetryTests(ApiTestCase):
+    """A CRM call that failed at the till is kept and sent again by
+    ``manage.py retry_crm_sales`` — points are not lost and a reward on the
+    bill still gets used up (2026-12-08)."""
+
+    DOWN = CrmError("Couldn't reach the CRM (ConnectTimeout).")
+
+    def _failed_sale(self, **extra):
+        with mock.patch("bravepos.crm.record_order", side_effect=self.DOWN):
+            res = self.sell(**extra)
+        self.assertEqual(res.status_code, 201)
+        return Order.objects.get(order_number=res.json()["order_number"])
+
+    def _run(self):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        call_command("retry_crm_sales", stdout=out)
+        return out.getvalue()
+
+    def test_a_failed_sale_is_kept_with_its_reward(self):
+        order = self._failed_sale(crm_reward_ids=[8812])
+        self.assertIsNone(order.crm_order_id)
+        self.assertEqual(order.crm_retry["kind"], "sale")
+        self.assertEqual(order.crm_retry["attempts"], 1)
+        self.assertEqual(order.crm_retry["reward_ids"], [8812])
+
+    def test_the_retry_files_it_with_the_same_receipt_and_reward(self):
+        order = self._failed_sale(crm_reward_ids=[8812])
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 777}) as rec:
+            out = self._run()
+        self.assertIn("done 1", out)
+        kwargs = rec.call_args.kwargs
+        self.assertEqual(kwargs["receipt_id"], order.order_number)
+        self.assertEqual(kwargs["reward_ids"], [8812])
+        order.refresh_from_db()
+        self.assertEqual(order.crm_order_id, 777)
+        self.assertIsNone(order.crm_retry)
+
+    def test_a_cs_amount_survives_the_retry(self):
+        order = self._failed_sale()
+        with mock.patch("bravepos.crm.record_order", side_effect=self.DOWN):
+            loyalty.record_sale(order, [], amount=Decimal("640.00"),
+                                amount_before_discount=Decimal("700.00"))
+        order.refresh_from_db()
+        self.assertEqual(order.crm_retry["attempts"], 2)
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 5}) as rec:
+            self._run()
+        self.assertEqual(Decimal(str(rec.call_args.kwargs["amount"])), Decimal("640.00"))
+
+    def test_still_down_counts_the_attempt(self):
+        order = self._failed_sale()
+        with mock.patch("bravepos.crm.record_order", side_effect=self.DOWN):
+            self.assertIn("failed 1", self._run())
+        order.refresh_from_db()
+        self.assertEqual(order.crm_retry["attempts"], 2)
+
+    def test_a_non_member_is_never_queued(self):
+        with mock.patch("bravepos.crm.record_order",
+                        side_effect=MemberNotFound("not a member")):
+            res = self.sell()
+        order = Order.objects.get(order_number=res.json()["order_number"])
+        self.assertIsNone(order.crm_retry)
+
+    def test_voided_before_the_retry_files_nothing(self):
+        order = self._failed_sale()
+        with mock.patch("bravepos.crm.void_order") as void:
+            self.client.put(f"/api/orders/{order.id}/status", {"status": "cancel"},
+                            content_type="application/json", **self.auth)
+        void.assert_not_called()
+        order.refresh_from_db()
+        self.assertIsNone(order.crm_retry)
+        with mock.patch("bravepos.crm.record_order") as rec:
+            self._run()
+        rec.assert_not_called()
+
+    def test_a_failed_void_is_retried(self):
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 50412}):
+            res = self.sell()
+        order = Order.objects.get(order_number=res.json()["order_number"])
+        with mock.patch("bravepos.crm.void_order", side_effect=self.DOWN):
+            self.client.put(f"/api/orders/{order.id}/status", {"status": "cancel"},
+                            content_type="application/json", **self.auth)
+        order.refresh_from_db()
+        self.assertEqual(order.crm_retry["kind"], "void")
+        with mock.patch("bravepos.crm.void_order", return_value={"ok": True}) as void:
+            self._run()
+        self.assertEqual(void.call_args.args, (50412,))
+        order.refresh_from_db()
+        self.assertIsNone(order.crm_order_id)
+        self.assertIsNone(order.crm_retry)
+
+    def test_un_voided_while_the_void_waits_keeps_the_sale_filed(self):
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 50412}):
+            res = self.sell()
+        order = Order.objects.get(order_number=res.json()["order_number"])
+        status = lambda s: self.client.put(  # noqa: E731
+            f"/api/orders/{order.id}/status", {"status": s},
+            content_type="application/json", **self.auth)
+        with mock.patch("bravepos.crm.void_order", side_effect=self.DOWN):
+            status("cancel")
+        with mock.patch("bravepos.crm.record_order") as rec:
+            status("completed")
+        rec.assert_not_called()
+        order.refresh_from_db()
+        self.assertEqual(order.crm_order_id, 50412)
+        self.assertIsNone(order.crm_retry)
+
+    def test_out_of_tries_it_gives_up_and_reports(self):
+        order = self._failed_sale()
+        order.crm_retry["attempts"] = loyalty.RETRY_LIMIT
+        order.save(update_fields=["crm_retry"])
+        with mock.patch("bravepos.crm.record_order") as rec, \
+                self.assertLogs("bravepos", level="ERROR") as logs:
+            self.assertIn("gave_up 1", self._run())
+        rec.assert_not_called()
+        self.assertIn(order.order_number, logs.output[0])
+        order.refresh_from_db()
+        self.assertTrue(order.crm_retry["gave_up"])
+        # Given up stays given up: no further tries, no further reports.
+        with mock.patch("bravepos.crm.record_order") as rec:
+            self.assertEqual(self._run(), "")
+        rec.assert_not_called()
+
+    def test_out_of_the_rollout_it_waits(self):
+        order = self._failed_sale()
+        self.leave_rollout()
+        with mock.patch("bravepos.crm.record_order") as rec:
+            self._run()
+        rec.assert_not_called()
+        order.refresh_from_db()
+        self.assertEqual(order.crm_retry["attempts"], 1)
+
+    def test_the_till_waits_at_most_four_seconds(self):
+        self.assertLessEqual(crm.ORDER_TIMEOUT, 4)
+        self.assertLessEqual(crm.MEMBER_TIMEOUT, 4)

@@ -72,11 +72,16 @@ UPDATE_TIMEOUT = 10.0
 # shorter fuses than the branch form's.  A CRM that has stopped answering must
 # cost the queue a few seconds, not twenty — and dropping the branch from
 # ``CRM_BRANCHES`` is there to stop it costing anything at all.
-MEMBER_TIMEOUT = 6.0
-ORDER_TIMEOUT = 8.0
+#
+# 4 s (was 6 / 8 until 2026-12-08, when loyalty went to every branch): the CRM
+# answers in about 0.1 s, and a sale that times out is not lost — it is kept
+# on the order and ``manage.py retry_crm_sales`` sends it again (the receipt id
+# makes a repeat safe).
+MEMBER_TIMEOUT = 4.0
+ORDER_TIMEOUT = 4.0
 # Minting a viewer link happens with a customer waiting to be shown something,
 # so it is held to the same short fuse as the lookup.
-VIEWER_LINK_TIMEOUT = 6.0
+VIEWER_LINK_TIMEOUT = 4.0
 
 # What the CRM files a till's sales under.  These are sales rung up by a
 # cashier at a counter, so they are "retail" — not "api", which is the CRM's

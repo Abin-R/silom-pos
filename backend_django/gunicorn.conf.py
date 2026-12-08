@@ -13,6 +13,12 @@ import os
 
 bind = "127.0.0.1:8000"
 workers = int(os.environ.get("GUNICORN_WORKERS", "3"))
+# Each worker serves several requests at once (gunicorn's "gthread" worker).
+# With one request per worker, three checkouts waiting on a slow outside
+# service (the CRM, a payment gateway) held every worker and froze the whole
+# API for every branch.  Threads share the worker's memory, so this costs
+# little; each thread keeps its own Postgres connection (3 x 4 = 12 at most).
+threads = int(os.environ.get("GUNICORN_THREADS", "4"))
 timeout = 120
 accesslog = "-"
 errorlog = "-"

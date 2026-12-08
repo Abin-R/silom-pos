@@ -48,12 +48,51 @@ column is still there, unread.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
+
+from django.utils import timezone
 
 from . import crm
 
 logger = logging.getLogger("bravepos")
+
+# A CRM call that failed is kept on the order (``Order.crm_retry``) and tried
+# again by ``manage.py retry_crm_sales`` every 5 minutes: up to this many
+# tries, or this long after the first failure, then it is given up and
+# reported to Sentry so a person can put it right.
+RETRY_LIMIT = 12
+RETRY_WINDOW_HOURS = 24
+
+
+def _owe(order, kind: str, error: Exception, **details: Any) -> None:
+    """Remember that ``order`` still owes the CRM a ``kind`` call."""
+    prev = order.crm_retry if isinstance(order.crm_retry, dict) else {}
+    same = prev.get("kind") == kind
+    order.crm_retry = {
+        "kind": kind,
+        "attempts": (int(prev.get("attempts") or 0) if same else 0) + 1,
+        "error": str(error)[:300],
+        "first_failed_at": (prev.get("first_failed_at") if same else None)
+        or timezone.now().isoformat(),
+        **details,
+    }
+    order.save(update_fields=["crm_retry"])
+
+
+def _settled(order, update_fields: list[str]) -> None:
+    """Nothing is owed any more: clear ``crm_retry`` (saved by the caller)."""
+    if order.crm_retry is not None:
+        order.crm_retry = None
+        update_fields.append("crm_retry")
+
+
+def _clear_owed(order) -> None:
+    """Nothing is owed any more: clear ``crm_retry`` and save it."""
+    if order.crm_retry is not None:
+        order.crm_retry = None
+        order.save(update_fields=["crm_retry"])
 
 
 def enabled_for(branch) -> bool:
@@ -300,6 +339,7 @@ def record_sale(order, reward_ids: list[int] | None = None, *,
         return
     phone = _phone_for(order)
     if not phone:
+        _clear_owed(order)
         return
 
     def _file() -> dict[str, Any]:
@@ -329,12 +369,24 @@ def record_sale(order, reward_ids: list[int] | None = None, *,
         # points on.  Ordinary, so not a warning.
         logger.info("CRM loyalty: order %s not filed — %s is not a member",
                     order.order_number, phone)
+        _clear_owed(order)
         return
     except crm.CrmError as exc:
         # The sale is already saved and the customer has already paid.  Losing
-        # the points is a bad afternoon; losing the bill is a bad day.
+        # the bill would be a bad day; the points are not lost either — the
+        # call is kept on the order and retry_crm_sales sends it again.  With
+        # a reward on the bill that matters twice over: until it is filed the
+        # CRM has not used the reward up.
         logger.warning("CRM loyalty: order %s not filed — %s", order.order_number, exc)
+        _owe(order, "sale", exc,
+             reward_ids=list(reward_ids or []),
+             amount=None if amount is None else str(amount),
+             amount_before_discount=(None if amount_before_discount is None
+                                     else str(amount_before_discount)))
         return
+
+    fields = ["crm_order_id"]
+    _settled(order, fields)
 
     try:
         order.crm_order_id = int(reply.get("order_id"))
@@ -346,8 +398,10 @@ def record_sale(order, reward_ids: list[int] | None = None, *,
             "CRM loyalty: order %s was filed but the CRM returned no order_id; "
             "it cannot be voided from the POS.", order.order_number,
         )
+        if fields[1:]:
+            order.save(update_fields=fields[1:])
         return
-    order.save(update_fields=["crm_order_id"])
+    order.save(update_fields=fields)
 
 
 def reverse_sale(order, note: str = "") -> None:
@@ -362,17 +416,23 @@ def reverse_sale(order, note: str = "") -> None:
     no longer filed anywhere, and so an un-void can file it afresh.
     """
     if not order.crm_order_id:
+        # Voided before a failed filing was retried: nothing to file now.
+        _clear_owed(order)
         return
+    note = note or "Voided at the till."
     try:
-        crm.void_order(order.crm_order_id, note=note or "Voided at the till.")
+        crm.void_order(order.crm_order_id, note=note)
     except crm.CrmError as exc:
         logger.warning(
             "CRM loyalty: order %s (CRM #%s) was voided at the till but not in "
             "the CRM — %s", order.order_number, order.crm_order_id, exc,
         )
+        _owe(order, "void", exc, note=note)
         return
     order.crm_order_id = None
-    order.save(update_fields=["crm_order_id"])
+    fields = ["crm_order_id"]
+    _settled(order, fields)
+    order.save(update_fields=fields)
 
 
 def refile_sale(order) -> None:
@@ -385,5 +445,63 @@ def refile_sale(order) -> None:
     released them back into the customer's confirm queue, and nothing in the
     POS remembers which ones they were — so they wait there to be put on a
     later bill, which is the right place for them and the only honest one.
+
+    Un-voided while the void itself was still waiting to be retried: the CRM
+    never voided it, so it stands as filed and the owed void is dropped.
     """
+    owed = order.crm_retry if isinstance(order.crm_retry, dict) else {}
+    if order.crm_order_id and owed.get("kind") == "void":
+        _clear_owed(order)
+        return
     record_sale(order)
+
+
+def retry_owed(order) -> str:
+    """Try again the CRM call ``order`` still owes.  Never raises.
+
+    Returns what happened: ``"done"``, ``"failed"``, ``"gave_up"``,
+    ``"dropped"`` (no longer owed: voided / un-voided since) or ``"skipped"``
+    (the branch is out of the rollout — kept until it is back in).
+    """
+    owed = order.crm_retry if isinstance(order.crm_retry, dict) else None
+    if not owed or owed.get("gave_up"):
+        return "skipped"
+    kind = owed.get("kind")
+    cancelled = order.status == "cancel"
+    if (kind == "sale" and (cancelled or order.crm_order_id)) or \
+            (kind == "void" and (not cancelled or not order.crm_order_id)) or \
+            kind not in ("sale", "void"):
+        _clear_owed(order)
+        return "dropped"
+
+    try:
+        first = datetime.fromisoformat(owed.get("first_failed_at") or "")
+    except ValueError:
+        first = None
+    too_old = first is not None and timezone.now() - first > timedelta(hours=RETRY_WINDOW_HOURS)
+    if int(owed.get("attempts") or 0) >= RETRY_LIMIT or too_old:
+        owed["gave_up"] = True
+        order.crm_retry = owed
+        order.save(update_fields=["crm_retry"])
+        # Error level, so Sentry raises it: a customer's points or a reward are
+        # now wrong in the CRM until someone files / voids this by hand.
+        logger.error(
+            "CRM loyalty: gave up on the %s of order %s after %s tries — %s",
+            kind, order.order_number, owed.get("attempts"), owed.get("error"),
+        )
+        return "gave_up"
+
+    if kind == "void":
+        reverse_sale(order, note=owed.get("note") or "")
+    else:
+        if not enabled_for(order.branch):
+            return "skipped"
+
+        def _money(raw):
+            return None if raw in (None, "") else Decimal(str(raw))
+
+        record_sale(order, owed.get("reward_ids") or [],
+                    amount=_money(owed.get("amount")),
+                    amount_before_discount=_money(owed.get("amount_before_discount")))
+    order.refresh_from_db(fields=["crm_retry", "crm_order_id"])
+    return "failed" if order.crm_retry else "done"

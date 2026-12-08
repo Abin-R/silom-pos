@@ -1294,6 +1294,12 @@ class Order(models.Model):
     # unreachable when the sale was rung up.  Anything that reads this must
     # treat null as "this bill was never filed" and do nothing.
     crm_order_id = models.PositiveIntegerField(null=True, blank=True)
+    # A CRM call this bill still owes, because the CRM failed when it was made:
+    # {"kind": "sale" | "void", "attempts", "error", "first_failed_at", ...}.
+    # ``manage.py retry_crm_sales`` (cron, every 5 min) tries again and clears
+    # it; past the limit it marks "gave_up" and reports to Sentry.  Null = owes
+    # nothing.  See bravepos.loyalty.
+    crm_retry = models.JSONField(null=True, blank=True)
 
     # ── Peak full-tax-invoice integration (removed 2026-12-02) ─────────
     # Written by the per-bill Peak tax-invoice form, which no longer exists:
