@@ -106,6 +106,9 @@ export type CsSlip = {
   items: Array<{ name: string; qty: number; addon?: boolean }>;
   customer_note: string;
   internal_note: string;
+  // The slip as printed, line for line in Shopster's layout
+  // (bravepos.cs_orders.slip_lines).  When present, nothing else is drawn.
+  lines?: string[];
 };
 
 export type ReceiptOrder = {

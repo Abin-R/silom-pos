@@ -222,6 +222,22 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
   // notes, then where it goes.  A REPRINT replaces the earlier slip; a
   // CANCELLED one tells the kitchen to stop.  No logo, prices or payment.
   const cs = order.doc_type === "cs_slip" ? order.cs_slip : undefined;
+  // Shopster's slip, kept as the kitchen knows it (owner, 2026-12-08): the
+  // server sends the lines and they are printed as they are, one font, left
+  // aligned, like the old POS app's printOriginalText.
+  if (cs && cs.lines && cs.lines.length) {
+    return (
+      <View
+        ref={ref}
+        collapsable={false}
+        style={[s.root, typeof rightPad === "number" ? { paddingRight: rightPad } : null]}
+      >
+        {cs.lines.map((text, i) => (
+          <Text key={i} style={s.packerText} textBreakStrategy="simple">{text === "" ? " " : text}</Text>
+        ))}
+      </View>
+    );
+  }
   if (cs) {
     const banner = cs.kind === "cancelled" ? "ยกเลิก / CANCELLED"
       : cs.kind === "reprint" ? "พิมพ์ใหม่ / REPRINT — replaces earlier slip" : "";
