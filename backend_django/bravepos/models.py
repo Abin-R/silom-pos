@@ -3126,12 +3126,18 @@ class CsOrder(models.Model):
 
 
 class CsSlip(models.Model):
-    """A transfer slip attached to a CS order: the photo CS uploads as proof of
-    a bank transfer.  Stored like a stock document's photos — JPEG bytes,
-    downscaled and stripped of EXIF by ``images.compress_attachment``."""
+    """A photo kept with a CS order.  ``payment``: the transfer slip CS uploads
+    as proof of a bank transfer.  ``reference``: a photo for the kitchen (the
+    cake to copy, the logo to print), Shopster's "Reference File".  Stored like
+    a stock document's photos — JPEG bytes, downscaled and stripped of EXIF by
+    ``images.compress_attachment`` — or, for one carried over from Shopster,
+    only its ``url``."""
+    KIND_CHOICES = [("payment", "Transfer slip"), ("reference", "Reference photo")]
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     cs_order = models.ForeignKey(CsOrder, on_delete=models.CASCADE, related_name="slips")
-    data = models.BinaryField()
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default="payment")
+    url = models.URLField(max_length=500, blank=True, default="")
+    data = models.BinaryField(blank=True, default=b"")
     width = models.PositiveIntegerField(default=0)
     height = models.PositiveIntegerField(default=0)
     uploaded_by_name = models.CharField(max_length=120, blank=True, default="")

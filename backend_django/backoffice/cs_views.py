@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import uuid
 from decimal import Decimal
 from urllib.parse import urlencode
@@ -28,6 +29,8 @@ from django.views.decorators.http import require_GET, require_POST
 
 from bravepos import cs_orders, images
 from bravepos.gateways import get_shop_settings
+
+logger = logging.getLogger(__name__)
 from bravepos.cs_orders import CsOrderError
 from bravepos.models import CsOrder, CsSlip, Driver
 
@@ -90,7 +93,11 @@ def order_json(cs):
         "paid_amount": _money(cs.paid_amount), "outstanding": _money(cs.outstanding),
         "payment_method": cs.payment_method, "beam_links": cs.beam_links,
         "slips": [{"id": str(s.id), "url": f"/backoffice/cs/api/orders/{cs.id}/slips/{s.id}.jpg",
-                   "by": s.uploaded_by_name} for s in cs.slips.all()] if cs.pk else [],
+                   "by": s.uploaded_by_name} for s in cs.slips.all() if s.kind == "payment"] if cs.pk else [],
+        # Photos for the kitchen; one carried over from Shopster is its own link.
+        "references": [{"id": str(s.id), "url": s.url or f"/backoffice/cs/api/orders/{cs.id}/slips/{s.id}.jpg",
+                        "by": s.uploaded_by_name} for s in cs.slips.all() if s.kind == "reference"]
+        if cs.pk else [],
         "customer_note": cs.customer_note, "internal_note": cs.internal_note,
         "tax_invoice": cs.tax_invoice,
         "needs_reprint": cs.needs_reprint,
@@ -144,7 +151,11 @@ def order_detail(request, order_id):
     cs = _order(order_id)
     if request.method == "GET":
         if any(l.get("status") == "active" for l in cs.beam_links or []):
-            cs = cs_orders.sync_beam_links(cs, request.user)
+            try:
+                cs = cs_orders.sync_beam_links(cs, request.user)
+            except CsOrderError:
+                logger.exception("CS %s: Beam check failed on open", cs.reference)
+                cs = _order(order_id)
         return JsonResponse(order_json(cs))
     if request.method != "POST":
         return HttpResponse(status=405)
@@ -210,15 +221,33 @@ def order_beam_link(request, order_id):
 @login_required
 @require_POST
 def order_slip_upload(request, order_id):
+    """A transfer slip (``kind=payment``, the default) or reference photos for
+    the kitchen (``kind=reference``, several at once)."""
     cs = _order(order_id)
-    upload = request.FILES.get("slip")
-    if upload is None:
-        return _refused(["Choose a slip photo."])
+    kind = request.POST.get("kind") or "payment"
+    uploads = request.FILES.getlist("slip")
+    if not uploads:
+        return _refused(["Choose a photo."])
     try:
-        cs_orders.add_slip(cs, upload, request.user)
-    except images.InvalidImage:
-        return _refused([f"{upload.name} is not an image."])
-    return JsonResponse(order_json(cs))
+        for upload in uploads if kind == "reference" else uploads[:1]:
+            try:
+                cs_orders.add_slip(cs, upload, request.user, kind=kind)
+            except images.InvalidImage:
+                return _refused([f"{upload.name} is not an image."])
+    except CsOrderError as exc:
+        return _refused(exc)
+    return JsonResponse(order_json(_order(order_id)))
+
+
+@login_required
+@require_POST
+def order_reference_remove(request, order_id, slip_id):
+    cs = _order(order_id)
+    try:
+        cs_orders.remove_reference(cs, slip_id)
+    except CsOrderError as exc:
+        return _refused(exc)
+    return JsonResponse(order_json(_order(order_id)))
 
 
 @login_required
@@ -227,6 +256,8 @@ def order_slip_image(request, order_id, slip_id):
     slip = CsSlip.objects.filter(pk=slip_id, cs_order_id=order_id).first()
     if slip is None:
         raise Http404
+    if slip.url:
+        return redirect(slip.url)
     response = HttpResponse(bytes(slip.data), content_type="image/jpeg")
     response["Cache-Control"] = "private, max-age=3600"
     return response
