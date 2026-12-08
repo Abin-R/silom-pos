@@ -178,6 +178,18 @@
         </select>
       </div>
       <div class="field">
+        <label for="f-gprate">GP rate (%)</label>
+        <input id="f-gprate" type="number" name="gp_rate" value="{{ branch_obj.gp_rate|default_if_none:'' }}"
+               min="0" max="100" step="0.01" placeholder="e.g. 25" inputmode="decimal">
+        <span class="hint">Share of sales the location takes. Blank = not set.</span>
+      </div>
+      <div class="field">
+        <label for="f-gpfix">GP fix (THB)</label>
+        <input id="f-gpfix" type="number" name="gp_fix" value="{{ branch_obj.gp_fix|default_if_none:'' }}"
+               min="0" step="0.01" placeholder="e.g. 15000" inputmode="decimal">
+        <span class="hint">Fixed GP amount in baht. Blank = not set.</span>
+      </div>
+      <div class="field">
         <label for="f-opendate">Open date</label>
         <input id="f-opendate" type="date" name="open_date" value="{{ branch_obj.open_date|date:'Y-m-d' }}">
       </div>

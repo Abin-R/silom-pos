@@ -427,8 +427,15 @@ class Branch(models.Model):
     # The SilomPOS branch objectId.  Silom reuses a branch for the next
     # location, so the id moves with it — hence unique-when-set, not a key.
     silom_branch_id = models.CharField(max_length=50, blank=True, default="")
+    # GP the location charges this branch: a percentage of sales (``gp_rate``,
+    # e.g. 25.00 = 25 %) and/or a fixed amount in THB (``gp_fix``).  Null is
+    # "not set", which is not the same as an agreed GP of 0.
+    gp_rate = models.DecimalField("GP rate (%)", max_digits=5, decimal_places=2,
+                                  null=True, blank=True)
+    gp_fix = models.DecimalField("GP fix (THB)", max_digits=12, decimal_places=2,
+                                 null=True, blank=True)
 
-    active = models.BooleanField(default=True)
+    active =models.BooleanField(default=True)
     # A branch kept for trying things out, not a shop ("test branch (IND)",
     # "test branch (TH)").  Ticked on the branch edit page.  Alerts that are
     # about how a shop is run leave it out — see periodic_check_alerts.

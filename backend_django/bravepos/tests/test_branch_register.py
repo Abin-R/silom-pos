@@ -159,6 +159,28 @@ class BranchFormHistoryTests(_Admin):
         self.assertEqual(r.status_code, 200)
         self.assertIn("already belongs to Reg Other", " ".join(r.context["form_errors"]))
 
+    def test_gp_rate_and_fix_save_show_and_clear(self):
+        from decimal import Decimal
+        self.assertEqual(self._post(self._form(gp_rate="25", gp_fix="15,000.5")).status_code, 302)
+        self.b.refresh_from_db()
+        self.assertEqual((self.b.gp_rate, self.b.gp_fix), (Decimal("25.00"), Decimal("15000.50")))
+        r = self.client.get(reverse("backoffice:branch_detail", args=[self.b.id]))
+        self.assertContains(r, 'name="gp_rate" value="25.00"')
+        self.assertContains(r, 'name="gp_fix" value="15000.50"')
+        # Blank is "not set", not 0.
+        self.assertEqual(self._post(self._form(gp_rate="", gp_fix="")).status_code, 302)
+        self.b.refresh_from_db()
+        self.assertEqual((self.b.gp_rate, self.b.gp_fix), (None, None))
+
+    def test_bad_gp_values_are_form_errors(self):
+        for extra in ({"gp_rate": "abc"}, {"gp_rate": "101"}, {"gp_rate": "-1"},
+                      {"gp_fix": "-5"}, {"gp_fix": "nan"}):
+            r = self._post(self._form(**extra))
+            self.assertEqual(r.status_code, 200, extra)
+            self.assertIn("must be a number", " ".join(r.context["form_errors"]))
+        self.b.refresh_from_db()
+        self.assertIsNone(self.b.gp_rate)
+
     def test_a_post_without_the_register_panel_leaves_the_fields_alone(self):
         self.b.branch_code, self.b.region = "BR-KEEP", "BKK"
         self.b.save()

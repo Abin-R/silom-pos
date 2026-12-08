@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 from datetime import date
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
@@ -47,6 +48,27 @@ def _parse_date(raw):
         return None, False
 
 
+# (field, label, largest value the column holds)
+GP_FIELDS = (
+    ("gp_rate", "GP rate", Decimal("100")),
+    ("gp_fix", "GP fix", Decimal("9999999999.99")),
+)
+
+
+def _parse_amount(raw):
+    """``(Decimal|None, ok)`` from a number box; blank is None."""
+    raw = (raw or "").strip().replace(",", "")
+    if not raw:
+        return None, True
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        return None, False
+    if not value.is_finite():
+        return None, False
+    return value.quantize(Decimal("0.01")), True
+
+
 def apply_register_form(b: Branch, post) -> list[str]:
     """Copy the "Branch register" panel onto ``b``.  Returns blocking errors.
 
@@ -68,6 +90,12 @@ def apply_register_form(b: Branch, post) -> list[str]:
         value, ok = _parse_date(post.get(field))
         if not ok:
             errors.append(f"{label} is not a valid date.")
+            continue
+        setattr(b, field, value)
+    for field, label, top in GP_FIELDS:
+        value, ok = _parse_amount(post.get(field))
+        if not ok or (value is not None and not (0 <= value <= top)):
+            errors.append(f"{label} must be a number from 0 to {top:,}.")
             continue
         setattr(b, field, value)
     return errors
@@ -340,7 +368,7 @@ def directory_csv(rows) -> HttpResponse:
     writer.writerow(["Branch code", "Name", "Short code", "Region", "Type", "Location type",
                      "Delivery", "Open date", "Close date", "Status", "Active",
                      "Floor", "Zone", "Manager", "Manager email", "Manager phone",
-                     "POS name", "POS type", "Silom branch ID"])
+                     "POS name", "POS type", "Silom branch ID", "GP rate (%)", "GP fix (THB)"])
     for r in rows:
         m, p, loc = r.manager_now, r.pos_now, r.location_now
         writer.writerow([
@@ -350,6 +378,7 @@ def directory_csv(rows) -> HttpResponse:
             loc.floor if loc else "", loc.zone if loc else "",
             m.manager_name if m else "", m.manager_email if m else "", m.manager_phone if m else "",
             p.pos_name if p else "", p.pos_type if p else "", r.silom_branch_id,
+            "" if r.gp_rate is None else r.gp_rate, "" if r.gp_fix is None else r.gp_fix,
         ])
     return response
 
