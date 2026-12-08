@@ -76,6 +76,15 @@ class BranchSyncPageTests(TestCase):
         self.assertEqual(len(re.findall(r'name="targets" value="[^"]+"\s+checked', html)), 2)
         self.assertIn('id="previewBtn"', html)
         self.assertIn('id="syncBtn"', html)
+        self.assertIn('id="tickAll"', html)
+        # The top Sync posts the same form as the one under the preview.
+        self.assertIn('form="syncForm" class="btn btn-blue" id="syncTopBtn"', html)
+        self.assertIn('id="syncForm"', html)
+
+    def test_no_top_sync_button_without_a_preview(self):
+        res = self.client.get(self.url)
+        self.assertNotContains(res, 'id="syncTopBtn"')
+        self.assertNotContains(res, 'id="syncForm"')
 
     def test_first_visit_ticks_every_section(self):
         res = self.client.get(self.url)
