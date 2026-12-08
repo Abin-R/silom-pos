@@ -319,7 +319,7 @@ class HostileFormTests(HostileDataMixin, TestCase):
              "unit": str(self.unit.id), "tax_type": "V",
              "sku": "CK-999", "barcode": "39991", "name_th": "", "image_url": ""},
         )
-        created = Product.objects.get(name="New Cookie")
+        created = Product.objects.get(name="New Cookie", branch=self.branch)
         self.assertEqual(created.par_level, 20, "par level was not saved")
         self.assertEqual(created.counter_stock, 3, "a new product keeps 3 for the counter")
 

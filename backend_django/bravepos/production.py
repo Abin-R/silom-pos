@@ -24,13 +24,18 @@ be copied instead of counted.  So these are their own tables, not a
 StockDocument type, and no stock-in import reads them.
 
 Products are per-branch rows (see `catalog`), so the same cookie at two shops
-is two records.  What joins them is the **barcode**, which holds the Shopster
-product id and is the same at every branch whatever each one calls the
-product; a product with no barcode falls back to its name (`match_key`).
-Requests snapshot the key with the name, category and sort position, and the
-kitchen and packer screens line branches up on those snapshots.  Where
-branches name or file one product differently, the screens show BIO HOUSE's
-version — Shopster's source — or else the one most branches use.
+is two records.  What joins them is the **name**: one product per name per
+branch, and a rename reaches every branch's copy, so one name is one product
+everywhere (`match_key`).  The Shopster product ID (``barcode``) plays no part
+— it is optional and is going away with Shopster.  Requests snapshot the key
+with the name, category and sort position, and the kitchen and packer screens
+line branches up on those snapshots.  A rename moves the lines of requests
+that are still open (`follow_rename`); a locked request keeps what it was
+baked from.
+
+Lines saved before the switch carry a ``b:<barcode>`` key.  They are read as
+their product's name (`item_key`), so an old line and a new one for the same
+product still count as one product.
 """
 from __future__ import annotations
 
@@ -106,17 +111,64 @@ def active_branches() -> list:
 
 
 # ── Matching one product across branches ────────────────────────────────────
-def match_key(barcode, name) -> str:
-    """What makes two branches' products the same product: the barcode (the
-    Shopster id), or the name when there is no barcode."""
-    barcode = (barcode or "").strip()
-    if barcode:
-        return "b:" + barcode
-    return "n:" + (name or "").strip().lower()
+def match_key(name) -> str:
+    """What makes two branches' products the same product: the name, in the
+    form `catalog.normalize_name` stores it, ignoring case — the same rule as
+    ``product_name_unique_per_branch``."""
+    from .catalog import normalize_name  # catalog imports models; keep this lazy
+    return "n:" + normalize_name(name).lower()
 
 
 def _product_key(product) -> str:
-    return match_key(product.barcode, product.name)
+    return match_key(product.name)
+
+
+def item_key(item) -> str:
+    """The key a saved line answers to now.
+
+    A line saved before names became the key holds ``b:<barcode>``; it is read
+    as its product's current name, or the name it was saved with when the
+    product is gone.  Every comparison and grouping goes through this, so an
+    old line is never mistaken for a different product than a new one.
+    """
+    key = item.match_key or ""
+    if not key.startswith("b:"):
+        return key
+    product = item.product if item.product_id else None
+    return match_key(product.name if product is not None else item.product_name)
+
+
+def follow_rename(product_ids, new_name) -> int:
+    """Move the lines of still-open requests onto a product's new name.
+
+    Called by `catalog.fanout_rename` with every renamed copy.  Only requests
+    whose date can still be edited move: a locked request is what the kitchen
+    baked from and keeps the name it was baked under.  A line that cannot take
+    the new key — the request already has a line under it — is left as it is;
+    `item_key` and the screens still show it.  Returns how many lines moved.
+    """
+    product_ids = [pid for pid in product_ids if pid]
+    if not product_ids:
+        return 0
+    new_key = match_key(new_name)
+    moved = 0
+    items = (ProductionRequestItem.objects
+             .filter(product_id__in=product_ids)
+             .select_related("request__branch"))
+    for it in items:
+        req = it.request
+        if it.match_key == new_key and it.product_name == new_name:
+            continue
+        if not is_open(req.delivery_date, branch=req.branch):
+            continue
+        if (ProductionRequestItem.objects.filter(request=req, match_key=new_key)
+                .exclude(pk=it.pk).exists()):
+            continue
+        it.match_key = new_key
+        it.product_name = new_name
+        it.save(update_fields=["match_key", "product_name"])
+        moved += 1
+    return moved
 
 
 # ── The request form ────────────────────────────────────────────────────────
@@ -178,7 +230,7 @@ def request_form_rows(branch, req) -> list:
     """
     items = list(req.items.all()) if req else []
     by_product = {it.product_id: it for it in items if it.product_id}
-    saved_keys = {it.match_key for it in items}
+    saved_keys = {item_key(it) for it in items}
     rows = []
     # Saved identities always win over catalogue rows.  Their own immutable
     # snapshots are the authoritative labels, even while the request is open.
@@ -393,7 +445,7 @@ def save_request(
             item = by_product.get(product.id)
             if item is None and qty:
                 product_key = _product_key(product)
-                existing = next((saved for saved in items if saved.match_key == product_key), None)
+                existing = next((saved for saved in items if item_key(saved) == product_key), None)
                 if existing is not None:
                     raise CatalogueConflict(
                         "A saved request line already uses this catalogue product key; nothing was saved.",
@@ -482,11 +534,11 @@ def request_status(req, now=None, cutoff=None) -> dict:
 def _items_for(delivery_date):
     return (ProductionRequestItem.objects
             .filter(request__delivery_date=delivery_date)
-            .select_related("request__branch"))
+            .select_related("request__branch", "product"))
 
 
 def _lines(items) -> list:
-    """The date's lines grouped by ``match_key``, one entry per product.
+    """The date's lines grouped by product (`item_key`), one entry per product.
 
     Each entry takes its name, category, group and position from one
     representative line: BIO HOUSE's — the shop Shopster feeds, so its name is
@@ -497,7 +549,7 @@ def _lines(items) -> list:
     central = SHOPSTER_BRANCH_NAME.lower()
     grouped = OrderedDict()
     for it in items:
-        grouped.setdefault(it.match_key, []).append(it)
+        grouped.setdefault(item_key(it), []).append(it)
     out = []
     for key, its in grouped.items():
         rep = next((it for it in its if it.request.branch.name.lower() == central), None)

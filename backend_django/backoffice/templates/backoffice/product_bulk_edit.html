@@ -75,8 +75,9 @@
                 {% else %}{{ p.name|initial }}{% endif %}
               </span>
             </td>
-            <td><input type="text" name="barcode" value="{{ p.barcode }}" class="inp" style="height:34px" required maxlength="64"></td>
-            <td><input type="text" name="name" value="{{ p.name }}" class="inp" style="height:34px"></td>
+            <td><input type="text" name="barcode" value="{{ p.barcode }}" class="inp" style="height:34px" maxlength="64"></td>
+            {# Read-only: a name is the same at every branch, so it is changed on the product's own page, which warns first. #}
+            <td style="font-weight:500;white-space:nowrap">{{ p.name }}</td>
             <td><input type="text" name="description" value="{{ p.name_th }}" class="inp" style="height:34px"
                        placeholder="Thai name or detail"></td>
             <td>
@@ -128,8 +129,9 @@
       </label>
       <span class="hint">
         Copies every row on this page — everything except stock and par level —
-        to {{ sync_branches|join:", " }}. Rows you did not change are copied
-        too, so any branch whose copy differs is overwritten.
+        to the other {{ sync_branches|length }} branch{{ sync_branches|length|pluralize:"es" }}. Rows you did not change are copied
+        too, so any branch whose copy differs is overwritten. Names are not
+        edited here: rename a product on its own page.
       </span>
     </div>
     {% endif %}

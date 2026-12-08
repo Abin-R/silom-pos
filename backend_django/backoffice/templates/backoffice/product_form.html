@@ -68,20 +68,20 @@
           {% for e in form_errors %}{{ e }}{% if not forloop.last %} · {% endif %}{% endfor %}</span>
       </div>
       {% endif %}
-      {% if duplicate %}
+      {% if name_holder %}
       {% comment %}
-        Carrying this back means the Save button the admin already has is the
-        confirm — a second press saves. It is rendered only while the warning
-        is on screen, so it cannot silence a duplicate nobody was shown.
+        A branch has one product per name, Removed ones included — the name is
+        what matches it at every other branch. So this refuses, and points at
+        the holder: a removed one is restored from its own page, not added a
+        second time.
       {% endcomment %}
-      <input type="hidden" name="confirm_duplicate" value="1">
-      <div class="banner b-amber" style="margin-bottom:16px">
+      <div class="banner b-red" style="margin-bottom:16px">
         <svg><use href="#i-alert"/></svg>
-        <span><b>Not saved — this may already exist.</b>
-          <a href="{% url 'backoffice:product_detail' duplicate.id %}">{{ duplicate.name }}</a>
-          is already in {% if duplicate.branch %}{{ duplicate.branch.name }}{% else %}the catalogue{% endif %}.
-          If your last save looked like it failed, it may have gone through anyway.
-          Press Save again to add a second one.</span>
+        <span><b>Not saved — this name is taken.</b>
+          <a href="{% url 'backoffice:product_detail' name_holder.id %}?{{ qs }}">{{ name_holder.name }}</a>
+          already exists at {% if name_holder.branch %}{{ name_holder.branch.name }}{% else %}this branch{% endif %}{% if not name_holder.active %},
+          under Removed. Open it and press <b>Restore</b> to sell it again{% else %}.
+          Each branch has one product per name; choose another name or edit that one{% endif %}.</span>
       </div>
       {% endif %}
       <div class="panel">
@@ -99,7 +99,11 @@
           <div class="field">
             <label for="f-name">Product name</label>
             <input id="f-name" type="text" name="name" required maxlength="200"
-                   value="{{ product.name }}" placeholder="What the cashier taps">
+                   value="{{ product.name }}" placeholder="What the cashier taps"
+                   {% if mode == 'edit' %}data-saved-name="{{ saved_name }}"{% endif %}>
+            {% if mode == 'edit' and sync_branches %}
+            <span class="hint">The same at every branch: renaming it here renames it at all of them.</span>
+            {% endif %}
           </div>
           <div class="field">
             <label for="f-cat">Category</label>
@@ -167,11 +171,12 @@
                    value="{{ product.sku }}" placeholder="e.g. BK-001">
           </div>
           <div class="field">
-            <label for="f-barcode">Shopster product ID</label>
-            <input id="f-barcode" type="text" name="barcode" maxlength="64" required
+            <label for="f-barcode">Shopster product ID <span style="color:var(--mut);font-weight:400">(optional)</span></label>
+            <input id="f-barcode" type="text" name="barcode" maxlength="64"
                    value="{{ product.barcode }}">
-            <span class="hint">Required, and unique in this branch. Every branch's copy is
-              matched by it first, so it can change along with the name in one save.</span>
+            <span class="hint">Optional; unique in this branch when set. Grab stock sync still finds
+              products by it until the Grab mapping moves to names. The name is what matches the
+              branches' copies and what production goes by.</span>
           </div>
 
           <div class="field wide">
@@ -252,22 +257,25 @@
           {% if sync_branches %}
           <div class="field wide">
             <label>Other branches</label>
+            {% if mode == 'new' %}
+            <span class="hint">
+              Created at the other {{ sync_branches|length }} branch{{ sync_branches|length|pluralize:"es" }}
+              too{% if branch.is_test %} (test branches only){% endif %}. Save asks which
+              of them sell it straight away; the rest get it under Removed. Stock starts at 0 there.
+            </span>
+            {% else %}
             <label class="check">
               <input type="checkbox" name="sync_all" value="1" {% if sync_all %}checked{% endif %}>
               Sync to all branches
             </label>
             <span class="hint">
-              {% if mode == 'new' %}
-                Creates it at {{ sync_branches|join:", " }} too, with everything
-                above copied across. Stock starts at 0 there — what is on one
-                shop's shelves is not a fact about another's.
-              {% else %}
-                Copies everything above except stock and par level to
-                {{ sync_branches|join:", " }} — including cost, photo and
-                category. Their own stock and par level are left alone; a
-                branch that does not have this product yet gets it.
-              {% endif %}
+              Copies everything above except stock and par level to the other
+              {{ sync_branches|length }} branch{{ sync_branches|length|pluralize:"es" }} — including cost,
+              photo and category. Their own stock and par level are left alone; a
+              branch that does not have this product yet gets it. A new name goes
+              to every branch whether this is ticked or not.
             </span>
+            {% endif %}
           </div>
           {% endif %}
         </div>
@@ -286,6 +294,7 @@
         </div>
       </div>
     </form>
+    {% include "backoffice/_product_branches_dialog.html" with form_id="productForm" kind=mode branch_names=sync_branches branch_list=branch_rows picked_ids=picked_ids is_test=branch.is_test %}
 
     {% comment %}
       Removing sits below Save in its own panel with its own POST, never beside
@@ -479,13 +488,45 @@
     </div>
 
     <div class="tab-panel" style="display:none" data-panel="channels">
-      <div class="panel">
-        <div class="panel-h">Sales channels <div class="spacer"></div><span class="tag t-out">Not wired up yet</span></div>
-        <div class="empty">
-          <svg><use href="#i-store"/></svg>
-          Every product is available on every channel the branch has enabled.
+      {% comment %}
+        Create this product on Grab (one tick per branch linked to a Grab
+        outlet) and TikTok Shop (one tick).  Create only: later changes stay
+        manual there.  The cron sends it within a minute; the result, with
+        the channel's own reason when it fails, shows below.  bravepos.channels.
+      {% endcomment %}
+      {% if mode == 'edit' %}
+      <form method="post" action="{% url 'backoffice:product_channels' product.id %}" id="channelsForm">
+        {% csrf_token %}
+        <div class="panel">
+          <div class="panel-h">Create on Grab and TikTok Shop</div>
+          <table class="tbl">
+            <thead><tr><th style="width:44px"></th><th>Where</th><th>Status</th></tr></thead>
+            <tbody>
+              {% for row in channel_tab.grab %}
+              <tr>
+                <td>{% if not row.listing %}<input type="checkbox" name="grab_branch" value="{{ row.branch.id }}" aria-label="Grab at {{ row.branch.name }}">{% endif %}</td>
+                <td>Grab · {{ row.branch.name }} <span style="color:var(--mut);font-size:12px">{{ row.branch.grab_merchant_id }}</span></td>
+                <td>{% include "backoffice/_channel_status.html" with listing=row.listing %}</td>
+              </tr>
+              {% empty %}
+              <tr><td></td><td colspan="2" style="color:var(--mut)">No branch is linked to a Grab outlet (Branches → Grab merchant ID).</td></tr>
+              {% endfor %}
+              <tr>
+                <td>{% if not channel_tab.tiktok %}<input type="checkbox" name="tiktok" value="1" aria-label="TikTok Shop">{% endif %}</td>
+                <td>TikTok Shop <span style="color:var(--mut);font-size:12px">created as a draft to publish in Seller Center</span></td>
+                <td>{% include "backoffice/_channel_status.html" with listing=channel_tab.tiktok %}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-blue"><svg><use href="#i-check"/></svg> Create on the ticked channels</button>
+            <span class="hint">Sends the name, price and photo{% if addon_tab %}, and to Grab the add-on categories{% endif %}. Nothing is changed on a channel after it is created.</span>
+          </div>
         </div>
-      </div>
+      </form>
+      {% else %}
+      <div class="panel"><div class="empty"><svg><use href="#i-store"/></svg>Create the product first, then send it to Grab and TikTok from here.</div></div>
+      {% endif %}
     </div>
 
     <div class="tab-panel" style="display:none" data-panel="prices">
@@ -614,6 +655,12 @@
     // Left-rail tabs — show the matching panel.
     const tabs = document.querySelectorAll('#productTabs [data-panel]');
     const panels = document.querySelectorAll('.tab-panel[data-panel]');
+    // Coming back from the Sales channels form (…#channels) opens that tab.
+    window.addEventListener('DOMContentLoaded', () => {
+      const wanted = location.hash.slice(1);
+      const tab = wanted && document.querySelector(`#productTabs [data-panel="${wanted}"]`);
+      if (tab) tab.click();
+    });
     tabs.forEach((tab) => {
       tab.addEventListener('click', () => {
         const target = tab.getAttribute('data-panel');

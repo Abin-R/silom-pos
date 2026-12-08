@@ -177,17 +177,36 @@ STOCK_SUPERVISOR_URL_NAMES = frozenset({
 })
 STOCK_SUPERVISOR_WRITE_URL_NAMES = frozenset({"logout", "production_request"})
 
+# What a "cs" (customer-service agent) account may open: the Customer orders
+# pages and the JSON API behind the take-order page, all of which it may also
+# post to.  Nothing else — no dashboard, reports or catalogue.
+CS_WRITE_URL_NAMES = frozenset({
+    "logout",
+    "cs_take_order", "cs_take_order_edit", "cs_orders_assign_driver",
+    "cs_driver_new", "cs_driver_edit",
+    "cs_delivery_quote", "cs_order_create", "cs_order_detail", "cs_order_place",
+    "cs_order_cancel", "cs_order_fulfil", "cs_order_beam_link", "cs_order_slip_upload",
+    "cs_order_reprint",
+})
+CS_URL_NAMES = CS_WRITE_URL_NAMES | frozenset({
+    "login", "app_css", "favicon", "apple_touch_icon", "product_image",
+    "cs_orders", "cs_drivers", "cs_options", "cs_customer_lookup", "cs_order_slip_image",
+    "cs_order_tax_invoice",
+})
+
 # role -> (pages it may open, pages it may also POST to)
 LIMITED_ROLES = {
     "viewer": (VIEWER_URL_NAMES, frozenset({"logout"})),
     "packer": (PACKER_URL_NAMES, PACKER_WRITE_URL_NAMES),
     "logistic": (LOGISTIC_URL_NAMES, LOGISTIC_WRITE_URL_NAMES),
     "stock_supervisor": (STOCK_SUPERVISOR_URL_NAMES, STOCK_SUPERVISOR_WRITE_URL_NAMES),
+    "cs": (CS_URL_NAMES, CS_WRITE_URL_NAMES),
 }
 
 # role -> where signing in (or opening the dashboard) lands, for a role that
 # may not see the dashboard.
-LANDING_URL_NAMES = {"logistic": "ninja_windows", "stock_supervisor": "production_request"}
+LANDING_URL_NAMES = {"logistic": "ninja_windows", "stock_supervisor": "production_request",
+                     "cs": "cs_orders"}
 
 
 class ViewerAccessMiddleware:

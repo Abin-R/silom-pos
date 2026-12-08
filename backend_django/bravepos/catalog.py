@@ -24,13 +24,22 @@ Three things are never copied either way:
   category would mean renaming a category at one branch silently moved a
   product at another.
 
-Matching is by **Shopster product ID** (``barcode``) first, then by name,
-case-insensitively.  The ID is unique among a branch's on-sale products, so
-it survives a rename; the name is the fallback for rows that have no ID yet.
-An edit passes the ID and name the product had *before* the save as well, so
-changing both at once still finds every copy.
+Matching is by **name** only, case-insensitively — the Shopster product ID
+(``barcode``) plays no part in it.  The name is unique within a branch, Removed
+rows included (``product_name_unique_per_branch``), and a rename always
+reaches every branch's copy (`fanout_rename`), so one name is one product
+everywhere.  An edit passes the name and ID the product had *before* the save
+as well, so changing both at once still finds every copy.
+
+A product is created at every branch at once (`fanout_new_product`): on sale,
+or under Removed for the branches that are not selling it yet.  "Every
+branch" is `product_branches` — all of them, open or closed, except that a
+product made at a test branch stays at the test branches.
 """
 from __future__ import annotations
+
+import re
+import unicodedata
 
 from . import sale_windows
 from .models import Branch, Category, ParentCategory, Product, StockMovement, Unit
@@ -55,6 +64,58 @@ def other_branches(branch):
     """Every other active branch, in the order the backoffice lists them."""
     qs = Branch.objects.filter(active=True).order_by("name")
     return qs.exclude(pk=branch.pk) if branch is not None else qs
+
+
+def product_branches(branch):
+    """The branches a product made or renamed at ``branch`` goes to.
+
+    Every other branch, open or closed: a closed branch that missed a rename
+    would come back answering to the old name, and name is what matches
+    copies.  A test branch is the exception — what is made there is a test,
+    so it reaches the other test branches and no real shop.
+    """
+    qs = Branch.objects.order_by("name")
+    if branch is None:
+        return qs
+    qs = qs.exclude(pk=branch.pk)
+    return qs.filter(is_test=True) if branch.is_test else qs
+
+
+# ── Names ───────────────────────────────────────────────────────────────────
+# Characters a copy-paste brings in that nobody can see: zero-width spaces and
+# joiners, the word joiner, and the byte-order mark.
+_INVISIBLE = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+_SPACES = re.compile(r"\s+")
+
+
+def normalize_name(name):
+    """``name`` the way it is stored: one form for every way of typing it.
+
+    Thai text can arrive with the same letters in a different code-point order
+    (NFC fixes that), pasted text brings invisible characters, and a double
+    space or a trailing one is a different string to the database.  Each of
+    those would let two rows that read the same past the name rule.
+    """
+    name = unicodedata.normalize("NFC", name or "")
+    name = _INVISIBLE.sub("", name)
+    return _SPACES.sub(" ", name).strip()
+
+
+def name_taken(branch, name, exclude_pk=None):
+    """The product at ``branch`` already called ``name``, or None.
+
+    Removed products count: the name rule covers them too, so a product that
+    is coming back is restored rather than added a second time.  Matched the
+    way the database matches (``product_name_unique_per_branch``):
+    case-insensitively, after `normalize_name`.
+    """
+    name = normalize_name(name)
+    if not name or branch is None:
+        return None
+    qs = Product.objects.filter(branch=branch, name__iexact=name)
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    return qs.order_by("-active").first()
 
 
 def source_catalogue(branch):
@@ -90,7 +151,8 @@ def removed_catalogue(branch):
     # A removed row that shares an ID or a name with one still on sale is an
     # old duplicate (a rename left behind, a double save), not a decision to
     # stop selling — retiring by it would take the live product off sale at
-    # every other branch.
+    # every other branch.  The ID is used here only to *skip* such a row;
+    # nothing is ever matched or changed by it.
     return [
         p for p in branch.products.filter(active=False).only("id", "name", "barcode")
         if not (p.barcode and p.barcode in ids)
@@ -104,21 +166,17 @@ def _find(qs, name):
     return qs.filter(name__iexact=name).first() if name else None
 
 
-def find_product(qs, barcodes=(), names=()):
-    """The row in ``qs`` that is this product: by Shopster ID, then by name.
+def find_product(qs, names=()):
+    """The row in ``qs`` that is this product: by name, and only by name.
 
-    Each list is tried in order, so callers pass the value from before an
-    edit first.  An on-sale row is preferred over a removed one with the same
-    key — removed duplicates are common, and the live row is the one meant.
+    The name is the key — unique per branch, Removed rows included, and
+    renamed at every branch at once — so it is the whole match.  The Shopster
+    ID plays no part in finding copies (only Grab stock sync still looks
+    products up by it, until its mapping moves to names).  ``names`` is tried
+    in order, so callers pass the name from before an edit first.
     """
-    for code in barcodes:
-        code = (code or "").strip()
-        if code:
-            row = qs.filter(barcode=code).order_by("-active").first()
-            if row is not None:
-                return row
     for name in names:
-        name = (name or "").strip()
+        name = normalize_name(name)
         if name:
             row = qs.filter(name__iexact=name).order_by("-active").first()
             if row is not None:
@@ -144,17 +202,12 @@ class TargetProducts:
             .prefetch_related("sale_windows")
         )
 
-    def find(self, barcodes=(), names=(), on_sale_only=False):
+    def find(self, names=(), on_sale_only=False):
+        """`find_product` from memory: by name only."""
         rows = [r for r in self.rows if r.active] if on_sale_only else self.rows
         # ``order_by("-active").first()``: an on-sale row before a removed one.
-        for code in barcodes:
-            code = (code or "").strip()
-            if code:
-                hits = [r for r in rows if r.barcode == code]
-                if hits:
-                    return max(hits, key=lambda r: r.active)
         for name in names:
-            name = (name or "").strip()
+            name = normalize_name(name)
             if name:
                 # ``name__iexact`` — compared as Postgres does, by upper case.
                 hits = [r for r in rows if (r.name or "").upper() == name.upper()]
@@ -273,7 +326,7 @@ def _copy_movement(product, type_, qty, was=None):
 
 def upsert_product(target, prod, category, *, update_existing, copy_stock=False):
     """Give ``target`` a product matching ``prod``.  Returns (row, action, changed)."""
-    dest = find_product(target.products, [prod.barcode], [prod.name])
+    dest = find_product(target.products, [prod.name])
     if dest is None:
         unit = unit_for(target, prod.unit)
         dest = Product(branch=target, name=prod.name)
@@ -321,7 +374,7 @@ def upsert_product(target, prod, category, *, update_existing, copy_stock=False)
 def retire_removed(target, removed):
     """Take off sale at ``target`` the products the source has removed.
 
-    Matched by Shopster ID then name, the way `upsert_product` matches, so this retires
+    Matched by name, the way `upsert_product` matches, so this retires
     the same row an earlier sync would have created — no more.
 
     Only rows already on sale are touched, and nothing is ever created: a
@@ -330,8 +383,7 @@ def retire_removed(target, removed):
     """
     retired = []
     for prod in removed:
-        dest = find_product(target.products.filter(active=True),
-                            [prod.barcode], [prod.name])
+        dest = find_product(target.products.filter(active=True), [prod.name])
         if dest is None:
             continue
         dest.active = False
@@ -340,12 +392,42 @@ def retire_removed(target, removed):
     return retired
 
 
+def restore_on_sale(target, prods):
+    """Put back on sale at ``target`` its removed copies of ``prods`` — the
+    products the source sells.  The other half of `retire_removed`: the Sync
+    page's on-sale box makes each target's on/off match the source's, both
+    ways.
+
+    The copy is the one `find_product` finds (by name) — not
+    just any removed row with a matching ID, which could be an old duplicate
+    beside a copy already on sale.  Restored the way Restore does it, so its
+    own dates do not take it straight back off, and filed under its category
+    if it has none yet.  A copy whose Shopster ID a different on-sale product
+    there holds is left removed and reported.
+
+    Returns ``(restored, conflicts)``, lists of names.  Nothing is created.
+    """
+    restored, conflicts = [], []
+    for prod in prods:
+        dest = find_product(target.products, [prod.name])
+        if dest is None or dest.active:
+            continue
+        if barcode_taken(target, dest.barcode, exclude_pk=dest.pk):
+            conflicts.append(dest.name)
+            continue
+        sale_windows.restore(dest)
+        dest.save(update_fields=["active", "removed_by_schedule"])
+        _file_copy(dest, prod, target)
+        restored.append(dest.name)
+    return restored, conflicts
+
+
 def copy_catalogue(source, target, *, update_existing=False, copy_stock=False,
                    catalogue=None, removed=None, retire=False, mirror=False):
     """Copy ``source``'s catalogue onto ``target``.  Returns a per-item report.
 
     ``mirror`` is the Sync products page: every source product is added or
-    edited to match through `push_product` (Shopster ID, then name), exactly
+    edited to match through `push_product` (by name), exactly
     as "Sync to all branches" does for one product.  Without it this is the
     older ``manage.py sync_products`` behaviour, kept for that command.
 
@@ -404,12 +486,16 @@ def copy_catalogue(source, target, *, update_existing=False, copy_stock=False,
         )
 
     report["retired"] = retire_removed(target, removed or []) if retire else []
+    # Mirror only: the page's box matches on-sale status both ways.  The
+    # management command keeps its older one-way retire.
+    report["restored"], report["restore_conflicts"] = (
+        restore_on_sale(target, prods) if retire and mirror else ([], []))
 
     return report
 
 
 # ── Preview ─────────────────────────────────────────────────────────────────
-def preview(source, target, catalogue=None, removed=None):
+def preview(source, target, catalogue=None, removed=None, restore=False):
     """What a sync would do to ``target``, writing nothing.
 
     Names the products and, for an edit, what changes on each — "18 products
@@ -429,9 +515,11 @@ def preview(source, target, catalogue=None, removed=None):
     }
     parents = {c.parent_category.name for c in cats if c.parent_category_id}
 
-    adding, updating, conflicts, same = [], [], [], 0
+    adding, updating, conflicts, restoring, same = [], [], [], [], 0
     for prod in prods:
         dest, action, changes = plan_product(target, prod, rows=rows)
+        if restore and dest is not None and not dest.active:
+            restoring.append(dest.name)
         if action == "create":
             adding.append(prod.name)
         elif action == "update":
@@ -443,7 +531,7 @@ def preview(source, target, catalogue=None, removed=None):
 
     retiring = [
         p.name for p in (removed or [])
-        if rows.find([p.barcode], [p.name], on_sale_only=True) is not None
+        if rows.find([p.name], on_sale_only=True) is not None
     ]
 
     return {
@@ -452,6 +540,7 @@ def preview(source, target, catalogue=None, removed=None):
         "updating": updating,
         "conflicts": conflicts,
         "retiring": retiring,
+        "restoring": restoring,
         "already": same,
         "categories_adding": [
             c.name for c in cats if (c.name or "").strip().lower() not in have_cats
@@ -501,8 +590,7 @@ def _label(row, attr):
     return obj.name if obj is not None else ""
 
 
-def plan_product(target, product, *, previous_barcode=None, previous_name=None,
-                 rows=None):
+def plan_product(target, product, *, previous_name=None, rows=None):
     """What pushing ``product`` to ``target`` would do — writing nothing.
 
     Returns ``(dest, action, changes)``.  ``action`` is ``"create"``,
@@ -515,8 +603,8 @@ def plan_product(target, product, *, previous_barcode=None, previous_name=None,
     sync itself cannot disagree.  ``rows`` (a `TargetProducts` of
     ``target``) answers the lookups from memory, for a read-only caller.
     """
-    keys = ([previous_barcode, product.barcode], [previous_name, product.name])
-    dest = rows.find(*keys) if rows is not None else find_product(target.products, *keys)
+    names = [previous_name, product.name]
+    dest = rows.find(names) if rows is not None else find_product(target.products, names)
     if dest is None:
         if not product.active:
             return None, "skip", []
@@ -535,6 +623,12 @@ def plan_product(target, product, *, previous_barcode=None, previous_name=None,
         lambda code, exclude_pk: barcode_taken(target, code, exclude_pk=exclude_pk))
     if any(f == "barcode" for f, _, _ in changes) and dest.active and taken(
             product.barcode, exclude_pk=dest.pk):
+        return dest, "conflict", changes
+    # Found under the name from before a rename, while the target already has
+    # a different row with the new one: renaming the copy would break the
+    # name rule.
+    if any(f == "name" for f, _, _ in changes) and name_taken(
+            target, product.name, exclude_pk=dest.pk):
         return dest, "conflict", changes
     return dest, ("update" if changes else "same"), changes
 
@@ -555,7 +649,7 @@ def describe_changes(changes):
     return out
 
 
-def push_product(target, product, *, previous_barcode=None, previous_name=None):
+def push_product(target, product, *, previous_name=None):
     """Make ``target``'s copy of ``product`` match it.  Returns ``(action, changes)``.
 
     Creates the copy if the target has none, otherwise overwrites
@@ -565,7 +659,7 @@ def push_product(target, product, *, previous_barcode=None, previous_name=None):
     """
     dest, action, changes = plan_product(
         target, product,
-        previous_barcode=previous_barcode, previous_name=previous_name,
+        previous_name=previous_name,
     )
     if action in ("skip", "conflict"):
         return action, changes
@@ -605,25 +699,23 @@ def push_product(target, product, *, previous_barcode=None, previous_name=None):
     return action, changes
 
 
-def fanout_product(product, *, previous_name=None, previous_barcode=None,
-                   branches=None):
-    """Push one product out to every other active branch.  Returns a report.
+def fanout_product(product, *, previous_name=None, branches=None):
+    """Push one product out to every other branch (`product_branches`).  Returns a report.
 
     The product form's and Quick edit's "Sync to all branches".  Each branch's
-    copy is found by Shopster ID, then by name — the values from *before* this
-    save first, so a rename, a new ID, or both at once land on the copies that
-    already exist instead of adding a second row beside them.  See
+    copy is found by name — the one from *before* this save first, so a
+    rename lands on the copies that already exist instead of adding a second
+    row beside them.  See
     `push_product` for what is written.
 
     The caller wraps this and the product's own save in one transaction,
     because a fan-out that half ran is worse than none.
     """
     report = {"created": [], "updated": [], "unchanged": [], "conflicts": []}
-    targets = other_branches(product.branch) if branches is None else branches
+    targets = product_branches(product.branch) if branches is None else branches
     for target in targets:
         action, _ = push_product(
-            target, product,
-            previous_barcode=previous_barcode, previous_name=previous_name,
+            target, product, previous_name=previous_name,
         )
         if action == "create":
             report["created"].append(target.name)
@@ -747,14 +839,14 @@ def fanout_active(product, *, branches=None):
     The Remove and Restore buttons' "at all branches too" box.  Only copies
     that exist are touched: removing never needs to create anything, and a
     restore that created rows would be the Sync page's job done by the wrong
-    button.  Matched by Shopster ID then name, the way every other sync here
+    button.  Matched by name, the way every other sync here
     matches.  A restore is skipped (``conflicts``) at a branch already selling
     a different product under the same ID.
     """
     report = {"updated": [], "unchanged": [], "conflicts": []}
-    targets = other_branches(product.branch) if branches is None else branches
+    targets = product_branches(product.branch) if branches is None else branches
     for target in targets:
-        dest = find_product(target.products, [product.barcode], [product.name])
+        dest = find_product(target.products, [product.name])
         if dest is None:
             continue
         if dest.active == product.active:
@@ -767,9 +859,173 @@ def fanout_active(product, *, branches=None):
             # Restored the way the original was, so the copy's own dates do
             # not take it straight back off sale.
             sale_windows.restore(dest)
+            _file_copy(dest, product, target)
         else:
             dest.active = False
             dest.removed_by_schedule = False
         dest.save(update_fields=["active", "removed_by_schedule"])
         report["updated"].append(target.name)
     return report
+
+
+# ── A new product, every branch ─────────────────────────────────────────────
+def _file_copy(dest, product, target, *, create_category=True):
+    """Put ``dest`` (a copy at ``target``) in ``product``'s category, if it has
+    none yet.
+
+    A copy made under Removed is filed only under a category the target
+    already has (``create_category=False``): the till lists every category,
+    so making one for a product nobody there sells would put an empty tab on
+    that shop's Sale screen.  When the copy goes on sale the category comes
+    with it.  Saves only the category column.
+    """
+    if dest.category_id or not product.category_id:
+        return
+    if create_category:
+        category, _, _ = upsert_category(target, product.category, update_existing=False)
+    else:
+        category = _find(target.categories, product.category.name)
+    if category is not None:
+        dest.category = category
+        dest.save(update_fields=["category"])
+
+
+def _create_copy(target, product, *, on_sale, windows):
+    """A new row at ``target`` copying ``product``: on sale, or under Removed.
+
+    Stock starts at 0 (it is a fact about one shop's shelves).  Everything else
+    in `PRODUCT_FIELDS` is copied, and the sale dates with it.
+    """
+    dest = Product(branch=target, name=product.name)
+    for field in PRODUCT_FIELDS:
+        setattr(dest, field, getattr(product, field))
+    dest.unit = unit_for(target, product.unit)
+    dest.stock = 0
+    dest.active = on_sale
+    dest.removed_by_schedule = False
+    dest.save()
+    _file_copy(dest, product, target, create_category=on_sale)
+    sale_windows.replace(dest, windows)
+    if on_sale:
+        sale_windows.apply(dest)
+    return dest
+
+
+def fanout_new_product(product, *, on_sale, on_sale_at=None, branches=None):
+    """Make a just-created ``product`` exist at every other branch.
+
+    The Add product pop-up's ticks: ``on_sale_at`` is the ids (as strings) of
+    the branches ticked to sell it; when it is None, ``on_sale`` says the same
+    for every branch at once.  "Ticked" below means that.  At each branch of
+    `product_branches`:
+
+    * no product by this name → a copy is created, on sale when ticked and
+      under Removed when not;
+    * a removed one by this name → restored when ticked, left alone when not;
+    * one already on sale → left alone; it keeps its own price, cost and
+      photo.  Only the name has to match.
+
+    A copy that cannot go on sale because that branch already sells a
+    different product under this Shopster ID is created (or left) under
+    Removed and reported in ``conflicts``.
+
+    Returns ``{"on_sale": [...], "removed": [...], "restored": [...],
+    "unchanged": [...], "conflicts": [...]}`` of branch names.  The caller
+    wraps this and the product's own save in one transaction.
+    """
+    report = {"on_sale": [], "removed": [], "restored": [], "unchanged": [],
+              "conflicts": []}
+    targets = product_branches(product.branch) if branches is None else branches
+    windows = _windows(product)
+    for target in targets:
+        ticked = on_sale if on_sale_at is None else str(target.pk) in on_sale_at
+        dest = name_taken(target, product.name)
+        if dest is None:
+            blocked = ticked and barcode_taken(target, product.barcode) is not None
+            _create_copy(target, product, on_sale=ticked and not blocked,
+                         windows=windows)
+            if blocked:
+                report["conflicts"].append(target.name)
+            else:
+                report["on_sale" if ticked else "removed"].append(target.name)
+            continue
+
+        if dest.name != product.name:
+            # Same name in another case or spacing: the copy takes this one.
+            dest.name = product.name
+            dest.save(update_fields=["name"])
+
+        if dest.active or not ticked:
+            report["unchanged"].append(target.name)
+            continue
+        if barcode_taken(target, dest.barcode, exclude_pk=dest.pk):
+            report["conflicts"].append(target.name)
+            continue
+        sale_windows.restore(dest)
+        dest.save(update_fields=["active", "removed_by_schedule"])
+        _file_copy(dest, product, target)
+        report["restored"].append(target.name)
+    return report
+
+
+# ── A rename, every branch ──────────────────────────────────────────────────
+def _copies_named(product, name, branches=None):
+    """``[(target, row)]``: each other branch's product called ``name``."""
+    targets = product_branches(product.branch) if branches is None else branches
+    name = normalize_name(name)
+    out = []
+    for target in targets:
+        row = name_taken(target, name)
+        if row is not None:
+            out.append((target, row))
+    return out
+
+
+def rename_blockers(product, previous_name, branches=None):
+    """Branches where renaming ``previous_name`` → ``product.name`` would
+    break the name rule: they already have a *different* product under the new
+    name.  A branch whose own copy is the one answering to the new name (a
+    change of case, say) is not one.  Empty when the rename can go ahead.
+    """
+    if not previous_name or normalize_name(previous_name) == product.name:
+        return []
+    copies = dict(_copies_named(product, previous_name, branches))
+    blocked = []
+    targets = product_branches(product.branch) if branches is None else branches
+    for target in targets:
+        holder = name_taken(target, product.name)
+        if holder is None:
+            continue
+        mine = copies.get(target)
+        if mine is None or holder.pk != mine.pk:
+            blocked.append(target.name)
+    return blocked
+
+
+def fanout_rename(product, previous_name, branches=None):
+    """Give every branch's copy of ``product`` its new name.  Returns the
+    names of the branches whose copy was renamed.
+
+    Every copy answering to ``previous_name`` is renamed, on sale or Removed
+    and at open or closed branches alike: a copy left on the old name would
+    stop matching, and its old name would be free for a different product.
+    Only the name changes, plus the production request lines of requests that
+    are still open, which follow the product to its new name
+    (`production.follow_rename`) so the kitchen keeps counting it as one
+    product.  Call `rename_blockers` first; the database refuses what it would
+    have reported.  The caller owns the transaction.
+    """
+    if not previous_name or previous_name == product.name:
+        return []
+    renamed = []
+    moved_ids = [product.pk]
+    for target, row in _copies_named(product, previous_name, branches):
+        if row.name == product.name:
+            continue
+        row.name = product.name
+        row.save(update_fields=["name"])
+        renamed.append(target.name)
+        moved_ids.append(row.pk)
+    from .production import follow_rename  # production imports catalog lazily too
+    follow_rename(moved_ids, product.name)
+    return renamed

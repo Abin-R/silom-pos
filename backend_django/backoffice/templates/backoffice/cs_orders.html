@@ -1,0 +1,176 @@
+{% extends "backoffice/base.html" %}
+{% load humanize backoffice_ui %}
+{% comment %}
+  CS orders by when they go out, soonest first, a day at a time.
+
+  The date range is the delivery date (default: today and the six days after).
+  A search ignores it and looks across every date.  Nothing here changes an
+  order's status: that is done on the order, one at a time.  The one thing
+  done to several orders at once is giving them a driver.
+{% endcomment %}
+
+{% block title %}Customer orders{% endblock %}
+{% block page_title %}Customer orders{% endblock %}
+{% block page_sub %}
+  <div class="tb-sub">
+    {% if query %}Searching every date for “{{ query }}”{% else %}By delivery or pickup time{% endif %}
+    · {{ paginator.count|intcomma }} order{{ paginator.count|pluralize }}
+  </div>
+{% endblock %}
+
+{% block topbar %}
+  <div class="ctl ctl-search">
+    <svg><use href="#i-search"/></svg>
+    <input type="search" name="q" value="{{ query }}" form="filterForm"
+           placeholder="Reference, phone, name, address or bill no.">
+  </div>
+{% endblock %}
+
+{% block topbar_end %}
+  <a class="btn" href="{% url 'backoffice:cs_drivers' %}"><svg><use href="#i-truck"/></svg> Drivers</a>
+  <a class="btn btn-blue" href="{% url 'backoffice:cs_take_order' %}"><svg><use href="#i-plus"/></svg> Take order</a>
+{% endblock %}
+
+{% block filter_extra %}
+  <input type="hidden" name="status" value="{{ status }}">
+  {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="row tight" style="flex-wrap:wrap;gap:10px;margin-bottom:12px">
+  <div class="seg" id="statusSeg">
+    {% for key, label, count in statuses %}
+      <a class="{% if status == key %}on{% endif %}" href="?{% qs_replace request status=key page=None %}">
+        {{ label }}&nbsp;<span style="color:var(--mut)">{{ count }}</span></a>
+    {% endfor %}
+  </div>
+  <div class="seg" id="kindSeg">
+    <a class="{% if not kind %}on{% endif %}" href="?{% qs_replace request kind=None page=None %}">All</a>
+    <a class="{% if kind == 'delivery' %}on{% endif %}" href="?{% qs_replace request kind='delivery' page=None %}">Delivery</a>
+    <a class="{% if kind == 'pickup' %}on{% endif %}" href="?{% qs_replace request kind='pickup' page=None %}">Pickup</a>
+  </div>
+  <div class="ctl">
+    <svg><use href="#i-truck"/></svg>
+    <select name="driver" form="filterForm" aria-label="Driver" onchange="this.form.submit()" id="driverFilter">
+      <option value="">Any driver</option>
+      <option value="none" {% if driver_param == 'none' %}selected{% endif %}>No driver yet</option>
+      {% for d in all_drivers %}
+        <option value="{{ d.id }}" {% if driver_param == d.id|stringformat:'s' %}selected{% endif %}>{{ d.name }}{% if not d.active %} (off){% endif %}</option>
+      {% endfor %}
+    </select>
+  </div>
+</div>
+
+<form method="post" action="{% url 'backoffice:cs_orders_assign_driver' %}" id="assignForm">
+  {% csrf_token %}
+  <input type="hidden" name="back" value="{{ back }}">
+  <div class="panel">
+    <div class="panel-h" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span id="tickCount">Tick delivery orders to give them a driver</span>
+      <div class="spacer" style="flex:1"></div>
+      <div class="ctl">
+        <svg><use href="#i-truck"/></svg>
+        <select name="driver" id="assignDriver" aria-label="Driver to give">
+          <option value="">No driver</option>
+          {% for d in drivers %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn btn-blue" id="assignBtn" disabled>
+        <svg><use href="#i-truck"/></svg> Give driver</button>
+    </div>
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th style="width:34px"><input type="checkbox" id="tickAll" aria-label="Tick all"></th>
+          <th style="width:70px">Time</th>
+          <th style="width:120px">Order</th>
+          <th>Customer</th>
+          <th>Items</th>
+          <th>Where</th>
+          <th style="width:120px">Driver</th>
+          <th class="r" style="width:110px">Total</th>
+          <th style="width:100px">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+          {% with cs=r.cs %}
+          {% ifchanged r.day %}
+          <tr class="day-row"><td colspan="9" style="background:var(--sunk);font-weight:620;color:var(--txt2)">
+            {% if r.day %}{% if r.day == today %}Today · {% endif %}{{ r.day|date:"l j M Y" }}{% else %}No time yet{% endif %}
+          </td></tr>
+          {% endifchanged %}
+          <tr data-ref="{{ cs.reference }}">
+            <td>
+              {% if cs.is_delivery and cs.status != 'cancelled' %}
+                <input type="checkbox" name="order" value="{{ cs.id }}" class="tick" aria-label="Tick {{ cs.reference }}">
+              {% endif %}
+            </td>
+            <td class="money">{% if cs.delivery_at %}{{ cs.delivery_at|date:"H:i" }}{% else %}—{% endif %}</td>
+            <td>
+              <a href="{% url 'backoffice:cs_take_order_edit' order_id=cs.id %}"><b style="font-weight:620;color:var(--txt)">{{ cs.reference }}</b></a>
+              {% if cs.order %}<div style="font-size:12px;color:var(--mut)">Bill {{ cs.order.order_number }}</div>{% endif %}
+            </td>
+            <td>
+              {{ cs.customer_name|default:"—" }}
+              <div style="font-size:12px;color:var(--mut)">{{ cs.phone }}{% if r.source_label %} · {{ r.source_label }}{% endif %}</div>
+            </td>
+            <td style="max-width:260px">{{ r.items_line|truncatechars:90 }}</td>
+            <td style="max-width:260px">
+              {% if cs.is_delivery %}
+                <span class="tag t-info">Delivery</span> {{ cs.address|truncatechars:60 }}
+                {% if cs.recipient_name %}<div style="font-size:12px;color:var(--mut)">To {{ cs.recipient_name }} {{ cs.recipient_phone }}</div>{% endif %}
+              {% else %}
+                <span class="tag t-purple">Pickup</span> {{ cs.pickup_branch.name|default:"" }}
+              {% endif %}
+            </td>
+            <td>{% if cs.is_delivery %}{{ cs.driver.name|default:"—" }}{% endif %}</td>
+            <td class="r money">
+              ฿{{ cs.total|floatformat:2|intcomma }}
+              {% if cs.status == 'placed' and cs.outstanding > 0 %}
+                <div style="font-size:12px;color:var(--amber)">฿{{ cs.outstanding|floatformat:2|intcomma }} owed</div>
+              {% endif %}
+              <div style="font-size:12px;color:var(--mut)">{{ cs.get_payment_method_display }}</div>
+            </td>
+            <td>
+              <span class="tag {% if cs.status == 'placed' %}t-ok{% elif cs.status == 'fulfilled' %}t-purple{% elif cs.status == 'cancelled' %}t-out{% else %}t-low{% endif %}">{{ cs.get_status_display }}</span>
+              {% if cs.needs_reprint %}<div style="font-size:12px;color:var(--amber)">Reprint slip</div>{% endif %}
+            </td>
+          </tr>
+          {% endwith %}
+        {% empty %}
+          <tr><td colspan="9" class="empty">
+            <svg><use href="#i-inbox"/></svg>
+            {% if query %}No order matches “{{ query }}”.{% else %}No orders for these dates.{% endif %}
+          </td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% include "backoffice/_pagination.html" %}
+  </div>
+</form>
+
+<script>
+(function () {
+  const ticks = () => Array.from(document.querySelectorAll('#assignForm .tick'));
+  const all = document.getElementById('tickAll');
+  const btn = document.getElementById('assignBtn');
+  const label = document.getElementById('tickCount');
+  function refresh() {
+    const n = ticks().filter(t => t.checked).length;
+    btn.disabled = n === 0;
+    label.textContent = n ? `${n} order${n === 1 ? '' : 's'} ticked` : 'Tick delivery orders to give them a driver';
+    all.checked = n > 0 && n === ticks().length;
+  }
+  all.addEventListener('change', () => { ticks().forEach(t => { t.checked = all.checked; }); refresh(); });
+  ticks().forEach(t => t.addEventListener('change', refresh));
+  document.getElementById('assignForm').addEventListener('submit', e => {
+    const sel = document.getElementById('assignDriver');
+    const n = ticks().filter(t => t.checked).length;
+    const who = sel.value ? sel.options[sel.selectedIndex].text : 'no driver';
+    if (!confirm(`Give ${n} order${n === 1 ? '' : 's'} to ${who}?`)) e.preventDefault();
+  });
+  refresh();
+})();
+</script>
+{% endblock %}

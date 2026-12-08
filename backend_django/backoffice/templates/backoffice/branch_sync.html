@@ -153,7 +153,7 @@
         <th class="r" style="width:110px">Will be added</th>
         <th class="r" style="width:110px">Will be edited</th>
         <th class="r" style="width:110px">Already match</th>
-        {% if pv.section.key == 'products' %}<th class="r" style="width:130px">Taken off sale</th>{% endif %}
+        {% if pv.section.key == 'products' %}<th class="r" style="width:130px">Taken off sale</th><th class="r" style="width:130px">Back on sale</th>{% endif %}
         {% if pv.section.key == 'payment_types' %}<th class="r" style="width:120px">Will be deleted</th>{% endif %}
         <th>What changes there</th>
       </tr>
@@ -180,6 +180,10 @@
         {% if pv.section.key == 'products' %}
         <td class="r money">
           {% if p.retiring %}<b style="color:var(--red-d)">{{ p.retiring|length }}</b>
+          {% else %}<span style="color:var(--mut2)">0</span>{% endif %}
+        </td>
+        <td class="r money">
+          {% if p.restoring %}<b style="color:var(--green-d,#15803d)">{{ p.restoring|length }}</b>
           {% else %}<span style="color:var(--mut2)">0</span>{% endif %}
         </td>
         {% endif %}
@@ -216,6 +220,10 @@
           <div style="color:var(--red-d);margin-top:4px">
             Off sale: {{ p.retiring|join:", " }}</div>
           {% endif %}
+          {% if p.restoring %}
+          <div style="color:var(--green-d,#15803d);margin-top:4px">
+            Back on sale: {{ p.restoring|join:", " }}</div>
+          {% endif %}
           {% if p.removing %}
           <div style="color:var(--red-d);margin-top:4px">
             <b>Delete:</b> {{ p.removing|join:", " }}</div>
@@ -228,7 +236,7 @@
           <div style="color:var(--mut2);margin-top:4px">
             New groups: {{ p.parents_adding|join:", " }}</div>
           {% endif %}
-          {% if not p.adding and not p.updating and not p.conflicts and not p.skipped and not p.retiring and not p.parents_adding and not p.removing and not p.final_order %}
+          {% if not p.adding and not p.updating and not p.conflicts and not p.skipped and not p.retiring and not p.restoring and not p.parents_adding and not p.removing and not p.final_order %}
           <span style="color:var(--mut2)">Nothing — this branch already matches
             {{ source.name }}.</span>
           {% endif %}
@@ -243,6 +251,8 @@
 {% comment %}
   The retire box is on by default: a product removed at the source used to stay
   on sale at every branch it had been copied to, and re-syncing never fixed it.
+  Since 2026-12-03 it works both ways: what the source sells is also put back
+  on sale where the target holds it under Removed (catalog.restore_on_sale).
   It stays a box rather than being unconditional because this writes to branches
   nobody is looking at — and the preview above names every row it would touch,
   so nothing is taken off sale unseen.
@@ -258,7 +268,8 @@
   <input type="hidden" name="retire" value="off">
   <label class="check" style="padding:10px 0">
     <input type="checkbox" name="retire" value="on" {% if retire %}checked{% endif %}>
-    Also take off sale the products {{ source.name }} has removed
+    Also match on sale / Removed: take off sale what {{ source.name }} has removed,
+    and put back on sale what {{ source.name }} sells
   </label>
   {% endif %}
   <div class="form-actions" style="margin-top:16px">

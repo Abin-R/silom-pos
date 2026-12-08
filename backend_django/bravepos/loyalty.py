@@ -277,7 +277,9 @@ def _phone_for(order) -> str:
     ).strip()
 
 
-def record_sale(order, reward_ids: list[int] | None = None) -> None:
+def record_sale(order, reward_ids: list[int] | None = None, *,
+                amount: Decimal | None = None,
+                amount_before_discount: Decimal | None = None) -> None:
     """File a completed sale with the CRM so it earns points.  Never raises.
 
     Call **after** the order is committed.  On success the CRM's order id is
@@ -289,6 +291,10 @@ def record_sale(order, reward_ids: list[int] | None = None) -> None:
     including VAT and any card processing fee.  It is what the customer paid
     and what they can read back off the slip in their hand, which is the number
     they will expect their points to have been calculated from.
+
+    A customer-service sale passes its own ``amount`` (goods only: no points
+    on the delivery fee) and ``amount_before_discount``, and is filed with
+    source "online" rather than "retail".
     """
     if order.crm_order_id or not enabled_for(order.branch):
         return
@@ -299,7 +305,7 @@ def record_sale(order, reward_ids: list[int] | None = None) -> None:
     def _file() -> dict[str, Any]:
         return crm.record_order(
             phone=phone,
-            amount=order.total,
+            amount=order.total if amount is None else amount,
             # Our order number is the receipt id, and the CRM's idempotency key
             # with it: a retry of the same bill returns the order it already
             # made instead of paying the customer twice.
@@ -310,7 +316,10 @@ def record_sale(order, reward_ids: list[int] | None = None) -> None:
             # The bill before any discount, for the CRM's minimum check.  A
             # CRM reward never shares a bill with a shop promotion, so this is
             # the bill before the reward.  Only sent with a reward to check.
-            amount_before_discount=(order.subtotal if reward_ids else None),
+            amount_before_discount=(
+                (order.subtotal if amount_before_discount is None else amount_before_discount)
+                if reward_ids else None),
+            source=crm.ONLINE_SOURCE if order.source == "cs" else crm.POS_SOURCE,
         )
 
     try:

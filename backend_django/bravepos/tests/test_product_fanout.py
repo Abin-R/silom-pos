@@ -1,4 +1,12 @@
-"""The product form's "Sync to all branches" toggle.
+"""A product reaching the other branches from the product forms.
+
+Creating a product always creates it at every other branch: the Add product
+pop-up's tick (``on_sale_everywhere``) decides whether the copies go on sale
+or wait under Removed.  Editing keeps the optional "Sync to all branches" tick
+for everything but the name; a rename always goes everywhere (see
+test_product_name_identity).
+
+The rest of this docstring is the original reasoning for the edit toggle.
 
 A product is a per-branch row, so "Sexy Back Cookie" at BIO HOUSE and the one
 at Silom are two records whose only connection is that somebody typed the same
@@ -40,9 +48,9 @@ class FanoutTestCase(TestCase):
         cls.admin.set_password(cls.password)
         cls.admin.save()
         Settings.objects.get_or_create(id="shop")
-        # Migration 0005 seeds an "EmQuartier" branch when the table is empty,
-        # and this test is about *which* branches a save reaches — so retire it
-        # and let the three below be the whole shop.
+        # Migration 0005 seeds an "EmQuartier" branch when the table is empty.
+        # Closed — but a product reaches closed branches too now, so the
+        # counts below look only at the three branches made here.
         Branch.objects.update(active=False)
         cls.branch = Branch.objects.create(name="Ari", code="ARI")
         cls.silom = Branch.objects.create(name="Silom", code="SIL")
@@ -62,11 +70,12 @@ class FanoutTestCase(TestCase):
         return data
 
     def create(self, *, sync=True, branch=None, follow=False, **overrides):
-        """POST the create form, with the toggle on unless told otherwise."""
+        """POST the create form, with the pop-up's "on sale at all branches"
+        ticked unless told otherwise (unticked: copies under Removed)."""
         branch = self.branch if branch is None else branch
         data = self.form(**overrides)
         if sync:
-            data["sync_all"] = "1"
+            data["on_sale_everywhere"] = "1"
         return self.client.post(
             f"{reverse('backoffice:product_new')}?branch={branch.id}",
             data, follow=follow)
@@ -82,6 +91,10 @@ class FanoutTestCase(TestCase):
     def at(self, branch, name="Cherry Mousse Pop"):
         return Product.objects.filter(branch=branch, name__iexact=name).first()
 
+    def mine(self):
+        """Products at the three branches this test made (not the seeded one)."""
+        return Product.objects.filter(branch__in=[self.branch, self.silom, self.bio])
+
 
 class CreatingWithTheToggleOnTests(FanoutTestCase):
     """A new product appears at every branch, not just the one on screen."""
@@ -90,7 +103,7 @@ class CreatingWithTheToggleOnTests(FanoutTestCase):
         self.create()
         self.assertIsNotNone(self.at(self.silom))
         self.assertIsNotNone(self.at(self.bio))
-        self.assertEqual(Product.objects.count(), 3)
+        self.assertEqual(self.mine().count(), 3)
 
     def test_the_copies_carry_the_price_and_shopster_id(self):
         self.create(price="145.00", barcode="39574")
@@ -112,14 +125,18 @@ class CreatingWithTheToggleOnTests(FanoutTestCase):
         self.assertEqual(copy.unit.name, "Box")
         self.assertEqual(copy.unit.branch, self.silom)
 
-    def test_without_the_toggle_nothing_else_is_written(self):
+    def test_unticked_the_copies_wait_under_removed(self):
         self.create(sync=False)
-        self.assertEqual(Product.objects.count(), 1)
+        self.assertEqual(self.mine().count(), 3)
+        self.assertTrue(self.at(self.branch).active)
+        self.assertFalse(self.at(self.silom).active)
+        self.assertFalse(self.at(self.bio).active)
 
-    def test_an_archived_branch_is_not_written_to(self):
+    def test_a_closed_branch_gets_it_too(self):
+        # A closed branch that missed it would come back without it.
         Branch.objects.filter(pk=self.bio.pk).update(active=False)
         self.create()
-        self.assertIsNone(self.at(self.bio))
+        self.assertIsNotNone(self.at(self.bio))
 
     def test_a_branch_that_already_has_the_name_keeps_its_own_row(self):
         theirs = Product.objects.create(
@@ -127,11 +144,11 @@ class CreatingWithTheToggleOnTests(FanoutTestCase):
             price=Decimal("99.00"), cost=Decimal("30.00"), stock=7)
         self.create(price="120.00")
         theirs.refresh_from_db()
-        # Matched, so no second row — and the create form's price is the one
-        # the admin just typed, so it lands.
+        # Matched by name, so no second row — and only the name has to match:
+        # that branch keeps its own price and stock.
         self.assertEqual(
             Product.objects.filter(branch=self.silom).count(), 1)
-        self.assertEqual(theirs.price, Decimal("120.00"))
+        self.assertEqual(theirs.price, Decimal("99.00"))
         self.assertEqual(theirs.stock, 7)
 
 
@@ -238,20 +255,20 @@ class RefusedSaveTests(FanoutTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Product.objects.count(), 0)
 
-    def test_the_toggle_comes_back_ticked(self):
-        response = self.create(price="ten baht")
-        self.assertContains(response, 'name="sync_all"')
-        self.assertContains(response, 'value="1" checked')
+    def test_the_ticks_come_back_as_they_were(self):
+        response = self.create(sync=False, price="ten baht",
+                               on_sale_picked="1", on_sale_branch=[str(self.silom.id)])
+        self.assertContains(response, f'value="{self.silom.id}" form="productForm"\n                 checked')
+        self.assertNotContains(response, f'value="{self.bio.id}" form="productForm"\n                 checked')
 
-    def test_the_duplicate_warning_holds_the_fanout_too(self):
+    def test_a_taken_name_holds_the_fanout_too(self):
         self.create(sync=False)
-        product = self.at(self.branch)
-        # A different ID, so it is the name warning that stops it, not the
+        before = set(Product.objects.values_list("pk", flat=True))
+        # A different ID, so it is the name rule that stops it, not the
         # Shopster ID rule.
         response = self.create(name="Cherry Mousse Pop", barcode="39001")
-        self.assertContains(response, "may already exist")
-        self.assertEqual(Product.objects.count(), 1)
-        self.assertEqual(Product.objects.get().pk, product.pk)
+        self.assertContains(response, "this name is taken")
+        self.assertEqual(set(Product.objects.values_list("pk", flat=True)), before)
 
 
 class WhatTheBannerSaysTests(FanoutTestCase):
@@ -259,37 +276,46 @@ class WhatTheBannerSaysTests(FanoutTestCase):
 
     def test_creating_names_the_branches_it_reached(self):
         response = self.create(follow=True)
-        self.assertContains(response, "Also added to BIO HOUSE, Silom.")
+        self.assertContains(response, "Also on sale at 3 branches (BIO HOUSE, EmQuartier, Silom).")
 
     def test_editing_names_the_branches_it_updated(self):
         self.create()
         response = self.edit(self.at(self.branch), price="135.00", follow=True)
-        self.assertContains(response, "Also updated at BIO HOUSE, Silom.")
+        self.assertContains(response, "Also updated at BIO HOUSE, EmQuartier, Silom.")
 
     def test_a_run_that_changed_nothing_says_so(self):
         self.create()
         response = self.edit(self.at(self.branch), follow=True)
         self.assertContains(response, "Every other branch already matched it.")
 
-    def test_without_the_toggle_the_banner_is_unchanged(self):
+    def test_unticked_the_banner_says_removed(self):
         response = self.create(sync=False, follow=True)
         self.assertContains(response, "was added to the catalogue.")
-        self.assertNotContains(response, "Also added to")
+        self.assertContains(response, "under Removed at 3 branches (BIO HOUSE, EmQuartier, Silom).")
 
 
 class TheToggleOnScreenTests(FanoutTestCase):
     """It says which branches and which fields, before it is pressed."""
 
-    def test_the_new_form_offers_it_and_names_the_branches(self):
+    def test_the_new_form_says_it_reaches_the_other_branches(self):
         response = self.client.get(
             f"{reverse('backoffice:product_new')}?branch={self.branch.id}")
-        self.assertContains(response, "Sync to all branches")
-        self.assertContains(response, "BIO HOUSE, Silom")
+        self.assertContains(response, "Created at the other 3 branches")
+        self.assertContains(response, "This product will be added to every branch")
+        self.assertContains(response, "All branches")
+        self.assertContains(response, 'id="pbSearch"')
 
-    def test_it_is_off_until_it_is_ticked(self):
+    def test_every_branch_starts_ticked(self):
         response = self.client.get(
             f"{reverse('backoffice:product_new')}?branch={self.branch.id}")
-        self.assertNotContains(response, 'name="sync_all" value="1" checked')
+        for b in (self.silom, self.bio):
+            self.assertContains(
+                response, f'value="{b.id}" form="productForm"\n                 checked')
+
+    def test_a_refused_save_with_none_ticked_comes_back_with_none(self):
+        response = self.create(sync=False, price="ten baht", on_sale_picked="1")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'form="productForm"\n                 checked')
 
     def test_the_edit_form_says_which_fields_travel(self):
         self.create(sync=False)
@@ -298,11 +324,13 @@ class TheToggleOnScreenTests(FanoutTestCase):
         self.assertContains(response, "except stock and par level")
 
     def test_a_shop_with_one_branch_is_not_offered_it(self):
-        Branch.objects.filter(pk__in=[self.silom.pk, self.bio.pk]).update(
-            active=False)
+        # The only test branch: what is made here reaches no real shop, and
+        # there is no other test branch to reach.
+        Branch.objects.filter(pk=self.branch.pk).update(is_test=True)
         response = self.client.get(
             f"{reverse('backoffice:product_new')}?branch={self.branch.id}")
-        self.assertNotContains(response, "Sync to all branches")
+        self.assertNotContains(response, "Created at the other")
+        self.assertNotContains(response, 'id="pbDlg"')
 
 
 class RemovingAtEveryBranchTests(FanoutTestCase):
@@ -347,7 +375,7 @@ class RemovingAtEveryBranchTests(FanoutTestCase):
 
     def test_the_banner_names_the_branches(self):
         response = self.remove(follow=True)
-        self.assertContains(response, "Also removed at BIO HOUSE, Silom.")
+        self.assertContains(response, "Also removed at BIO HOUSE, EmQuartier, Silom.")
 
 
 class ShelfLifeFormTests(FanoutTestCase):
@@ -423,7 +451,7 @@ class BulkEditTests(FanoutTestCase):
             copy = self.at(branch)
             self.assertEqual(copy.price, Decimal("150.00"))
             self.assertEqual(copy.shelf_life, 2)
-        self.assertContains(response, "Also synced to BIO HOUSE, Silom.")
+        self.assertContains(response, "Also synced to BIO HOUSE, EmQuartier, Silom.")
 
     def test_counter_stock_is_saved(self):
         self.bulk(counter_stock="5")

@@ -56,7 +56,8 @@ class SaleWindowTestCase(TestCase):
             data, follow=follow)
 
     def product(self):
-        return Product.objects.get(name="Pumpkin Tart")
+        # Scoped: a new product is now created at every branch.
+        return Product.objects.get(name="Pumpkin Tart", branch=self.branch)
 
     def windows(self, product=None):
         return [(w.launch_date, w.discontinue_date)

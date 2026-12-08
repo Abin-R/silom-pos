@@ -518,9 +518,38 @@ class CategoryViewSet(BranchScopedMixin, viewsets.ModelViewSet):
 
 
 class ProductViewSet(TillPermissionMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """Products, as a till sees them: read, and mark favourites.
+
+    Adding, editing and deleting products is the backoffice's alone since a
+    product became one name across every branch: adding one creates it at
+    every branch and renaming one renames it everywhere, and both ask the admin
+    first.  The till cannot ask, so it is refused here — which also covers the
+    builds already installed, whose Add and Edit buttons still show and get
+    this message back.  The favourite star stays: it changes nothing but this
+    branch's Sale screen.
+    """
     queryset = Product.objects.all()
     serializer_class = ProductSerializer
     write_permission = 'manage_products'
+
+    BACKOFFICE_ONLY = 'Products are added and edited in the backoffice.'
+    TILL_WRITABLE = {'is_favorite'}
+
+    def _refused(self):
+        return Response({'detail': self.BACKOFFICE_ONLY}, status=403)
+
+    def create(self, request, *args, **kwargs):
+        return self._refused()
+
+    def destroy(self, request, *args, **kwargs):
+        return self._refused()
+
+    def update(self, request, *args, **kwargs):
+        sent = set(request.data.keys()) if hasattr(request.data, 'keys') else set()
+        if not sent or not sent <= self.TILL_WRITABLE:
+            return self._refused()
+        kwargs['partial'] = True
+        return super().update(request, *args, **kwargs)
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -1978,6 +2007,7 @@ CHANNEL_LABELS = {
     'delivery': 'Delivery',
     'self_order': 'Self Order',
     'other': 'Other',
+    'cs': 'CS order',
 }
 
 
@@ -3042,6 +3072,21 @@ def self_orders_pending(request):
         .prefetch_related('items')
     )
     return Response(OrderSerializer(orders, many=True).data)
+
+
+@api_view(['GET'])
+@require_session
+def cs_slips_pending(request):
+    """Kitchen slips this tablet should print for customer-service orders.
+
+    Only a till signed in to the CS branch gets any.  Like
+    :func:`self_orders_pending`, returning a slip *claims* it: a lost
+    connection means CS asks for the slip again from the backoffice, never
+    that the kitchen gets two.  See ``bravepos.cs_orders.claim_due_slips``.
+    """
+    from . import cs_orders
+    return Response(cs_orders.claim_due_slips(
+        request.session_obj.branch, request.session_obj.id))
 
 
 # ─── Order history filter choices ────────────────────────────────────────────

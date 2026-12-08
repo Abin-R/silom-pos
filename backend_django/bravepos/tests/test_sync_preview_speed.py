@@ -46,7 +46,7 @@ def _by_database(source, target):
             out["already"] += 1
     on_sale = target.products.filter(active=True)
     out["retiring"] = [p.name for p in catalog.removed_catalogue(source)
-                       if catalog.find_product(on_sale, [p.barcode], [p.name]) is not None]
+                       if catalog.find_product(on_sale, [p.name]) is not None]
     return out
 
 
@@ -62,16 +62,15 @@ class SamePreviewTests(TestCase):
         _add(S, "Pricier Tart", "102", price="65")
         _add(T, "Pricier Tart", "102", price="60")      # update: price
         _add(S, "Matcha Roll", "")                      # no ID: matched by name
-        _add(T, "  MATCHA roll", "")                    # ...case and spaces differ in the data
-        _add(T, "matcha roll", "")
+        _add(T, "MATCHA roll", "")                      # ...in another case
         _add(S, "Renamed Bun", "103")
-        _add(T, "Old Bun Name", "103")                  # matched by ID, renamed
+        _add(T, "Old Bun Name", "103")                  # same ID, other name: a new product
         _add(S, "Twin", "104")
-        _add(T, "Twin (old)", "104", active=False)      # a removed copy and...
-        _add(T, "Twin", "104")                          # ...the on-sale one wins
+        _add(T, "Twin (old)", "104", active=False)      # a removed old copy is not it
+        _add(T, "Twin", "104")
         _add(S, "Clash", "105")
-        _add(T, "Clash", "999")
-        _add(T, "Someone Else", "105")                  # the ID wins over the name
+        _add(T, "Clash", "999")                         # matched by name; ID updates...
+        _add(T, "Someone Else", "105")                  # ...but this one sells 105: conflict
         _add(S, "Retired Cookie", "106", active=False)
         _add(T, "Retired Cookie", "106")                # retire at target
         _add(S, "Gone Muffin", "107", active=False)
@@ -83,13 +82,11 @@ class SamePreviewTests(TestCase):
         want = _by_database(self.source, self.target)
         self.assertEqual({k: got[k] for k in want}, want)
         # And the cases above really were exercised.
-        self.assertEqual(got["adding"], ["New Pop"])
-        self.assertEqual(got["conflicts"], [])
+        # Matched by name only (the stack's product-name rule), never by ID.
+        self.assertEqual(got["adding"], ["New Pop", "Renamed Bun"])
+        self.assertEqual(got["conflicts"], ["Clash"])
         self.assertEqual(got["retiring"], ["Retired Cookie"])
         self.assertIn("Pricier Tart", [u["name"] for u in got["updating"]])
-        self.assertIn("Renamed Bun", [u["name"] for u in got["updating"]])
-        self.assertIn("name Someone Else → Clash",
-                      next(u for u in got["updating"] if u["name"] == "Clash")["changes"])
         self.assertEqual(got["product_total"], self.target.products.count())
 
 

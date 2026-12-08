@@ -216,6 +216,62 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
   const paid = Number(order.paid_amount ?? order.total) || 0;
   const change = Number(order.change) || 0;
 
+  // ─── CS kitchen slip ─────────────────────────────────────────────────
+  // A customer-service order, printed 48 h before it goes out: when, the
+  // reference, what to make (add-ons indented under their product), the
+  // notes, then where it goes.  A REPRINT replaces the earlier slip; a
+  // CANCELLED one tells the kitchen to stop.  No logo, prices or payment.
+  const cs = order.doc_type === "cs_slip" ? order.cs_slip : undefined;
+  if (cs) {
+    const banner = cs.kind === "cancelled" ? "ยกเลิก / CANCELLED"
+      : cs.kind === "reprint" ? "พิมพ์ใหม่ / REPRINT — replaces earlier slip" : "";
+    return (
+      <View
+        ref={ref}
+        collapsable={false}
+        style={[s.root, typeof rightPad === "number" ? { paddingRight: rightPad } : null]}
+      >
+        {!!banner && <Text style={s.voidMark}>{banner}</Text>}
+        <Text style={s.orderType}>{cs.is_delivery ? "ส่ง / DELIVERY" : "รับเอง / PICKUP"}</Text>
+        <Text style={s.queue} numberOfLines={1}>{cs.reference}</Text>
+        <Text style={[s.packerText, s.bold, { textAlign: "center" }]}>{cs.when}</Text>
+        <Dash />
+
+        {cs.items.map((it, i) => (
+          <View key={i} style={s.packerRow}>
+            <Text style={[s.packerText, s.itemName]} textBreakStrategy="simple">{it.addon ? `   + ${it.name}` : it.name}</Text>
+            <Text style={[s.packerText, s.packerQty]} numberOfLines={1}>{it.qty}</Text>
+          </View>
+        ))}
+
+        {!!cs.customer_note && (
+          <>
+            <Dash />
+            <Text style={[s.packerText, s.bold]}>Note: {cs.customer_note}</Text>
+          </>
+        )}
+        {!!cs.internal_note && <Text style={s.line}>Internal: {cs.internal_note}</Text>}
+
+        <Dash />
+        {cs.is_delivery ? (
+          <>
+            <Text style={s.line}>{cs.address}</Text>
+            {!!cs.address_info && <Text style={s.line}>{cs.address_info}</Text>}
+            {!!cs.recipient && <Text style={s.line}>To: {cs.recipient}</Text>}
+            {!!cs.driver && <Text style={s.line}>Driver: {cs.driver}</Text>}
+          </>
+        ) : (
+          <Text style={s.line}>Pickup at: {cs.pickup_branch}</Text>
+        )}
+        <Text style={s.line}>Customer: {cs.customer}</Text>
+        <Text style={s.line}>
+          {cs.source}{cs.tags.length ? ` · ${cs.tags.join(", ")}` : ""}
+        </Text>
+        <Text style={s.line}>Printed: {order.created_at_local ?? ""}</Text>
+      </View>
+    );
+  }
+
   // ─── Packer slip ──────────────────────────────────────────────────────
   // What whoever packs the bag needs and nothing else: order type, queue
   // number, each product with its quantity, then the date and time.  No logo,

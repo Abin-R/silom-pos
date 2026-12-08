@@ -1,4 +1,8 @@
-"""The Shopster product ID: required, unique on sale, and the first match key.
+"""The Shopster product ID: required and unique on sale — no longer a match key.
+
+Since 2026-12-03 copies are matched by *name only* — unique per branch and
+renamed at every branch at once (test_product_name_identity).  The ID stays
+for Grab stock sync and production.  The history below is why it was added.
 
 Before 2026-11-11 every sync matched a branch's copy of a product by name
 alone.  On that day "0.4lb - Gems X'mas Tree Mini Cake" was renamed at BIO
@@ -18,11 +22,11 @@ from __future__ import annotations
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.urls import reverse
 
 from bravepos import catalog, sale_windows
-from bravepos.models import Branch, BranchSession, Product, ProductSaleWindow, Settings, Staff
+from bravepos.models import Branch, Product, ProductSaleWindow, Settings, Staff
 
 OLD = "0.4lb - Gems X’mas Tree Mini Cake"
 NEW = "0.4lb - Classic - Gems X’mas Tree Mini Cake"
@@ -91,7 +95,9 @@ class TheIncidentTests(ShopsterIdTestCase):
             row = Product.objects.get(branch=branch)
             self.assertEqual((row.name, row.barcode), (NEW, "40001"))
 
-    def test_quick_edit_changes_both_at_once_too(self):
+    def test_quick_edit_carries_a_new_id(self):
+        # Quick edit no longer renames (names are read-only there); a new ID
+        # still reaches the copies, found by name.
         self.client.post(
             reverse("backoffice:product_bulk_edit") + f"?branch={self.bio.id}",
             {"id": [str(self.here.id)], "barcode": ["40001"], "name": [NEW],
@@ -99,31 +105,29 @@ class TheIncidentTests(ShopsterIdTestCase):
              "price": ["650.00"], "cost": ["0"], "sync_all": "1"})
         for branch in (self.westgate, self.pinklao):
             row = Product.objects.get(branch=branch)
-            self.assertEqual((row.name, row.barcode), (NEW, "40001"))
+            self.assertEqual((row.name, row.barcode), (OLD, "40001"))
 
 
 class MatchingTests(ShopsterIdTestCase):
 
-    def test_the_id_wins_over_the_name(self):
-        live = self.make(self.westgate, name="Something else entirely")
-        self.make(self.westgate, name=OLD, barcode="11111")
+    # Since 2026-12-03 copies are matched by name only; the ID finds nothing.
+    def test_matching_is_by_name(self):
+        self.make(self.westgate, name="Something else entirely")
+        same_name = self.make(self.westgate, name=OLD, barcode="11111")
         source = self.make(self.bio)
         self.assertEqual(
-            catalog.find_product(self.westgate.products, [source.barcode], [source.name]),
-            live)
+            catalog.find_product(self.westgate.products, [source.name]), same_name)
 
-    def test_the_name_is_the_fallback_for_a_copy_with_no_id(self):
+    def test_the_id_does_not_find_a_copy_under_another_name(self):
+        self.make(self.westgate, name="Something else entirely")
+        source = self.make(self.bio)
+        self.assertIsNone(catalog.find_product(self.westgate.products, [source.name]))
+
+    def test_a_copy_with_no_id_is_found_by_name(self):
         blank = self.make(self.westgate, barcode="")
         source = self.make(self.bio)
         self.assertEqual(
-            catalog.find_product(self.westgate.products, [source.barcode], [source.name]),
-            blank)
-
-    def test_an_on_sale_row_is_preferred_to_a_removed_duplicate(self):
-        self.make(self.westgate, active=False)
-        live = self.make(self.westgate)
-        self.assertEqual(
-            catalog.find_product(self.westgate.products, ["39722"], []), live)
+            catalog.find_product(self.westgate.products, [source.name]), blank)
 
     def test_a_removed_duplicate_does_not_retire_the_live_product_elsewhere(self):
         """BIO HOUSE keeps an old removed copy under the same ID as its live
@@ -148,7 +152,9 @@ class MatchingTests(ShopsterIdTestCase):
         self.assertTrue(mine.active)
 
 
-class RequiredAndUniqueTests(ShopsterIdTestCase):
+class OptionalAndUniqueTests(ShopsterIdTestCase):
+    """The Shopster ID is optional — the name is the cross-branch key — but a
+    branch's on-sale products still cannot share one."""
 
     def new(self, branch=None, **overrides):
         branch = branch or self.bio
@@ -156,10 +162,16 @@ class RequiredAndUniqueTests(ShopsterIdTestCase):
             reverse("backoffice:product_new") + f"?branch={branch.id}",
             self.form(**overrides))
 
-    def test_the_product_form_requires_it(self):
+    def test_the_product_form_accepts_a_product_without_one(self):
         response = self.new(barcode="  ")
-        self.assertContains(response, "Shopster product ID is required.")
-        self.assertFalse(Product.objects.exists())
+        self.assertEqual(response.status_code, 302)
+        saved = Product.objects.get(branch=self.bio)
+        self.assertEqual(saved.barcode, "")
+
+    def test_two_products_without_one_can_both_be_on_sale(self):
+        self.make(self.bio, name="First cake", barcode="")
+        self.assertEqual(self.new(name="Second cake", barcode="").status_code, 302)
+        self.assertEqual(Product.objects.filter(branch=self.bio, active=True).count(), 2)
 
     def test_two_on_sale_products_in_a_branch_cannot_share_it(self):
         self.make(self.bio, name="Already here")
@@ -198,16 +210,18 @@ class RequiredAndUniqueTests(ShopsterIdTestCase):
         gone.refresh_from_db()
         self.assertFalse(gone.active)
 
-    def test_bulk_add_refuses_a_blank_id_and_a_repeat_within_the_batch(self):
+    def test_bulk_add_takes_a_blank_id_but_refuses_a_repeat_within_the_batch(self):
         response = self.client.post(
             reverse("backoffice:product_bulk_add") + f"?branch={self.bio.id}", {
                 "name": ["One", "Two", "Three"], "barcode": ["A1", "", "A1"],
                 "price": ["1", "1", "1"], "category": ["", "", ""], "unit": ["", "", ""],
             }, follow=True)
-        self.assertEqual(list(Product.objects.values_list("name", flat=True)), ["One"])
-        self.assertContains(response, "2 rows not added")
+        self.assertEqual(
+            sorted(Product.objects.filter(branch=self.bio).values_list("name", flat=True)),
+            ["One", "Two"])
+        self.assertContains(response, "1 row not added")
 
-    def test_quick_edit_refuses_a_blank_id_and_saves_the_other_rows(self):
+    def test_quick_edit_can_clear_an_id(self):
         a = self.make(self.bio, name="A", barcode="1")
         b = self.make(self.bio, name="B", barcode="2")
         self.client.post(
@@ -218,56 +232,16 @@ class RequiredAndUniqueTests(ShopsterIdTestCase):
             })
         a.refresh_from_db()
         b.refresh_from_db()
-        self.assertEqual((a.barcode, a.price), ("1", Decimal("650.00")))
+        self.assertEqual((a.barcode, a.price), ("", Decimal("5")))
         self.assertEqual(b.price, Decimal("6"))
 
 
 class ApiTests(ShopsterIdTestCase):
-    """The till and Shopster go through ``ProductSerializer``."""
+    """Shopster goes through ``ProductSerializer``."""
 
-    def setUp(self):
-        super().setUp()
-        staff = Staff.objects.create(
-            name="Till Admin", email="tilladmin@id.local", password_hash="x", role="admin")
-        staff.branches.add(self.bio)
-        session = BranchSession.objects.create(
-            token="sid0" * 9, branch=self.bio, staff=staff)
-        self.auth = {"HTTP_AUTHORIZATION": f"Bearer {session.token}"}
-
-    def till_create(self, **body):
-        return self.client.post("/api/products", {"name": "Till Cake", "price": 10, **body},
-                                content_type="application/json", **self.auth)
-
-    def test_an_installed_till_without_the_field_can_still_add(self):
-        self.assertEqual(self.till_create().status_code, 201)
-
-    @override_settings(TILL_REQUIRES_PRODUCT_BARCODE=True)
-    def test_once_switched_on_the_till_must_send_it(self):
-        response = self.till_create()
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("barcode", response.json())
-        self.assertEqual(self.till_create(barcode="T-1").status_code, 201)
-
-    def test_the_till_cannot_reuse_an_id_on_sale_in_its_branch(self):
-        self.make(self.bio)
-        self.assertEqual(self.till_create(barcode="39722").status_code, 400)
-
-    def test_an_old_till_edit_without_the_field_still_saves(self):
-        product = self.make(self.bio, barcode="")
-        response = self.client.put(
-            # The installed till's Edit product body: no ``barcode`` key.
-            f"/api/products/{product.id}",
-            {"name": "Till Cake", "price": 12, "cost": 0, "is_favorite": True,
-             "tax_type": "V", "image_url": "", "image_base64": ""},
-            content_type="application/json", **self.auth)
-        self.assertEqual(response.status_code, 200, response.content)
-
-    def test_an_edit_cannot_blank_it(self):
-        product = self.make(self.bio)
-        response = self.client.put(
-            f"/api/products/{product.id}", {"barcode": ""},
-            content_type="application/json", **self.auth)
-        self.assertEqual(response.status_code, 400)
+    # The till no longer adds or edits products (backoffice only since
+    # 2026-12-03), so its ID rules are covered by test_product_name_identity's
+    # till tests; only Shopster still creates through the serializer.
 
     def test_shopster_must_send_it_and_cannot_reuse_one(self):
         url = "/api/shopster/create-product/"

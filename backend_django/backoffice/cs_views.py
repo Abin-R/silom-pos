@@ -1,0 +1,489 @@
+"""JSON endpoints behind the backoffice's take-order page (CS orders).
+
+Every rule lives in ``bravepos.cs_orders``; these only parse, call and answer.
+A refusal is ``400 {"errors": [...]}`` worded for CS.  Signed-in backoffice
+users only; the limited roles (viewer, packer, …) are kept out by
+``ViewerAccessMiddleware`` like every other page they are not listed for.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import uuid
+from decimal import Decimal
+from urllib.parse import urlencode
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
+from django.db.models import Count, F, Q
+from django.http import Http404, HttpResponse, JsonResponse
+from django.conf import settings
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import require_GET, require_POST
+
+from bravepos import cs_orders, images
+from bravepos.gateways import get_shop_settings
+from bravepos.cs_orders import CsOrderError
+from bravepos.models import CsOrder, CsSlip, Driver
+
+
+def _refused(errors, status=400):
+    errors = errors.errors if isinstance(errors, CsOrderError) else errors
+    return JsonResponse({"errors": list(errors)}, status=status)
+
+
+def _body(request):
+    try:
+        data = json.loads(request.body.decode("utf-8") or "{}")
+    except ValueError:
+        raise CsOrderError("The request was not JSON.")
+    if not isinstance(data, dict):
+        raise CsOrderError("The request was not a JSON object.")
+    if data.get("delivery_at"):
+        when = parse_datetime(str(data["delivery_at"]))
+        if when is None:
+            raise CsOrderError("The delivery date and time could not be read.")
+        data["delivery_at"] = timezone.make_aware(when) if timezone.is_naive(when) else when
+    elif "delivery_at" in data:
+        data["delivery_at"] = None
+    for key in ("pickup_branch_id", "driver_id"):
+        if key in data and not data[key]:
+            data[key] = None
+    return data
+
+
+def _money(value):
+    return str(Decimal(value).quantize(Decimal("0.01")))
+
+
+def order_json(cs):
+    order = cs.order
+    return {
+        "id": str(cs.id), "reference": cs.reference, "status": cs.status,
+        "status_label": cs.get_status_display(),
+        "sale_number": order.order_number if order else "", "sale_history": cs.sale_history,
+        "customer_name": cs.customer_name, "phone": cs.phone,
+        "customer_id": str(cs.customer_id) if cs.customer_id else None,
+        "source": cs.source, "source_name": cs.source_name, "chat_url": cs.chat_url, "tags": cs.tags,
+        "items": cs.items,
+        "is_delivery": cs.is_delivery,
+        "pickup_branch_id": str(cs.pickup_branch_id) if cs.pickup_branch_id else None,
+        "delivery_at": timezone.localtime(cs.delivery_at).isoformat() if cs.delivery_at else None,
+        "address": cs.address, "address_info": cs.address_info,
+        "lat": str(cs.lat) if cs.lat is not None else None,
+        "lng": str(cs.lng) if cs.lng is not None else None,
+        "recipient_name": cs.recipient_name, "recipient_phone": cs.recipient_phone,
+        "vehicle": cs.vehicle,
+        "delivery_quote": _money(cs.delivery_quote) if cs.delivery_quote is not None else None,
+        "delivery_fee": _money(cs.delivery_fee),
+        "driver_id": str(cs.driver_id) if cs.driver_id else None,
+        "driver_name": cs.driver.name if cs.driver_id else "",
+        "extra_discount": _money(cs.extra_discount), "extra_discount_reason": cs.extra_discount_reason,
+        "extra_charge": _money(cs.extra_charge), "extra_charge_reason": cs.extra_charge_reason,
+        "crm_reward": cs.crm_reward, "reward_discount": _money(cs.reward_discount),
+        "goods_total": _money(cs.goods_total), "total": _money(cs.total),
+        "paid_amount": _money(cs.paid_amount), "outstanding": _money(cs.outstanding),
+        "payment_method": cs.payment_method, "beam_links": cs.beam_links,
+        "slips": [{"id": str(s.id), "url": f"/backoffice/cs/api/orders/{cs.id}/slips/{s.id}.jpg",
+                   "by": s.uploaded_by_name} for s in cs.slips.all()] if cs.pk else [],
+        "customer_note": cs.customer_note, "internal_note": cs.internal_note,
+        "tax_invoice": cs.tax_invoice,
+        "needs_reprint": cs.needs_reprint,
+        "shopster_order_id": cs.shopster_order_id,
+        "sale_elsewhere": cs_orders.sale_elsewhere(cs),
+        "printed_at": timezone.localtime(cs.printed_at).isoformat() if cs.printed_at else None,
+        "placing_errors": cs_orders.placing_errors(cs) if cs.status == "draft" else [],
+        "summary": {"th": cs_orders.summary(cs, "th"), "en": cs_orders.summary(cs, "en")},
+        "created_by": cs.created_by_name, "updated_by": cs.updated_by_name,
+    }
+
+
+def _order(order_id):
+    return get_object_or_404(CsOrder.objects.select_related("order", "pickup_branch"), pk=order_id)
+
+
+@login_required
+@require_GET
+def customer_lookup(request):
+    try:
+        return JsonResponse(cs_orders.lookup_customer(request.GET.get("phone", "")))
+    except CsOrderError as exc:
+        return _refused(exc)
+
+
+@login_required
+@require_POST
+def delivery_quote(request):
+    try:
+        data = _body(request)
+        result = cs_orders.delivery_quote(data.get("lat"), data.get("lng"), data.get("vehicle", "bike"))
+    except CsOrderError as exc:
+        return _refused(exc)
+    return JsonResponse({"quote": _money(result["quote"]), "fee": _money(result["fee"])})
+
+
+@login_required
+@require_POST
+def order_create(request):
+    try:
+        cs = cs_orders.save_draft(_body(request), request.user)
+    except CsOrderError as exc:
+        return _refused(exc)
+    return JsonResponse(order_json(cs), status=201)
+
+
+@login_required
+def order_detail(request, order_id):
+    """GET: the order, after asking Beam about any open link.  POST: save it —
+    a draft is saved as it is; a placed order is edited (sale re-rung)."""
+    cs = _order(order_id)
+    if request.method == "GET":
+        if any(l.get("status") == "active" for l in cs.beam_links or []):
+            cs = cs_orders.sync_beam_links(cs, request.user)
+        return JsonResponse(order_json(cs))
+    if request.method != "POST":
+        return HttpResponse(status=405)
+    try:
+        data = _body(request)
+        if cs.status == "draft":
+            cs = cs_orders.save_draft(data, request.user, cs=cs)
+        else:
+            cs = cs_orders.edit_placed(cs, data, request.user)
+    except CsOrderError as exc:
+        return _refused(exc)
+    return JsonResponse(order_json(cs))
+
+
+def _action(fn):
+    @login_required
+    @require_POST
+    def view(request, order_id):
+        try:
+            cs = fn(_order(order_id), request.user)
+        except CsOrderError as exc:
+            return _refused(exc)
+        return JsonResponse(order_json(CsOrder.objects.get(pk=cs.pk)))
+    return view
+
+
+order_place = _action(cs_orders.place)
+order_cancel = _action(cs_orders.cancel)
+order_fulfil = _action(cs_orders.fulfil)
+order_reprint = _action(cs_orders.request_reprint)
+
+
+@login_required
+@require_GET
+def order_tax_invoice(request, order_id):
+    """The order's A4 tax invoice as a PDF (bravepos.tax_invoice), to send the
+    customer.  It bills the order's sale, so it exists once the order is placed."""
+    from bravepos import tax_invoice
+    cs = _order(order_id)
+    if cs_orders.sale_elsewhere(cs):
+        return HttpResponse(f"{cs.reference} was paid and invoiced in Shopster before the switch; "
+                            f"its tax invoice comes from there.", status=400, content_type="text/plain")
+    try:
+        data = tax_invoice.invoice_data(cs)
+    except tax_invoice.NoInvoice as exc:
+        return HttpResponse(str(exc), status=400, content_type="text/plain; charset=utf-8")
+    response = HttpResponse(tax_invoice.render(data), content_type="application/pdf")
+    response["Content-Disposition"] = f'inline; filename="tax-invoice-{data["invoice"]["number"]}.pdf"'
+    return response
+
+
+@login_required
+@require_POST
+def order_beam_link(request, order_id):
+    cs = _order(order_id)
+    try:
+        link = cs_orders.create_beam_link(cs, request.user)
+    except CsOrderError as exc:
+        return _refused(exc)
+    return JsonResponse({"link": link, "order": order_json(CsOrder.objects.get(pk=cs.pk))})
+
+
+@login_required
+@require_POST
+def order_slip_upload(request, order_id):
+    cs = _order(order_id)
+    upload = request.FILES.get("slip")
+    if upload is None:
+        return _refused(["Choose a slip photo."])
+    try:
+        cs_orders.add_slip(cs, upload, request.user)
+    except images.InvalidImage:
+        return _refused([f"{upload.name} is not an image."])
+    return JsonResponse(order_json(cs))
+
+
+@login_required
+@require_GET
+def order_slip_image(request, order_id, slip_id):
+    slip = CsSlip.objects.filter(pk=slip_id, cs_order_id=order_id).first()
+    if slip is None:
+        raise Http404
+    response = HttpResponse(bytes(slip.data), content_type="image/jpeg")
+    response["Cache-Control"] = "private, max-age=3600"
+    return response
+
+
+def _product_image(product):
+    """The product's photo: a hosted URL as it is, or a photo stored in the
+    row (a data URI) through the backoffice's own image endpoint, cached by
+    content hash — the same way the catalogue shows them."""
+    raw = product.image_url or product.image_base64 or ""
+    if raw.startswith("http"):
+        return raw
+    if images.is_data_uri(raw):
+        return reverse("backoffice:product_image", args=[product.id]) + "?v=" + images.digest(raw)
+    return ""
+
+
+@login_required
+@require_GET
+def options(request):
+    """What the page's pickers offer: sources, tags, payment methods, drivers,
+    pickup branches, and the CS branch's products and add-ons."""
+    from bravepos.models import AddOnCategory, Branch, Product
+    try:
+        branch = cs_orders.cs_branch()
+    except CsOrderError as exc:
+        return _refused(exc)
+    products = (Product.objects.filter(branch=branch, active=True)
+                .select_related("category").order_by("category__order", "sort_order", "name"))
+    categories = (AddOnCategory.objects.filter(branch=branch, active=True)
+                  .prefetch_related("add_ons", "products").order_by("order", "name"))
+    shop = get_shop_settings()
+    return JsonResponse({
+        # For the page's live totals; the server's price() uses the same two.
+        "tax_percent": str(shop.tax_percent or 0),
+        "card_fee_percent": str(shop.beam_card_fee_percent or 0),
+        # Tags that set the source / mean cash, and the Staff Only discounts
+        # (cs_orders.TAG_SOURCES / CASH_TAGS / STAFF_DISCOUNTS).
+        "tag_sources": [list(pair) for pair in cs_orders.TAG_SOURCES],
+        "cash_tags": sorted(cs_orders.CASH_TAGS),
+        "staff_discounts": [{"label": l, "percent": p} for l, p in cs_orders.STAFF_DISCOUNTS],
+        "branch": {"id": str(branch.id), "name": branch.name},
+        "sources": [{"code": c, "label": l, "needs_chat_link": n} for c, (l, n) in cs_orders.SOURCES.items()],
+        "tags": [{"code": c, "label": l} for c, l in cs_orders.TAGS.items()],
+        "payment_methods": [{"code": c, "label": l} for c, l in CsOrder.PAYMENT_CHOICES],
+        "drivers": [{"id": str(d.id), "name": d.name} for d in Driver.objects.filter(active=True)],
+        "pickup_branches": [{"id": str(b.id), "name": b.name}
+                            for b in Branch.objects.filter(active=True, is_cs=False).order_by("name")],
+        "products": [{"id": str(p.id), "name": p.name, "name_th": p.name_th, "price": str(p.price),
+                      "category": p.category.name if p.category_id else "",
+                      "image": _product_image(p)}
+                     for p in products],
+        "add_on_categories": [{
+            "id": str(c.id), "name": c.name, "min": c.min_select, "max": c.max_select,
+            "add_ons": [{"id": str(a.id), "name": a.name, "price": str(a.price)}
+                        for a in c.add_ons.all() if a.active],
+            "product_ids": [str(p.id) for p in c.products.all()],
+        } for c in categories],
+    })
+
+
+@login_required
+@require_GET
+def take_order_page(request, order_id=None):
+    """The take-order page.  Everything on it talks to the JSON API above."""
+    if order_id is not None:
+        _order(order_id)  # a wrong id is a 404 here, not a blank page
+    return render(request, "backoffice/cs_take_order.html", {
+        "active": "cs_take_order",
+        # No branch picker or date range: this page is the CS branch's, today.
+        "hide_branch": True, "hide_dates": True,
+        "order_id": str(order_id) if order_id else "",
+        # The time field's list: whole hours, 24 h.  Other times are typed.
+        "hours": [f"{h:02d}:00" for h in range(24)],
+        "maps_key": getattr(settings, "GOOGLE_MAPS_BROWSER_KEY", ""),
+    })
+
+
+# ── Orders list and drivers (server-rendered pages) ─────────────────────────
+LIST_STATUSES = (
+    ("open", "Open", ("draft", "placed")),
+    ("draft", "Draft", ("draft",)),
+    ("placed", "Placed", ("placed",)),
+    ("fulfilled", "Fulfilled", ("fulfilled",)),
+    ("cancelled", "Cancelled", ("cancelled",)),
+    ("all", "All", None),
+)
+LIST_PAGE_SIZE = 100
+LIST_DEFAULT_DAYS = 7
+
+
+def _date_param(value, default):
+    try:
+        return datetime.date.fromisoformat(value) if value else default
+    except ValueError:
+        return default
+
+
+def _items_line(items):
+    return ", ".join(f"{it.get('qty', 1)}× {it.get('name', '')}" for it in items or [])
+
+
+@login_required
+@require_GET
+def orders_page(request):
+    """Every CS order by when it goes out, soonest first.  A search looks
+    across all dates.  Status changes happen on the order itself; the only
+    thing done to several at once is giving them a driver."""
+    today = timezone.localdate()
+    dfrom = _date_param(request.GET.get("from"), today)
+    dto = _date_param(request.GET.get("to"), today + datetime.timedelta(days=LIST_DEFAULT_DAYS - 1))
+    if dto < dfrom:
+        dfrom, dto = dto, dfrom
+    query = (request.GET.get("q") or "").strip()
+    status = request.GET.get("status") or "open"
+    if status not in {key for key, _, _ in LIST_STATUSES}:
+        status = "open"
+    kind = request.GET.get("kind") or ""
+    driver_param = request.GET.get("driver") or ""
+
+    qs = CsOrder.objects.select_related("order", "pickup_branch", "driver")
+    if query:
+        # Phones are stored as +66…: "0812345678" is found as "812345678".
+        digits = "".join(ch for ch in query if ch.isdigit()).lstrip("0")
+        match = (Q(reference__icontains=query) | Q(customer_name__icontains=query)
+                 | Q(recipient_name__icontains=query) | Q(address__icontains=query)
+                 | Q(order__order_number__icontains=query))
+        if len(digits) >= 4:
+            match |= Q(phone__contains=digits) | Q(recipient_phone__contains=digits)
+        qs = qs.filter(match)
+    else:
+        start = timezone.make_aware(datetime.datetime.combine(dfrom, datetime.time.min))
+        end = timezone.make_aware(datetime.datetime.combine(dto + datetime.timedelta(days=1), datetime.time.min))
+        # A draft with no time yet is still work to do, so it shows at the top.
+        qs = qs.filter(Q(delivery_at__gte=start, delivery_at__lt=end)
+                       | Q(delivery_at__isnull=True, status="draft"))
+    if kind == "delivery":
+        qs = qs.filter(is_delivery=True)
+    elif kind == "pickup":
+        qs = qs.filter(is_delivery=False)
+    if driver_param == "none":
+        qs = qs.filter(is_delivery=True, driver__isnull=True)
+    elif driver_param:
+        qs = qs.filter(driver_id=driver_param) if _is_uuid(driver_param) else qs.none()
+
+    counts = qs.aggregate(**{key: Count("id", filter=Q(status__in=wanted)) if wanted else Count("id")
+                             for key, _, wanted in LIST_STATUSES})
+    wanted = dict((key, w) for key, _, w in LIST_STATUSES)[status]
+    if wanted:
+        qs = qs.filter(status__in=wanted)
+    qs = qs.order_by(F("delivery_at").asc(nulls_first=True), "reference")
+
+    page_obj = Paginator(qs, LIST_PAGE_SIZE).get_page(request.GET.get("page"))
+    rows = [{"cs": cs, "items_line": _items_line(cs.items),
+             "day": timezone.localtime(cs.delivery_at).date() if cs.delivery_at else None,
+             "source_label": cs_orders.SOURCES.get(cs.source, (cs.source,))[0]}
+            for cs in page_obj]
+    keep = {k: v for k, v in {"q": query, "status": status, "kind": kind, "driver": driver_param,
+                              "from": request.GET.get("from"), "to": request.GET.get("to")}.items() if v}
+    return render(request, "backoffice/cs_orders.html", {
+        "active": "cs_orders", "hide_branch": True, "hide_dates": bool(query),
+        "date_from": dfrom.isoformat(), "date_to": dto.isoformat(), "today": today,
+        "query": query, "status": status, "kind": kind, "driver_param": driver_param,
+        "statuses": [(key, label, counts[key]) for key, label, _ in LIST_STATUSES],
+        "rows": rows, "page_obj": page_obj, "paginator": page_obj.paginator,
+        "qs": urlencode(keep), "back": request.get_full_path(),
+        "drivers": Driver.objects.filter(active=True),
+        "all_drivers": Driver.objects.all(),
+    })
+
+
+def _is_uuid(value):
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+def _safe_back(request, fallback):
+    back = request.POST.get("back") or ""
+    if back and url_has_allowed_host_and_scheme(back, allowed_hosts={request.get_host()}):
+        return back
+    return reverse(fallback)
+
+
+@login_required
+@require_POST
+def orders_assign_driver(request):
+    ids = [i for i in request.POST.getlist("order") if _is_uuid(i)]
+    back = _safe_back(request, "backoffice:cs_orders")
+    if not ids:
+        messages.error(request, "Tick the orders to give a driver.")
+        return redirect(back)
+    driver_id = request.POST.get("driver") or ""
+    driver = None
+    if driver_id:
+        driver = Driver.objects.filter(pk=driver_id).first() if _is_uuid(driver_id) else None
+        if driver is None:
+            messages.error(request, "That driver no longer exists.")
+            return redirect(back)
+    try:
+        assigned, skipped = cs_orders.assign_driver(ids, driver, request.user)
+    except CsOrderError as exc:
+        messages.error(request, " ".join(exc.errors))
+        return redirect(back)
+    if assigned:
+        who = driver.name if driver else "no driver"
+        messages.success(request, f"{len(assigned)} order{'s' if len(assigned) != 1 else ''} now with {who}: "
+                                  f"{', '.join(assigned)}.")
+    if skipped:
+        messages.warning(request, "Not changed: " + "; ".join(skipped) + ".")
+    return redirect(back)
+
+
+@login_required
+@require_GET
+def drivers_page(request):
+    today = timezone.localdate()
+    start = timezone.make_aware(datetime.datetime.combine(today, datetime.time.min))
+    drivers = Driver.objects.annotate(
+        upcoming=Count("cs_orders", filter=Q(cs_orders__status__in=("draft", "placed"),
+                                             cs_orders__delivery_at__gte=start)))
+    return render(request, "backoffice/cs_drivers.html", {
+        "active": "cs_drivers", "hide_branch": True, "hide_dates": True, "drivers": drivers,
+    })
+
+
+def _driver_form(request, driver, mode):
+    errors = []
+    if request.method == "POST":
+        driver.name = (request.POST.get("name") or "").strip()
+        driver.phone = (request.POST.get("phone") or "").strip()
+        driver.active = bool(request.POST.get("active"))
+        try:
+            driver.sort_order = int(request.POST.get("sort_order") or 0)
+        except ValueError:
+            errors.append("The order must be a whole number.")
+        if not driver.name:
+            errors.append("The driver needs a name.")
+        elif Driver.objects.filter(name__iexact=driver.name).exclude(pk=driver.pk).exists():
+            errors.append(f"There is already a driver called {driver.name}.")
+        if not errors:
+            driver.save()
+            messages.success(request, f"{driver.name} saved.")
+            return redirect("backoffice:cs_drivers")
+    return render(request, "backoffice/cs_driver_form.html", {
+        "active": "cs_drivers", "hide_branch": True, "hide_dates": True,
+        "driver": driver, "mode": mode, "errors": errors,
+    })
+
+
+@login_required
+def driver_new(request):
+    return _driver_form(request, Driver(), "new")
+
+
+@login_required
+def driver_edit(request, driver_id):
+    return _driver_form(request, get_object_or_404(Driver, pk=driver_id), "edit")
