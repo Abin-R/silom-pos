@@ -451,7 +451,9 @@ class Branch(models.Model):
     # The customer-service team's branch ("Biohouse CS team"): orders keyed in
     # the backoffice's take-order page are rung up here (see ``CsOrder``).  A
     # branch like any other — its products, stock, PEAK consolidation and CRM
-    # shop are its own — except that it has no till.  Ticked on the edit page.
+    # shop are its own — except that its till is read-only: one tablet prints
+    # the CS kitchen slips and may change nothing (see
+    # bravepos_api.middleware.CsTillReadOnlyMiddleware).  Ticked on the edit page.
     is_cs = models.BooleanField("CS team branch", default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True, null=True)

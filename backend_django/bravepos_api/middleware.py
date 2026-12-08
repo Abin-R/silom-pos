@@ -81,3 +81,68 @@ class SlashTolerantMiddleware:
         path = request.path[:-1] if had_slash else request.path + "/"
         query = request.META.get("QUERY_STRING", "")
         return escape_uri_path(path) + (f"?{iri_to_uri(query)}" if query else "")
+
+
+# ─── The CS team branch's till is read-only ──────────────────────────────────
+
+#: Till API routes a read-only tablet may still POST/PUT to, relative to
+#: ``/api/`` and without a trailing slash: signing in and out, printing, and
+#: POSTs that only read (suggestions, the CRM member lookup and viewer link).
+_READ_ONLY_ALLOWED = frozenset({
+    "auth/login", "auth/pin-login", "auth/logout", "auth/switch-branch",
+    "auth/verify-pin", "print-test", "suggestions", "crm/member", "crm/viewer-link",
+})
+_READ_ONLY_ALLOWED_PREFIXES = ("print-receipt/",)
+
+
+class CsTillReadOnlyMiddleware:
+    """Refuse every till write from a tablet signed in to the CS team branch.
+
+    The CS branch (``Branch.is_cs``) keeps one tablet whose job is printing the
+    CS kitchen slips.  Everything that branch sells is rung up by the backoffice
+    (``cs_orders``), never through the till API, so the tablet itself has no
+    reason to change anything — and staff tapping around on it must not.
+
+    Default-deny: any non-GET ``/api/`` request carrying the bearer token of an
+    is_cs session gets a 403 ``read_only_branch``, unless the route is in
+    ``_READ_ONLY_ALLOWED``.  A new endpoint is covered without anyone
+    remembering to add it here.  GETs pass, including the ones that write as a
+    side effect: ``cs-slips/pending`` claims the slips it hands out, and that is
+    the tablet's whole purpose.  Callers with an API key instead of a till
+    session (Grab, the TikTok import) carry no bearer token and pass untouched;
+    an unknown or expired token passes too, and the view answers its own 401.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        refused = self._refusal(request)
+        return refused if refused is not None else self.get_response(request)
+
+    @staticmethod
+    def _refusal(request):
+        if request.method in _SAFE_METHODS or not request.path_info.startswith("/api/"):
+            return None
+        route = request.path_info[len("/api/"):].rstrip("/")
+        if route in _READ_ONLY_ALLOWED or route.startswith(_READ_ONLY_ALLOWED_PREFIXES):
+            return None
+        auth = request.headers.get("Authorization", "")
+        if not auth.lower().startswith("bearer "):
+            return None
+        token = auth[7:].strip()
+        if not token:
+            return None
+        from bravepos.models import BranchSession
+
+        row = (BranchSession.objects.filter(token=token, branch__is_cs=True)
+               .values_list("branch__name", flat=True).first())
+        if row is None:
+            return None
+        from django.http import JsonResponse
+
+        return JsonResponse({
+            "detail": (f"This tablet is read-only: {row} is the CS team branch. "
+                       "Make changes in the backoffice."),
+            "code": "read_only_branch",
+        }, status=403)

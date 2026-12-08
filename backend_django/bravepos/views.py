@@ -127,6 +127,13 @@ def require_admin(view):
     return wrapped
 
 
+def _branch_payload(branch):
+    """The branch as the sign-in answers describe it to the till.  ``is_cs``
+    tells the app it is on the CS team branch, whose till is read-only (see
+    ``bravepos_api.middleware.CsTillReadOnlyMiddleware``)."""
+    return {'id': str(branch.id), 'name': branch.name, 'is_cs': branch.is_cs}
+
+
 def perm_denied(staff, key):
     """403 if ``staff`` lacks till permission ``key`` (see bravepos.permissions),
     else None. ``code`` lets the till tell this apart from other 403s."""
@@ -316,10 +323,7 @@ def auth_login(request):
             'role': staff.role,
             'permissions': staff.effective_permissions(),
         },
-        'branch': {
-            'id': str(branch.id),
-            'name': branch.name,
-        },
+        'branch': _branch_payload(branch),
         # legacy shape so older frontend code keeps working
         'role': staff.role,
         'name': staff.name,
@@ -356,7 +360,7 @@ def auth_switch_branch(request):
             'staff': {'id': str(sess.staff.id), 'email': sess.staff.email,
                       'name': sess.staff.name, 'role': sess.staff.role,
                       'permissions': sess.staff.effective_permissions()},
-            'branch': {'id': str(branch.id), 'name': branch.name},
+            'branch': _branch_payload(branch),
         })
 
     staff = sess.staff
@@ -372,7 +376,7 @@ def auth_switch_branch(request):
         'staff': {'id': str(staff.id), 'email': staff.email,
                   'name': staff.name, 'role': staff.role,
                   'permissions': staff.effective_permissions()},
-        'branch': {'id': str(branch.id), 'name': branch.name},
+        'branch': _branch_payload(branch),
     })
 
 
@@ -412,10 +416,7 @@ def auth_me(request):
             'role': sess.staff.role,
             'permissions': sess.staff.effective_permissions(),
         },
-        'branch': {
-            'id': str(sess.branch.id),
-            'name': sess.branch.name,
-        },
+        'branch': _branch_payload(sess.branch),
     })
 
 
@@ -505,7 +506,7 @@ def auth_pin_login(request):
             'role': staff.role,
             'permissions': staff.effective_permissions(),
         },
-        'branch': {'id': str(branch.id), 'name': branch.name},
+        'branch': _branch_payload(branch),
         'role': staff.role,
         'name': staff.name,
     })

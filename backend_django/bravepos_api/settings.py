@@ -132,6 +132,9 @@ MIDDLEWARE = [
     # both directions and without dropping a POST body — the job APPEND_SLASH
     # below only half does. See bravepos_api/middleware.py.
     'bravepos_api.middleware.SlashTolerantMiddleware',
+    # A tablet signed in to the CS team branch (Branch.is_cs) may read and
+    # print but not change anything. See bravepos_api/middleware.py.
+    'bravepos_api.middleware.CsTillReadOnlyMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     # Custom Staff-aware auth middleware. Django's default
     # AuthenticationMiddleware hydrates request.user by int-coercing the
