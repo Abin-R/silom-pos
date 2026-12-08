@@ -15,7 +15,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from bravepos import cs_orders
-from bravepos.models import BranchSession, CsOrder, Driver, Staff
+from bravepos.models import AddOnCategory, BranchSession, CsOrder, Driver, Staff
 from bravepos.tests.test_cs_orders import CsOrderTestCase
 from bravepos.tests.test_user_management_and_audit import sign_in
 
@@ -53,6 +53,46 @@ class DueTests(SlipTestCase):
         self.assertIn("Nok", slip["recipient"])
         self.assertEqual(slip["customer_note"], "Write 'Happy birthday Nok'")
         self.assertTrue(slip["when"])
+
+    def test_the_slip_prints_in_shopsters_layout(self):
+        # The kitchen's slip of years (instamator get_data_for_print + the POS
+        # app's PrintOrders), kept as it was (owner, 2026-12-08).
+        group = AddOnCategory.objects.create(branch=self.cs, name="Sign")
+        group.add_ons.add(self.sign)
+        group.products.add(self.cake)
+        when = timezone.make_aware(datetime.datetime.combine(
+            timezone.localdate() + datetime.timedelta(days=1), datetime.time(14, 0)))
+        self.placed(when, customer_note="Happy birthday Nok", internal_note="Call first",
+                    recipient_name="Nok", recipient_phone="0899999999")
+        day = timezone.localtime(when).strftime("%d/%m/%Y")
+        self.assertEqual(self.claim(now=when - datetime.timedelta(hours=1))[0]["lines"], [
+            "(LINE) #CS000001",
+            "Buyer Name: Khun Ploy", "Buyer Tel: 0812345678",
+            "Recipient Name: Nok", "Recipient Phone: 0899999999",
+            "Address: 1 Silom Rd",
+            "------------------------", "",
+            "Nok",
+            "(LINE) #CS000001",
+            "Billing Name: Khun Ploy", "Billing Tel: 0812345678",
+            f"Delivery at: {day}, 14:00",
+            "Recipient Name: Nok", "Recipient Phone: 0899999999",
+            "Address: 1 Silom Rd",
+            "Items:",
+            "\u2022 1x - Forest Fairy Cake", "  --- Sign: Congrats sign",
+            "\u2022 2x - Red Velvet Cookie",
+            "", "TOTAL PRODUCTS: 3", "",
+            "Comments:Happy birthday Nok",
+            "************************", "************************", "Call first",
+            "========================",
+        ])
+
+    def test_a_pickup_edit_and_a_cancel_are_marked_as_shopster_marked_them(self):
+        cs = self.placed(is_delivery=False, pickup_branch_id=str(self.bio.id))
+        lines = cs_orders.slip_lines(cs, "reprint")
+        self.assertEqual(lines[:3], ["(LINE) #CS000001", "(PickUp)", "((Edited))"])
+        self.assertFalse(any(l.startswith("Address:") for l in lines))
+        self.assertIn("PickUp at", next(l for l in lines if l.startswith("PickUp at")))
+        self.assertEqual(cs_orders.slip_lines(cs, "cancelled")[0], "(Cancelled) (LINE) #CS000001")
 
     def test_an_order_further_out_waits_until_48_hours_before(self):
         cs = self.placed(hours(72))

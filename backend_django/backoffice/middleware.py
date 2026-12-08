@@ -185,7 +185,7 @@ CS_WRITE_URL_NAMES = frozenset({
     "cs_take_order", "cs_take_order_edit", "cs_orders_assign_driver",
     "cs_driver_new", "cs_driver_edit",
     "cs_delivery_quote", "cs_order_create", "cs_order_detail", "cs_order_place",
-    "cs_order_cancel", "cs_order_fulfil", "cs_order_beam_link", "cs_order_slip_upload",
+    "cs_order_cancel", "cs_order_fulfil", "cs_order_beam_link", "cs_order_slip_upload", "cs_order_reference_remove",
     "cs_order_reprint",
 })
 CS_URL_NAMES = CS_WRITE_URL_NAMES | frozenset({

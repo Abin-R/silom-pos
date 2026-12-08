@@ -33,7 +33,7 @@ from django.utils import timezone
 
 from . import customers
 from .gateways import BEAM_CARD_METHOD, BEAM_QR_METHOD, compute_order_charges, get_shop_settings
-from .models import AddOn, Branch, CsOrder, CsSlip, Customer, Order, Product, Staff
+from .models import AddOn, AddOnCategory, Branch, CsOrder, CsSlip, Customer, Order, Product, Staff
 from .orders import create_order_from_items, return_bill_stock
 from .peak import flag_branch_day_for_reissue
 
@@ -110,11 +110,51 @@ def _money(value, field="amount") -> Decimal:
     return amount
 
 
-def normalize_items(branch, raw_items):
+def _line_key(product_id, name, add_ons):
+    """What makes two cart lines the same line: the product (or, for a line
+    imported from Shopster with no product here, its name) and its add-ons."""
+    return (str(product_id) if product_id else "name:" + (name or ""),
+            tuple(sorted(str(a.get("add_on_id")) if a.get("add_on_id") else "name:" + (a.get("name") or "")
+                         for a in add_ons or [] if isinstance(a, dict))))
+
+
+def normalize_items(branch, raw_items, previous=None):
     """The cart as the server prices it: only this branch's products and
-    add-ons, at this branch's prices, whole quantities of at least one."""
+    add-ons, at this branch's prices, whole quantities of at least one.
+
+    A line already on the order (``previous``) keeps the price it was sold at
+    and its add-ons as they are; only its quantity follows the page.  Saving a
+    paid order must not re-price it at today's prices, and a line imported
+    from Shopster (a variant option, a product not sold here) stays intact.
+    Shopster kept the cart's prices the same way."""
     if not isinstance(raw_items, list):
         raise CsOrderError("Items must be a list.")
+    kept = {}
+    for line in previous or []:
+        kept.setdefault(_line_key(line.get("product_id"), line.get("name"), line.get("add_ons")), []).append(line)
+    plan, fresh = [], []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        same = kept.get(_line_key(it.get("product_id"), it.get("name"), it.get("add_ons")))
+        if same:
+            line = dict(same.pop(0))
+            try:
+                qty = int(it.get("qty", 1))
+            except (TypeError, ValueError):
+                qty = 0
+            if qty < 1:
+                raise CsOrderError(f"{line.get('name') or 'A product'}: quantity must be at least 1.")
+            line["qty"] = qty
+            plan.append(line)
+        elif it.get("product_id"):
+            fresh.append(it)
+            plan.append(None)
+    priced = iter(_price_new_lines(branch, fresh))
+    return [line if line is not None else next(priced) for line in plan]
+
+
+def _price_new_lines(branch, raw_items):
     wanted = [it for it in raw_items if isinstance(it, dict) and it.get("product_id")]
     products = {str(p.id): p for p in Product.objects.filter(
         branch=branch, id__in=[str(it["product_id"]) for it in wanted])}
@@ -183,12 +223,28 @@ def reward_discount_for(reward, gross):
     return max(min(off, gross), ZERO).quantize(Decimal("0.01"))
 
 
+def _below_reward_minimum(cs):
+    """A reward whose minimum order the products don't reach takes nothing off
+    (Shopster refused it); placing says so until it is taken off."""
+    reward = cs.crm_reward if isinstance(cs.crm_reward, dict) else None
+    if not reward or reward.get("min_order_amount") in (None, ""):
+        return False
+    try:
+        return items_subtotal(cs.items) < Decimal(str(reward["min_order_amount"]))
+    except InvalidOperation:
+        return False
+
+
 def price(cs):
     """Work out and store ``goods_total`` and ``total`` from the cart, the
     delivery fee, the extra charge and the discounts.  A Beam card payment adds
     the card fee the till adds, so the total is what the customer pays."""
     gross = items_subtotal(cs.items) + cs.delivery_fee + cs.extra_charge
-    cs.reward_discount = reward_discount_for(cs.crm_reward, gross)
+    # As Shopster did: a reward is worked out on the products and charges after
+    # the typed discount, never on the delivery fee.
+    reward_base = max(items_subtotal(cs.items) + cs.extra_charge - cs.extra_discount, ZERO)
+    cs.reward_discount = (ZERO if _below_reward_minimum(cs) else
+                          min(reward_discount_for(cs.crm_reward, reward_base), max(gross - cs.extra_discount, ZERO)))
     discount = min(cs.extra_discount + cs.reward_discount, gross)
     cs.goods_total = gross - discount
     settings = get_shop_settings()
@@ -243,7 +299,11 @@ def _apply(cs, data):
     if errors:
         raise CsOrderError(errors)
     if "items" in data:
-        cs.items = normalize_items(cs.branch, data["items"])
+        cs.items = normalize_items(cs.branch, data["items"], previous=cs.items)
+    if not cs.is_delivery:
+        # A pickup has no delivery: no fee, no Lalamove quote, no driver
+        # (Shopster's page zeroed the fee on switching to pickup).
+        cs.delivery_fee, cs.delivery_quote, cs.driver_id = ZERO, None, None
     # An order imported from Shopster keeps the source it was billed under
     # unless CS changes its tags: an address edit must not move it.
     if cs.shopster_order_id is None or set(cs.tags or ()) != tags_before:
@@ -313,7 +373,7 @@ def placing_errors(cs):
     # A marketplace order was paid to the marketplace, and one imported from
     # Shopster was paid before the switch (its slip is in Shopster).
     if (cs.payment_method == "transfer" and not (cs.channel_order_id or cs.shopster_order_id)
-            and not (cs.pk and cs.slips.exists())):
+            and not (cs.pk and cs.slips.filter(kind="payment").exists())):
         errors.append("A transfer needs its payment slip.")
     return errors
 
@@ -355,7 +415,7 @@ def save_draft(data, staff, cs=None):
         cs.updated_by_name = name
         if cs.reference:
             cs.save()
-            return cs
+            return retire_stale_links(cs)
         for _ in range(REFERENCE_RETRIES):
             cs.reference = _next_reference()
             try:
@@ -507,7 +567,14 @@ def place(cs, staff, *, gateway_ids=None, paid=None):
         if cs.status != "draft":
             raise CsOrderError(f"{cs.reference} is already {cs.get_status_display().lower()}.")
         if cs.payment_method in BEAM and paid is None:
-            raise CsOrderError("A Beam order is placed when Beam confirms the payment.")
+            if cs.paid_amount <= 0 or cs.paid_amount < cs.total:
+                raise CsOrderError("A Beam order is placed when Beam confirms the payment.")
+            # Paid by Beam while it could not be placed (see record_beam_payment).
+            paid = cs.paid_amount
+        if cs.delivery_at is None:
+            # Shopster gave an order placed with no time "now", so it still
+            # reaches the kitchen slip and the lists.
+            cs.delivery_at = timezone.now()
         errors = placing_errors(cs)
         if errors:
             raise CsOrderError(errors)
@@ -520,6 +587,15 @@ def place(cs, staff, *, gateway_ids=None, paid=None):
         cs.save()
         _file_loyalty_on_commit(cs)
         return cs
+
+
+def _kitchen_snapshot(cs):
+    """What the kitchen slip is made of, as Shopster's ``take_order`` checked it
+    (name, address, phone, note, cart, time, recipient, location): only a
+    change here prints the slip again.  Pickup/delivery too, for "(PickUp)"."""
+    return (cs.customer_name, cs.address, cs.phone, cs.customer_note,
+            json.dumps(cs.items, sort_keys=True, default=str), cs.delivery_at,
+            cs.recipient_name, cs.recipient_phone, cs.pickup_branch_id, cs.is_delivery)
 
 
 def _sale_snapshot(cs):
@@ -587,6 +663,10 @@ def edit_placed(cs, data, staff):
     if probe.status != "placed":
         raise CsOrderError(f"Only a placed order is edited; {probe.reference} is "
                            f"{probe.get_status_display().lower()}.")
+    if (any(l.get("status") == "paid" for l in probe.beam_links or [])
+            and data.get("payment_method", probe.payment_method) != probe.payment_method):
+        raise CsOrderError(f"{probe.reference} was paid through Beam "
+                           f"({probe.get_payment_method_display()}); its payment method stays.")
     if sale_elsewhere(probe):
         before = _sale_snapshot(probe)
         _apply(probe, data)
@@ -600,12 +680,16 @@ def edit_placed(cs, data, staff):
         if cs.status != "placed":
             raise CsOrderError(f"Only a placed order is edited; {cs.reference} is "
                                f"{cs.get_status_display().lower()}.")
-        before = _sale_snapshot(cs)
+        before, kitchen_before = _sale_snapshot(cs), _kitchen_snapshot(cs)
         _apply(cs, data)
+        if cs.delivery_at is None:
+            cs.delivery_at = timezone.now()
+        # Only what the kitchen slip shows prints it again (Shopster's rule).
+        reprint = cs.needs_reprint or (cs.printed_at is not None and _kitchen_snapshot(cs) != kitchen_before)
         if sale_elsewhere(cs):
             # Only delivery details, driver or notes changed (a bill change
             # was taken over above): Shopster's bill still stands.
-            cs.needs_reprint = cs.printed_at is not None
+            cs.needs_reprint = reprint
             cs.updated_by_name = getattr(staff, "name", "") or cs.updated_by_name
             cs.save()
             return cs
@@ -624,10 +708,10 @@ def edit_placed(cs, data, staff):
                 cs.sale_history = list(cs.sale_history or []) + [old.order_number]
             cs.order = _ring_sale(cs, staff)
             _file_loyalty_on_commit(cs)
-        cs.needs_reprint = cs.printed_at is not None
+        cs.needs_reprint = reprint
         cs.updated_by_name = getattr(staff, "name", "") or cs.updated_by_name
         cs.save()
-        return cs
+    return retire_stale_links(cs)
 
 
 def assign_driver(order_ids, driver, staff):
@@ -671,23 +755,45 @@ def cancel(cs, staff):
     return _disable_open_links(cs)
 
 
-def _disable_open_links(cs):
-    """Switch off every Beam link still open on ``cs``.  One Beam will not
-    switch off is noted on the link ("disable_failed") and logged, so CS can
-    tell the customer not to pay it."""
+def _stale_link(cs, link):
+    """An open link that no longer asks for what the order owes, or no longer
+    in the way it is paid: paying it would part-pay, overpay, or pay twice."""
+    if cs.status not in ("draft", "placed") or cs.payment_method not in BEAM:
+        return True
+    if link.get("method") and link["method"] != cs.payment_method:
+        return True
+    try:
+        return Decimal(str(link.get("amount"))) != cs.outstanding
+    except (InvalidOperation, TypeError):
+        return True
+
+
+def retire_stale_links(cs):
+    """After a save: switch off the open links `_stale_link` finds, so only a
+    link for the current amount can be paid (Shopster replaced its links when
+    the total or the card/QR choice changed).  CS makes a new one."""
+    if any(l.get("status") == "active" and _stale_link(cs, l) for l in cs.beam_links or []):
+        return _disable_open_links(cs, only=lambda link: _stale_link(cs, link))
+    return cs
+
+
+def _disable_open_links(cs, only=None):
+    """Switch off every Beam link still open on ``cs`` (or those ``only``
+    picks).  One Beam will not switch off is noted on the link
+    ("disable_failed") and logged, so CS can tell the customer not to pay it."""
     from .gateways import GatewayConfigError, GatewayError, beam_disable_link
     links = list(cs.beam_links or [])
     if not any(l.get("status") == "active" for l in links):
         return cs
     for link in links:
-        if link.get("status") != "active":
+        if link.get("status") != "active" or (only is not None and not only(link)):
             continue
         try:
             beam_disable_link(link["id"], branch=cs.branch)
             link["status"] = "disabled"
         except (GatewayError, GatewayConfigError) as exc:
             link["disable_failed"] = str(exc)[:200]
-            logger.warning("CS %s cancelled but Beam link %s is still open: %s", cs.reference, link.get("id"), exc)
+            logger.warning("CS %s: Beam link %s could not be switched off: %s", cs.reference, link.get("id"), exc)
     CsOrder.objects.filter(pk=cs.pk).update(beam_links=links)
     cs.beam_links = links
     return cs
@@ -718,8 +824,13 @@ def record_beam_payment(cs, amount, *, charge_id="", link_id="", staff=None):
         cs.paid_amount += amount
         cs.save(update_fields=["paid_amount", "updated_at"])
         if cs.status == "draft" and cs.paid_amount >= cs.total:
-            return place(cs, staff, paid=cs.paid_amount,
-                         gateway_ids={"beam_charge_id": charge_id, "beam_link_id": link_id})
+            try:
+                return place(cs, staff, paid=cs.paid_amount,
+                             gateway_ids={"beam_charge_id": charge_id, "beam_link_id": link_id})
+            except CsOrderError as exc:
+                # The money is in; it is recorded whatever happens.  The draft
+                # waits for CS to fix it and press Place (paid drafts may).
+                logger.warning("CS %s paid by Beam but not placed: %s", cs.reference, exc)
         return cs
 
 
@@ -873,13 +984,37 @@ def lookup_customer(phone):
     }
 
 
-def add_slip(cs, fileobj, staff):
-    """Keep a transfer slip photo with the order.  Raises ``images.InvalidImage``
-    for anything that is not a readable image."""
+def add_slip(cs, fileobj, staff, kind="payment"):
+    """Keep a photo with the order: a transfer slip (``payment``) or a photo for
+    the kitchen (``reference``).  Raises ``images.InvalidImage`` for anything
+    that is not a readable image."""
     from . import images
+    if kind not in dict(CsSlip.KIND_CHOICES):
+        raise CsOrderError(f"Unknown photo kind {kind!r}.")
+    if kind == "reference" and cs.status not in ("draft", "placed"):
+        raise CsOrderError(f"{cs.reference} is {cs.get_status_display().lower()}.")
     data, width, height = images.compress_attachment(fileobj)
-    return CsSlip.objects.create(cs_order=cs, data=data, width=width, height=height,
+    slip = CsSlip.objects.create(cs_order=cs, kind=kind, data=data, width=width, height=height,
                                  uploaded_by_name=getattr(staff, "name", "") or "")
+    if kind == "reference":
+        _reference_changed(cs)
+    return slip
+
+
+def remove_reference(cs, slip_id):
+    """Take a reference photo off the order (the wrong one was attached).
+    Transfer slips stay: they are the proof of payment."""
+    if cs.status not in ("draft", "placed"):
+        raise CsOrderError(f"{cs.reference} is {cs.get_status_display().lower()}.")
+    if not CsSlip.objects.filter(pk=slip_id, cs_order=cs, kind="reference").delete()[0]:
+        raise CsOrderError("That photo is not one of this order's reference photos.")
+    _reference_changed(cs)
+
+
+def _reference_changed(cs):
+    """The slip says "Reference File: Attached": a printed one goes out again."""
+    if cs.status == "placed" and cs.printed_at is not None:
+        CsOrder.objects.filter(pk=cs.pk).update(needs_reprint=True)
 
 
 # ── The summary CS pastes into the chat ─────────────────────────────────────
@@ -936,7 +1071,7 @@ def summary(cs, lang="th"):
     out.append("")
     out.append(" ".join(x for x in (f"{t['name']}: {cs.customer_name}" if cs.customer_name else "",
                                     f"{t['tel']}: {cs.phone}" if cs.phone else "") if x))
-    if cs.recipient_name or cs.recipient_phone:
+    if cs.is_delivery and (cs.recipient_name or cs.recipient_phone):
         out.append(" ".join(x for x in (f"{t['recipient']}: {cs.recipient_name}" if cs.recipient_name else "",
                                         f"{t['tel']}: {cs.recipient_phone}" if cs.recipient_phone else "") if x))
     out.append("")
@@ -1035,8 +1170,74 @@ def claim_due_slips(branch, claimant, now=None):
     return [slip(orders[pk], kind) for pk, kind in won if pk in orders]
 
 
+def _slip_phone(phone):
+    """Shopster's slip shows Thai numbers the local way: +66812345678 → 0812345678."""
+    phone = (phone or "").strip()
+    return "0" + phone[3:] if phone.startswith("+66") else (phone or "-")
+
+
+def _add_on_groups(cs):
+    """``{(product_id, add_on_id): group name}`` for the slip's "--- Size: 2 lb" lines."""
+    add_on_ids = {a.get("add_on_id") for it in cs.items or [] for a in it.get("add_ons") or [] if a.get("add_on_id")}
+    if not add_on_ids:
+        return {}
+    groups = {}
+    for cat in AddOnCategory.objects.filter(add_ons__id__in=add_on_ids).prefetch_related("add_ons", "products").distinct():
+        product_ids = {str(p) for p in cat.products.values_list("id", flat=True)}
+        for add_on in cat.add_ons.all():
+            for product_id in product_ids:
+                groups.setdefault((product_id, str(add_on.id)), cat.name)
+            groups.setdefault((None, str(add_on.id)), cat.name)
+    return groups
+
+
+def slip_lines(cs, kind="new"):
+    """The kitchen slip, line for line as Shopster printed it (instamator's
+    ``get_data_for_print`` + the POS app's ``PrintOrders``): a stub with the
+    buyer and address, a dashed tear line, then the slip itself with the
+    date, the items ("• 2x - Cake", "  --- Size: 2 lb"), TOTAL PRODUCTS,
+    Comments and the internal note under two rows of stars.  The kitchen has
+    read this layout for years, so it is kept as it was (owner, 2026-12-08)."""
+    order_id = f"({SOURCES.get(cs.source, (cs.source or '-',))[0]}) #{cs.reference}"
+    if kind == "cancelled":
+        order_id = f"(Cancelled) {order_id}"
+    head = [order_id] + ([] if cs.is_delivery else ["(PickUp)"]) + (["((Edited))"] if kind == "reprint" else [])
+    name, tel = cs.customer_name or "-", _slip_phone(cs.phone)
+    gift = bool(cs.is_delivery and (cs.recipient_name or cs.recipient_phone))
+    recipient = [f"Recipient Name: {cs.recipient_name or '-'}",
+                 f"Recipient Phone: {_slip_phone(cs.recipient_phone)}"] if gift else []
+    address = [f"Address: {cs.address}"] if cs.is_delivery else []
+    when = timezone.localtime(cs.delivery_at).strftime("%d/%m/%Y, %H:%M") if cs.delivery_at else "-"
+
+    groups, cart, count = _add_on_groups(cs), [], 0
+    for it in cs.items or []:
+        qty = int(it.get("qty") or 1)
+        count += qty
+        cart.append(f"• {qty}x - {it.get('name', '')}")
+        for a in it.get("add_ons") or []:
+            key = str(a.get("add_on_id") or "")
+            group = groups.get((str(it.get("product_id")), key)) or groups.get((None, key)) if key else None
+            cart.append(f"  --- {group}: {a.get('name', '')}" if group else f"  --- {a.get('name', '')}")
+    references = cs.slips.filter(kind="reference").count() if cs.pk else 0
+    if references:
+        cart.append(f"  --- Reference File: Attached" + (f" ({references})" if references > 1 else ""))
+    if count:
+        cart += ["", f"TOTAL PRODUCTS: {count}", ""]
+    if cs.customer_note:
+        cart.append(f"Comments:{cs.customer_note}")
+    if cs.internal_note:
+        cart += ["************************", "************************", cs.internal_note]
+
+    return (head + [f"Buyer Name: {name}", f"Buyer Tel: {tel}"] + recipient + address
+            + ["------------------------", "", cs.recipient_name if gift and cs.recipient_name else name]
+            + head + [f"Billing Name: {name}", f"Billing Tel: {tel}",
+                      f"{'Delivery at' if cs.is_delivery else 'PickUp at'}: {when}"]
+            + recipient + address + ["Items:"] + cart + ["========================"])
+
+
 def slip(cs, kind="new"):
-    """What the kitchen slip says, ready to print."""
+    """What the kitchen slip says, ready to print.  ``lines`` is the slip as
+    printed (`slip_lines`); the other fields are kept for older app builds."""
     when = timezone.localtime(cs.delivery_at) if cs.delivery_at else None
     items = []
     for it in cs.items or []:
@@ -1060,6 +1261,7 @@ def slip(cs, kind="new"):
         "items": items,
         "customer_note": cs.customer_note,
         "internal_note": cs.internal_note,
+        "lines": slip_lines(cs, kind),
     }
 
 

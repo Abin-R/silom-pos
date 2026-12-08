@@ -255,6 +255,19 @@ class OrderTests(ShopsterTestCase):
         cs = self.imported(cart_chat=[{"items": [{"id": "77777", "itemType": "product", "price": 100, "quantity": 1}]}])
         self.assertEqual((cs.items[0]["product_id"], cs.items[0]["name"]), (None, "Shopster product 77777"))
 
+    def test_the_cakes_customisation_and_reference_photos_come_over(self):
+        cs = self.imported(cart_chat=[{"items": [
+            {"id": "48000", "itemType": "product", "price": 1200, "quantity": 1,
+             "notes": [{"variant": 1786, "value": "Happy birthday Nok"}],
+             "files": [{"variant": 1823, "value": "https://cdn.example.test/ref/abc.jpg"}]}]}])
+        self.assertNotIn("note", cs.items[0])
+        self.assertTrue(cs.customer_note.endswith("Forest Fairy Cake: Happy birthday Nok"))
+        self.assertEqual([(s.kind, s.url) for s in cs.slips.all()],
+                         [("reference", "https://cdn.example.test/ref/abc.jpg")])
+        lines = cs_orders.slip_lines(cs)
+        self.assertIn("Comments:", "\n".join(lines))
+        self.assertIn("  --- Reference File: Attached", lines)
+
 
 class CommandTests(ShopsterTestCase):
     def run_cmd(self, *args):

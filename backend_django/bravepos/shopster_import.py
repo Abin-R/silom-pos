@@ -36,7 +36,7 @@ from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from . import catalog, cs_orders, customers
-from .models import Branch, Category, ChannelListing, CsOrder, Driver, Product, Staff
+from .models import Branch, Category, ChannelListing, CsOrder, CsSlip, Driver, Product, Staff
 
 STORE_ID = 132
 OPEN_STATUSES = ("p", "a", "sp", "fp", "cv")      # placed, approved, preparing, prepared, verified
@@ -283,6 +283,27 @@ def _lines(cs, items, names, options, bundles):
     return lines
 
 
+def _customisations(items, lines):
+    """Shopster's per-item "Customizations desc" (the words on the cake), as
+    lines for the order's customer note — BravePOS keeps customisations on
+    the order, not per item (owner, 2026-12-08): "Forest Fairy Cake: Happy
+    birthday Nok"."""
+    out = []
+    for item, line in zip(items, lines):
+        text = "; ".join(str(n.get("value") or "").strip() for n in item.get("notes") or []
+                         if isinstance(n, dict) and str(n.get("value") or "").strip())
+        if text:
+            out.append(f"{line['name']}: {text}")
+    return out
+
+
+def _reference_files(items):
+    """The "Reference File" links on a Shopster cart (photos it keeps on its
+    CDN): they come over as the order's reference photos, by link."""
+    return [str(f.get("value")).strip() for it in items for f in it.get("files") or []
+            if isinstance(f, dict) and str(f.get("value") or "").startswith(("https://", "http://"))]
+
+
 def import_open_orders(rows, cs):
     report = {"created": [], "already there": [], "problems": []}
     all_items = {r["id"]: _cart_items(r["cart_chat"]) for r in rows}
@@ -307,7 +328,12 @@ def import_open_orders(rows, cs):
             report["already there"].append(row["id"])
             continue
         try:
-            cs_order = _open_order(cs, row, _lines(cs, all_items[row["id"]], names, options, bundles), pickup_default)
+            lines = _lines(cs, all_items[row["id"]], names, options, bundles)
+            cs_order = _open_order(cs, row, lines, pickup_default,
+                                   _customisations(all_items[row["id"]], lines))
+            CsSlip.objects.bulk_create([CsSlip(cs_order=cs_order, kind="reference", url=url[:500],
+                                               uploaded_by_name="Shopster")
+                                        for url in _reference_files(all_items[row["id"]])])
         except Exception as exc:          # noqa: BLE001 — report the order, carry on with the rest
             report["problems"].append(f"Shopster #{row['id']}: {exc}")
             continue
@@ -315,7 +341,7 @@ def import_open_orders(rows, cs):
     return report
 
 
-def _open_order(cs, row, lines, pickup_default):
+def _open_order(cs, row, lines, pickup_default, customisations=()):
     lat, lng = _coords(row.get("address_coord"))
     gross = sum((Decimal(l["price"]) * l["qty"] for l in lines), ZERO)
     fee, charge, total = _money(row.get("shipping_price")), _money(row.get("additional_charges")), _money(row.get("total_price"))
@@ -350,7 +376,7 @@ def _open_order(cs, row, lines, pickup_default):
         extra_discount=max(discount, ZERO), extra_discount_reason="Shopster discounts" if discount > 0 else "",
         goods_total=total, total=total, paid_amount=total,
         payment_method=PAYMENTS.get(row.get("payment_method"), "transfer"),
-        customer_note=(row.get("note") or "").strip(),
+        customer_note="\n".join(x for x in [(row.get("note") or "").strip()] + list(customisations) if x),
         internal_note=(internal + "\n" if internal else "") + f"Imported from Shopster order #{row['id']}.",
         # Shopster's print device already printed it: no second slip.
         printed_at=timezone.now() if row.get("printed") else None,

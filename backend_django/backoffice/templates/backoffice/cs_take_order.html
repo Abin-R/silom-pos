@@ -26,6 +26,7 @@
   .to .to-row .iti { flex: 1 1 auto; width: auto; min-width: 0; }
   .to .iti input.inp { width: 100%; }
   .to-phone-warn { color: var(--amber); font-size: 12px; }
+  .to-warn { color: var(--amber); font-weight: 600; }
   .to { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(420px, 1.3fr); gap: 16px; align-items: start; }
   @media (max-width: 1100px) { .to { grid-template-columns: 1fr; } }
   .to .panel { margin-bottom: 14px; }
@@ -77,6 +78,9 @@
   .to-summary { white-space: pre-wrap; font-size: 12.5px; background: #fafafa; border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-height: 260px; overflow: auto; }
   .to-slips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
   .to-slips img { width: 84px; height: 84px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+  .to-ref { position: relative; }
+  .to-ref button { position: absolute; top: 2px; right: 2px; border: 0; border-radius: 50%; width: 22px; height: 22px;
+                   background: rgba(0,0,0,.65); color: #fff; cursor: pointer; line-height: 22px; padding: 0; }
   .to-hidden { display: none !important; }
   .to-errs { margin: 0; padding-left: 18px; }
   dialog.to-dlg { border: none; border-radius: 14px; padding: 18px; width: min(460px, 92vw); }
@@ -298,6 +302,12 @@
           <label for="f-inote">Internal note</label>
           <textarea id="f-inote" class="inp" rows="2"></textarea>
         </div>
+        <div class="field wide">
+          {% comment %}Shopster's "Reference File": the cake to copy, the logo to print. The slip says "Reference File: Attached".{% endcomment %}
+          <label>Reference photos for the kitchen</label>
+          <div><label class="btn btn-sm">Add photos<input type="file" id="toRefFile" accept="image/*" multiple hidden></label></div>
+          <div class="to-slips" id="toRefs"></div>
+        </div>
       </div>
       <details class="to-ti">
         <summary>Tax invoice buyer <span class="sm">· when the customer asks for one</span></summary>
@@ -409,6 +419,7 @@
   let orderId = '{{ order_id|escapejs }}';
   let items = [];           // [{product_id, qty, add_ons:[{add_on_id}], name}]
   let crmReward = null;     // the one reward picked from the CRM panel
+  let lookedUp = null;      // the phone the CRM panel was filled for
   let mode = 'pickup', vehicle = 'bike', payMethod = 'beam_qr', lang = 'th', category = '';
   let dirty = false, busy = false, pollTimer = null, map = null, marker = null;
 
@@ -488,7 +499,7 @@
       phone: phoneValue('f-phone'), customer_name: $('f-name').value.trim(),
       source: $('f-source').value, source_name: $('f-source-name').value.trim(), chat_url: $('f-chat').value.trim(),
       tags: [...document.querySelectorAll('#toTags input:checked')].map((i) => i.value),
-      items: items.map((it) => ({product_id: it.product_id, qty: it.qty, add_ons: it.add_ons})),
+      items: items.map((it) => ({product_id: it.product_id, name: it.name, qty: it.qty, add_ons: it.add_ons})),
       is_delivery: mode === 'delivery', delivery_at: localWhen(),
       pickup_branch_id: $('f-pickup').value || null,
       address: $('f-address').value.trim(), address_info: $('f-address-info').value.trim(),
@@ -503,8 +514,20 @@
       tax_invoice: ti.name || ti.tax_id ? ti : null,
     };
   }
+  // Shopster asked before saving a time already gone (a year typo prints the
+  // kitchen slip at once).  Asked once per time, and not for an order whose
+  // time is simply the one it already had.
+  let pastOk = null;
+  function confirmPast(when) {
+    if (!when || when === pastOk || new Date(when + '+07:00') >= new Date()) return;
+    if (order && (order.delivery_at || '').slice(0, 16) === when.slice(0, 16)) return;
+    if (!confirm(`The ${mode} time ${when.slice(0, 10)} ${when.slice(11, 16)} is in the past. Continue?`))
+      throw new Error('Not saved: the time is in the past.');
+    pastOk = when;
+  }
   async function save() {
     const body = payload();
+    confirmPast(body.delivery_at);
     order = orderId ? await api(`/orders/${orderId}`, {method: 'POST', body})
                     : await api('/orders', {method: 'POST', body});
     if (!orderId) {
@@ -530,10 +553,13 @@
     document.querySelectorAll('#toTags input').forEach((i) => { i.checked = (o.tags || []).includes(i.value); });
     staffPreset = (o.tags || []).includes('staff_only')
       ? opts.staff_discounts.find((d) => d.label === o.extra_discount_reason) || null : null;
-    applyTags();
+    tagHeld = {};
+    // An order imported from Shopster keeps the source it was billed under:
+    // loading it must not re-apply the tag rule (that would move its receipt).
+    applyTags(!!o.shopster_order_id);
     $('toStaffDisc').querySelectorAll('input').forEach((i) => { i.checked = !!staffPreset && i.value === staffPreset.label; });
     items = itemsFrom(o);
-    setMode(o.is_delivery ? 'delivery' : 'pickup');
+    setMode(o.is_delivery ? 'delivery' : 'pickup', true);
     // The server sends Bangkok time ("2026-12-06T10:00:00+07:00"): show its wall clock as is.
     $('f-when-date').value = o.delivery_at ? o.delivery_at.slice(0, 10) : '';
     $('f-when-time').value = o.delivery_at ? o.delivery_at.slice(11, 16) : '';
@@ -546,12 +572,13 @@
     $('f-fee').value = Number(o.delivery_fee || 0); if (o.delivery_quote) $('f-fee').dataset.quote = o.delivery_quote;
     $('f-disc').value = Number(o.extra_discount || 0); $('f-disc-why').value = o.extra_discount_reason || '';
     $('f-charge').value = Number(o.extra_charge || 0); $('f-charge-why').value = o.extra_charge_reason || '';
-    crmReward = o.crm_reward || null;
+    crmReward = o.crm_reward || null; lookedUp = o.phone || null;
     setPay(o.payment_method || 'beam_qr');
     $('f-note').value = o.customer_note || ''; $('f-inote').value = o.internal_note || '';
     const ti = o.tax_invoice || {};
     $('ti-name').value = ti.name || ''; $('ti-tax').value = ti.tax_id || ''; $('ti-addr').value = ti.address || ''; $('ti-branch').value = ti.branch || '';
     $('ti-phone').value = ti.phone || ''; $('ti-email').value = ti.email || '';
+    $('toQuoteHint').textContent = QUOTE_HINT; pinHint();
     showPin(false);
   }
   // ── Tags that decide things (cs_orders.TAG_SOURCES / CASH_TAGS) ─────────
@@ -560,22 +587,30 @@
   // the same on save; this shows it as CS ticks.
   let staffPreset = null;   // {label, percent} while a Staff Only discount is chosen
   const checkedTags = () => [...document.querySelectorAll('#toTags input:checked')].map((i) => i.value);
-  function applyTags() {
+  // What a tag took over (the source, the payment method), given back when
+  // the tag is unticked, so a mis-click does not leave a LINE order as cash.
+  let tagHeld = {};
+  function applyTags(keep) {
     if (!opts) return;
     const tags = checkedTags();
     const rule = opts.tag_sources.find(([tag]) => tags.includes(tag));
     const src = $('f-source');
     if (rule) {
       const label = (opts.tags.find((t) => t.code === rule[0]) || {}).label || rule[0];
-      if (src.value !== rule[1]) { src.value = rule[1]; src.dispatchEvent(new Event('change')); }
+      if (!keep && src.value !== rule[1]) {
+        if (!('source' in tagHeld)) tagHeld.source = src.value;
+        src.value = rule[1]; src.dispatchEvent(new Event('change'));
+      }
       src.disabled = true;
       $('f-source-lock').textContent = `Set by the ${label} tag.`;
     } else {
+      if ('source' in tagHeld) { src.value = tagHeld.source; delete tagHeld.source; src.dispatchEvent(new Event('change')); }
       src.disabled = false;
       $('f-source-lock').textContent = '';
     }
     const cash = tags.some((t) => opts.cash_tags.includes(t));
-    if (cash && payMethod !== 'cash') setPay('cash');
+    if (cash && payMethod !== 'cash' && !keep) { if (!('pay' in tagHeld)) tagHeld.pay = payMethod; setPay('cash'); }
+    if (!cash && 'pay' in tagHeld) { setPay(tagHeld.pay); delete tagHeld.pay; }
     $('toPay').classList.toggle('locked', cash);
     const staff = tags.includes('staff_only');
     $('toStaffDisc').classList.toggle('to-hidden', !staff);
@@ -618,7 +653,13 @@
     staffDiscountFollow(products);
     const fee = mode === 'delivery' ? num('f-fee') : 0, charge = num('f-charge'), extra = num('f-disc');
     const gross = products + fee + charge;
-    const reward = rewardOff(crmReward, gross);
+    // As the server (cs_orders.price) and Shopster: the reward is worked out
+    // on products + charges − discount, never the delivery fee, and a reward
+    // whose minimum the products don't reach takes nothing off.
+    const min = crmReward && crmReward.min_order_amount !== null && crmReward.min_order_amount !== undefined
+      && crmReward.min_order_amount !== '' ? Number(crmReward.min_order_amount) : null;
+    const belowMin = min !== null && products < min;
+    const reward = belowMin ? 0 : Math.min(rewardOff(crmReward, Math.max(products + charge - extra, 0)), Math.max(gross - extra, 0));
     const goods = gross - Math.min(extra + reward, gross);
     const tax = Number(opts.tax_percent) || 0;
     let cardFee = 0;
@@ -628,7 +669,7 @@
     }
     const total = r2(goods + cardFee);
     const exVat = tax ? r2(total / (1 + tax / 100)) : total;
-    return {products, fee, charge, extra, reward, cardFee, total, exVat, vat: r2(total - exVat), tax};
+    return {products, fee, charge, extra, reward, belowMin, min, cardFee, total, exVat, vat: r2(total - exVat), tax};
   }
   function renderTotals() {
     if (!opts) return;
@@ -637,6 +678,7 @@
     if (t.charge) rows.push([$('f-charge-why').value.trim() || 'Extra charge', baht(t.charge)]);
     if (t.extra) rows.push([`Discount${$('f-disc-why').value.trim() ? ' · ' + $('f-disc-why').value.trim() : ''}`, '− ' + baht(t.extra)]);
     if (t.reward) rows.push([`Reward · ${(crmReward || {}).title || ''}`, '− ' + baht(t.reward)]);
+    else if (t.belowMin) rows.push([`Reward · ${(crmReward || {}).title || ''} — needs products of ${baht(t.min)}`, '—']);
     if (t.cardFee) rows.push(['Card fee (incl. VAT)', baht(t.cardFee)]);
     let html = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('');
     html += `<tr class="big"><td>Total</td><td>${baht(t.total)}</td></tr>`;
@@ -664,13 +706,17 @@
       + (l.status === 'active' ? ` · <a href="${esc(l.url)}" target="_blank" rel="noopener">open</a> · <a href="#" data-copy="${esc(l.url)}">copy</a>` : '')
       + `</div>`).join('');
     $('toSlips').innerHTML = (order.slips || []).map((s) => `<a href="${esc(s.url)}" target="_blank"><img src="${esc(s.url)}" alt="slip"></a>`).join('');
+    const open = order.status === 'draft' || order.status === 'placed';
+    $('toRefs').innerHTML = (order.references || []).map((s) => `<span class="to-ref"><a href="${esc(s.url)}" target="_blank" rel="noopener"><img src="${esc(s.url)}" alt="reference"></a>`
+      + (open ? `<button type="button" data-unref="${esc(s.id)}" title="Remove">✕</button>` : '') + `</span>`).join('');
     $('toSummaryPanel').classList.remove('to-hidden');
     $('toSummary').textContent = order.summary[lang];
 
     const placed = order.status === 'placed', draft = order.status === 'draft', closed = !placed && !draft;
     $('toSave').textContent = draft ? 'Save draft' : 'Save changes';
     $('toSave').classList.toggle('to-hidden', closed);
-    $('toPlace').classList.toggle('to-hidden', !draft || payMethod.startsWith('beam'));
+    const beamPaid = Number(order.paid_amount) > 0 && Number(order.paid_amount) >= Number(order.total);
+    $('toPlace').classList.toggle('to-hidden', !draft || (payMethod.startsWith('beam') && !beamPaid));
     $('toFulfil').classList.toggle('to-hidden', !placed);
     $('toCancel').classList.toggle('to-hidden', closed);
     // The kitchen slip prints on the CS branch's tablet 48 h before the time.
@@ -726,6 +772,7 @@
     });
   }
   async function addProduct(id) {
+    if (busy) { window.boToast('Saving… add it again in a moment.'); return; }
     if (order && order.status !== 'draft' && order.status !== 'placed') return;
     const product = opts.products.find((p) => p.id === id);
     const add_ons = await pickAddons(product);
@@ -748,7 +795,7 @@
       <td><button type="button" class="ico-btn danger" data-del="${i}" title="Remove">✕</button></td></tr>`).join('');
   }
   $('toCart').addEventListener('click', (ev) => {
-    const b = ev.target.closest('button'); if (!b) return;
+    const b = ev.target.closest('button'); if (!b || busy) return;
     const i = +(b.dataset.inc ?? b.dataset.dec ?? b.dataset.del);
     if (b.dataset.inc !== undefined) items[i].qty += 1;
     else if (b.dataset.dec !== undefined) items[i].qty = Math.max(1, items[i].qty - 1);
@@ -769,6 +816,9 @@
     const phone = phoneValue('f-phone'); if (!phone) return;
     const data = await api('/customer?phone=' + encodeURIComponent(phone));
     setPhone('f-phone', data.phone);
+    // A reward belongs to the customer it was picked for.
+    if (crmReward && lookedUp && lookedUp !== data.phone) { crmReward = null; render(); }
+    lookedUp = data.phone;
     if (data.customer && !$('f-name').value) $('f-name').value = data.customer.name;
     $('toAddrHistory').innerHTML = data.addresses.map((a, i) => `<button type="button" class="to-addr" data-addr="${i}">↺ ${esc(a.address)}${a.address_info ? ' · ' + esc(a.address_info) : ''}</button>`).join('');
     $('toAddrHistory').onclick = (ev) => {
@@ -778,7 +828,7 @@
       $('f-address').value = a.address; $('f-address-info').value = a.address_info || '';
       $('f-lat').value = a.lat || ''; $('f-lng').value = a.lng || '';
       $('f-rname').value = a.recipient_name || ''; setPhone('f-rphone', a.recipient_phone);
-      showPin(true); dirty = true; render();
+      showPin(true); pinHint(); dirty = true; render(); requote();
     };
     const crm = data.crm || {};
     if (crm.error) { $('toCrm').innerHTML = `<span class="sub">Loyalty unavailable: ${esc(crm.error)}</span>`; return; }
@@ -805,23 +855,53 @@
   $('f-phone').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); run(lookup); } });
 
   // ── Fulfilment ─────────────────────────────────────────────────────────
-  function setMode(m) {
+  // As Shopster: pickup zeroes the delivery fee; delivery quotes again from
+  // the pin.  ``quiet`` (loading an order) shows what was saved instead.
+  function setMode(m, quiet) {
     mode = m;
     $('toMode').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
     $('toDelivery').classList.toggle('to-hidden', m !== 'delivery');
     $('toPickupField').querySelector('label').textContent = m === 'delivery' ? 'Leaves from' : 'Pickup at';
     if (m === 'delivery' && !map) initMap();
+    if (quiet) return;
+    if (m === 'pickup') clearQuote(QUOTE_HINT);
+    else requote();
   }
   function setVehicle(v) { vehicle = v; $('toVehicle').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === v)); }
-  $('toMode').addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) { setMode(b.dataset.mode); dirty = true; render(); } });
-  $('toVehicle').addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) { setVehicle(b.dataset.v); dirty = true; render(); } });
-  $('toQuote').addEventListener('click', () => run(async () => {
-    const lat = $('f-lat').value.trim(), lng = $('f-lng').value.trim();
-    if (!lat || !lng) throw new Error('Put the pin on the map first.');
-    const q = await api('/quote', {method: 'POST', body: {lat, lng, vehicle}});
+  $('toMode').addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b && b.dataset.mode !== mode) { setMode(b.dataset.mode); dirty = true; render(); } });
+  $('toVehicle').addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b && b.dataset.v !== vehicle) { setVehicle(b.dataset.v); dirty = true; render(); requote(); } });
+  const QUOTE_HINT = 'Quote + 12.5%. Change it if it doesn\'t fit.';
+  function clearQuote(hint) {
+    $('f-fee').value = 0; delete $('f-fee').dataset.quote;
+    $('toQuoteHint').textContent = hint;
+    dirty = true; render();
+  }
+  function applyQuote(q) {
     $('f-fee').value = Number(q.fee); $('f-fee').dataset.quote = q.quote;
     $('toQuoteHint').textContent = `Lalamove ${baht(q.quote)} + 12.5% = ${baht(q.fee)}. Change it if it doesn't fit.`;
     dirty = true; render();
+  }
+  // The fee follows the pin and the vehicle (Shopster quoted again on every
+  // Locate, drag and vehicle change); the newest quote wins.
+  let quoteTicket = 0;
+  async function requote() {
+    if (mode !== 'delivery') return;
+    const lat = $('f-lat').value.trim(), lng = $('f-lng').value.trim();
+    if (!lat || !lng) return;
+    const ticket = ++quoteTicket;
+    $('toQuoteHint').textContent = 'Getting a Lalamove quote…';
+    try {
+      const q = await api('/quote', {method: 'POST', body: {lat, lng, vehicle}});
+      if (ticket === quoteTicket) applyQuote(q);
+    } catch (e) {
+      if (ticket === quoteTicket) clearQuote(`No Lalamove quote (${e.message}). Type the fee or press Get Lalamove quote.`);
+    }
+  }
+  $('toQuote').addEventListener('click', () => run(async () => {
+    const lat = $('f-lat').value.trim(), lng = $('f-lng').value.trim();
+    if (!lat || !lng) throw new Error('Put the pin on the map first.');
+    quoteTicket++;
+    applyQuote(await api('/quote', {method: 'POST', body: {lat, lng, vehicle}}));
   }));
 
   // Google Maps, as in Shopster: Locate finds the typed address and opens the
@@ -851,7 +931,12 @@
     marker = new google.maps.Marker({map, draggable: true, title: 'Drag onto the door'});
     marker.addListener('dragend', () => { setPin(marker.getPosition()); reverseGeocode(marker.getPosition()); });
   }
-  function setPin(pos) { $('f-lat').value = pos.lat().toFixed(6); $('f-lng').value = pos.lng().toFixed(6); dirty = true; render(); }
+  function setPin(pos) { $('f-lat').value = pos.lat().toFixed(6); $('f-lng').value = pos.lng().toFixed(6); pinHint(); dirty = true; render(); requote(); }
+  const PIN_HINT = 'Press Locate, then drag the pin onto the door if it is not exact.';
+  function pinHint(stale) {
+    $('toPinHint').textContent = stale ? 'The address changed: press Locate so the pin (and the fee) follow it.' : PIN_HINT;
+    $('toPinHint').classList.toggle('to-warn', !!stale);
+  }
   // The pin as saved (an order loaded, a past address picked): only for a
   // delivery, and only once Maps has loaded.
   function showPin(center) {
@@ -898,6 +983,7 @@
   }
   $('toLocate').addEventListener('click', () => run(locate));
   $('f-address').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); run(locate); } });
+  $('f-address').addEventListener('input', () => { if ($('f-lat').value) pinHint(true); });
 
   // ── Payment ────────────────────────────────────────────────────────────
   function setPay(m) {
@@ -907,7 +993,14 @@
     $('toSlip').classList.toggle('to-hidden', m !== 'transfer');
   }
   $('toPay').addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) { setPay(b.dataset.m); dirty = true; render(); } });
+  // A delivery with no fee is nearly always a quote that failed or was never
+  // asked for: say so before the customer is charged without it.
+  function confirmFee() {
+    if (mode === 'delivery' && !num('f-fee') && !confirm('The delivery fee is ฿0. Continue without a delivery fee?'))
+      throw new Error('Not done: the delivery fee is ฿0.');
+  }
   $('toBeamLink').addEventListener('click', () => run(async () => {
+    confirmFee();
     await save();
     const res = await api(`/orders/${orderId}/beam-link`, {method: 'POST', body: {}});
     order = res.order; render();
@@ -920,6 +1013,23 @@
     order = await api(`/orders/${orderId}/slips`, {method: 'POST', form});
     $('toSlipFile').value = ''; render();
   }));
+  $('toRefFile').addEventListener('change', () => run(async () => {
+    const files = [...$('toRefFile').files]; if (!files.length) return;
+    if (!orderId) await save();
+    const form = new FormData(); form.append('kind', 'reference');
+    files.forEach((f) => form.append('slip', f));
+    order = await api(`/orders/${orderId}/slips`, {method: 'POST', form});
+    $('toRefFile').value = ''; render();
+    window.boToast(files.length > 1 ? `${files.length} photos added.` : 'Photo added.');
+  }));
+  $('toRefs').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-unref]'); if (!b) return;
+    if (!confirm('Remove this reference photo?')) return;
+    run(async () => {
+      order = await api(`/orders/${orderId}/references/${b.dataset.unref}/remove`, {method: 'POST', body: {}});
+      render();
+    });
+  });
   $('toBeamLinks').addEventListener('click', (ev) => {
     const a = ev.target.closest('[data-copy]'); if (!a) return;
     ev.preventDefault(); copy(a.dataset.copy, 'Link copied.');
@@ -949,6 +1059,7 @@
   function flash(text) { window.boToast(text, 3500); }
   $('toSave').addEventListener('click', () => run(async () => { await save(); flash('Saved.'); }));
   $('toPlace').addEventListener('click', () => run(async () => {
+    confirmFee();
     await save();
     if (order.placing_errors.length) { showErrors(order.placing_errors); return; }
     const method = (opts.payment_methods.find((m) => m.code === payMethod) || {}).label || payMethod;

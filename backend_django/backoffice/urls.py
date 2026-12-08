@@ -60,6 +60,8 @@ urlpatterns = [
     path("settings/tax-invoice-signature", views.tax_invoice_signature, name="tax_invoice_signature"),
     path("cs/api/orders/<uuid:order_id>/beam-link", cs_views.order_beam_link, name="cs_order_beam_link"),
     path("cs/api/orders/<uuid:order_id>/slips", cs_views.order_slip_upload, name="cs_order_slip_upload"),
+    path("cs/api/orders/<uuid:order_id>/references/<uuid:slip_id>/remove", cs_views.order_reference_remove,
+         name="cs_order_reference_remove"),
     path("cs/api/orders/<uuid:order_id>/slips/<uuid:slip_id>.jpg", cs_views.order_slip_image,
          name="cs_order_slip_image"),
     path("payment-types/<uuid:type_id>/edit", views.payment_type_edit, name="payment_type_edit"),
