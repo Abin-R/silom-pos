@@ -80,7 +80,6 @@
         {% if not source or b.id != source.id %}
         <label class="check" style="padding:8px 10px;border-radius:8px">
           <input type="checkbox" name="targets" value="{{ b.id }}"
-                 onchange="this.form.submit()"
                  {% if b.id|stringformat:'s' in target_ids %}checked{% endif %}>
           <b style="font-weight:620">{{ b.name }}</b>
         </label>
@@ -98,7 +97,6 @@
         {% for s in all_sections %}
         <label class="check" style="padding:8px 10px;border-radius:8px;align-items:flex-start">
           <input type="checkbox" name="sections" value="{{ s.key }}"
-                 onchange="this.form.submit()"
                  {% if s.key in section_keys %}checked{% endif %}>
           <span><b style="font-weight:620">{{ s.label }}</b><br>
             <span style="font-size:12.5px;color:var(--mut)">{{ s.blurb }}</span></span>
@@ -106,12 +104,16 @@
         {% endfor %}
       </div>
       {% comment %}
-        The boxes submit on change where there is JS. This button is what makes
-        the page work without it, rather than leaving the selection unreachable.
+        Ticking a branch or a section does not reload the page.  It used to,
+        and with many branches ticked each reload took seconds: a reload that
+        started a few ticks earlier finished after the later ones and redrew
+        the page without them.  This button is the one way to a new preview.
       {% endcomment %}
-      <div class="srow">
-        <button type="submit" class="btn btn-sm">
+      <div class="srow" style="flex-wrap:wrap;gap:10px">
+        <button type="submit" class="btn btn-sm" id="previewBtn">
           <svg><use href="#i-search"/></svg> Show what will change</button>
+        <span id="staleNote" class="hint" hidden>Your ticks have changed. Press
+          <b>Show what will change</b> to see them before you sync.</span>
       </div>
     </div>
   </div>
@@ -238,7 +240,7 @@
   </label>
   {% endif %}
   <div class="form-actions" style="margin-top:16px">
-    <button type="submit" class="btn btn-blue">
+    <button type="submit" class="btn btn-blue" id="syncBtn">
       <svg><use href="#i-check"/></svg> Sync these branches</button>
     <div class="spacer"></div>
     <span style="font-size:12.5px;color:var(--mut)">
@@ -266,4 +268,33 @@
 </div>
 {% endif %}
 
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+// The Sync button carries the branches and sections of the preview on screen,
+// not the boxes as they are now.  Once a box changes it is held until the
+// preview is shown again, so it never syncs a list nobody has looked at.
+(function () {
+  var form = document.getElementById("pickForm");
+  if (!form) return;
+  var note = document.getElementById("staleNote");
+  var preview = document.getElementById("previewBtn");
+  var sync = document.getElementById("syncBtn");
+  var boxes = form.querySelectorAll('input[name="targets"], input[name="sections"]');
+  var shown = Array.prototype.map.call(boxes, function (b) { return b.checked; });
+  function update() {
+    var changed = Array.prototype.some.call(boxes, function (b, i) { return b.checked !== shown[i]; });
+    note.hidden = !changed;
+    preview.classList.toggle("btn-blue", changed);
+    if (sync) {
+      sync.disabled = changed;
+      sync.title = changed ? "Press \u201cShow what will change\u201d first" : "";
+    }
+  }
+  form.addEventListener("change", function (e) {
+    if (e.target.name === "targets" || e.target.name === "sections") update();
+  });
+})();
+</script>
 {% endblock %}

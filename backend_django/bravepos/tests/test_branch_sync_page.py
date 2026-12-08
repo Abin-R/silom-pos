@@ -10,6 +10,7 @@ Run:
 """
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -62,6 +63,19 @@ class BranchSyncPageTests(TestCase):
         self.assertEqual(res.status_code, 301)
         self.assertIn(self.url, res["Location"])
         self.assertIn("sections=products", res["Location"])
+
+    def test_ticking_a_box_does_not_reload_the_page(self):
+        # A reload per tick redrew the page without the ticks made while it
+        # loaded; only the Copy from radio and the button submit now.
+        res = self.client.get(self.url, self.params("products", targets=[self.target, self.other]))
+        html = res.content.decode()
+        for name in ("targets", "sections"):
+            boxes = re.findall(r'<input type="checkbox" name="%s"[^>]*>' % name, html)
+            self.assertTrue(boxes)
+            self.assertFalse([b for b in boxes if "onchange" in b], name)
+        self.assertEqual(len(re.findall(r'name="targets" value="[^"]+"\s+checked', html)), 2)
+        self.assertIn('id="previewBtn"', html)
+        self.assertIn('id="syncBtn"', html)
 
     def test_first_visit_ticks_every_section(self):
         res = self.client.get(self.url)
