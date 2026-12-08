@@ -1,5 +1,5 @@
-"""Branch register: master fields, history tables, the Branches list tabs and
-the shopify CSV importer.
+"""Branch register: master fields, history tables (phone numbers included),
+the Branches list tabs and the shopify CSV importer.
 
 Run:
     python manage.py test bravepos.tests.test_branch_register \
@@ -18,7 +18,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from bravepos.models import (
-    Branch, BranchLocation, BranchManager, BranchPosHistory, Settings, Staff,
+    Branch, BranchLocation, BranchManager, BranchPhone, BranchPosHistory, Settings, Staff,
     branch_register_status,
 )
 
@@ -230,6 +230,29 @@ class BranchListTabTests(_Admin):
         r = self.client.get(reverse("backoffice:branch_list"), {"tab": "managers", "format": "csv"})
         self.assertIn("Ploy", r.content.decode("utf-8-sig"))
 
+    def test_phone_number_history_tab(self):
+        today = timezone.localdate()
+        BranchPhone.objects.create(branch=self.a, phone_number="02-111-1111")
+        BranchPhone.objects.create(branch=self.a, phone_number="089-333-3333", phone_type="WiFi")
+        BranchPhone.objects.create(branch=self.b, phone_number="02-000-0000",
+                                   end_date=today - timedelta(days=1))
+        url = reverse("backoffice:branch_list")
+        r = self.client.get(url, {"tab": "phones"})
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Phone number history")
+        self.assertContains(r, "Wi-Fi router SIM")
+        self.assertEqual({x.phone_number for x in r.context["rows"]},
+                         {"02-111-1111", "089-333-3333", "02-000-0000"})
+        r = self.client.get(url, {"tab": "phones", "phone_type": "WiFi"})
+        self.assertEqual([x.phone_number for x in r.context["rows"]], ["089-333-3333"])
+        r = self.client.get(url, {"tab": "phones", "current": "1"})
+        self.assertNotIn("02-000-0000", {x.phone_number for x in r.context["rows"]})
+        r = self.client.get(url, {"tab": "phones", "q": "333"})
+        self.assertEqual([x.phone_number for x in r.context["rows"]], ["089-333-3333"])
+        body = self.client.get(url, {"tab": "phones", "format": "csv"}).content.decode("utf-8-sig")
+        self.assertIn("Wi-Fi router SIM", body)
+        self.assertIn("Tab Alpha", body)
+
     def test_sales_tab_still_renders_and_old_date_links_land_on_it(self):
         r = self.client.get(reverse("backoffice:branch_list"), {"from": "2026-11-01", "to": "2026-11-28"})
         self.assertEqual(r.context["tab"], "sales")
@@ -431,15 +454,169 @@ class TillFollowsTheDatesTests(_Admin):
         self.assertContains(page, "Hidden on the tills right now")
 
 
-class EditPagePickerTests(_Admin):
-    def test_inactive_branch_is_the_one_shown_in_the_header(self):
-        live = Branch.objects.create(name="Picker Live")
-        gone = Branch.objects.create(name="Picker Inactive", active=False)
-        self.client.get(reverse("backoffice:branch_list"), {"branch": str(live.id), "tab": "sales"})
-        r = self.client.get(reverse("backoffice:branch_detail", args=[gone.id]))
+class BranchFormHeaderTests(_Admin):
+    """Add and edit are about one branch and no date range: the header shows
+    neither the branch picker nor the dates."""
+
+    def test_no_branch_picker_or_dates_on_add_and_edit(self):
+        b = Branch.objects.create(name="Header Branch")
+        Branch.objects.create(name="Header Other")
+        for url in (reverse("backoffice:branch_new"),
+                    reverse("backoffice:branch_detail", args=[b.id])):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.context["hide_branch"])
+            self.assertTrue(r.context["hide_dates"])
+            self.assertNotContains(r, 'aria-label="Branch" data-spick')
+            self.assertNotContains(r, 'name="from"')
+
+    def test_no_logo_field_and_a_posted_logo_is_ignored(self):
+        b = Branch.objects.create(name="Logo Branch", logo_url="https://old.example/logo.png")
+        r = self.client.get(reverse("backoffice:branch_detail", args=[b.id]))
+        self.assertNotContains(r, 'name="logo_url"')
+        self.assertNotContains(r, 'name="phone"')
+        self.client.post(reverse("backoffice:branch_detail", args=[b.id]), {
+            "name": "Logo Branch", "open_time": "09:00", "close_time": "22:00",
+            "peak_account_code": "BSV003", "active": "on",
+            "logo_url": "https://new.example/logo.png", "phone": "0999999999",
+        })
+        b.refresh_from_db()
+        self.assertEqual(b.logo_url, "https://old.example/logo.png")
+        self.assertEqual(b.phone, "")
+
+
+class PhoneHistoryTests(_Admin):
+    """The branch's phone numbers are a dated history like POS history;
+    ``Branch.phone`` carries the shop phone in force today."""
+
+    def setUp(self):
+        super().setUp()
+        self.t = timezone.localdate()
+        self.b = Branch.objects.create(name="Phone Bio")
+
+    def _post(self, rows, url=None, name="Phone Bio"):
+        data = {"name": name, "open_time": "09:00", "close_time": "22:00",
+                "peak_account_code": "BSV003", "active": "on",
+                "phone__id": [], "phone__phone_number": [], "phone__phone_type": [],
+                "phone__start_date": [], "phone__end_date": []}
+        for row in rows:
+            for f in ("id", "phone_number", "phone_type", "start_date", "end_date"):
+                data[f"phone__{f}"].append(str(row.get(f, "") or ""))
+        return self.client.post(url or reverse("backoffice:branch_detail", args=[self.b.id]), data)
+
+    def test_shop_and_wifi_rows_save_and_the_shop_phone_is_copied(self):
+        r = self._post([
+            {"phone_number": "02-111-1111", "phone_type": "Shop"},
+            {"phone_number": "089-333-3333", "phone_type": "WiFi"},
+            {"phone_number": "", "phone_type": "Shop"},  # added and left blank
+        ])
+        self.assertEqual(r.status_code, 302)
+        rows = {p.phone_number: p.phone_type for p in BranchPhone.objects.filter(branch=self.b)}
+        self.assertEqual(rows, {"02-111-1111": "Shop", "089-333-3333": "WiFi"})
+        self.b.refresh_from_db()
+        self.assertEqual(self.b.phone, "02-111-1111")
+
+    def test_a_new_number_ends_the_old_one_and_both_are_kept(self):
+        old = BranchPhone.objects.create(branch=self.b, phone_number="081-111-1111",
+                                         start_date=date(2025, 1, 1))
+        r = self._post([
+            {"id": old.pk, "phone_number": "081-111-1111", "phone_type": "Shop",
+             "start_date": "2025-01-01", "end_date": (self.t - timedelta(days=1)).isoformat()},
+            {"phone_number": "081-222-2222", "phone_type": "Shop", "start_date": self.t.isoformat()},
+        ])
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(BranchPhone.objects.filter(branch=self.b).count(), 2)
+        self.b.refresh_from_db()
+        self.assertEqual(self.b.phone, "081-222-2222")
+
+    def test_a_branch_with_no_phone_history_keeps_its_phone_on_save(self):
+        Branch.objects.filter(pk=self.b.pk).update(phone="02-444-4444")
+        r = self._post([])
+        self.assertEqual(r.status_code, 302)
+        self.b.refresh_from_db()
+        self.assertEqual(self.b.phone, "02-444-4444")
+
+    def test_a_wifi_number_alone_is_not_the_shop_phone(self):
+        self._post([{"phone_number": "089-333-3333", "phone_type": "WiFi"}])
+        self.b.refresh_from_db()
+        self.assertEqual(self.b.phone, "")
+
+    def test_bad_rows_are_refused_and_nothing_saves(self):
+        for row, message in (
+            ({"phone_type": "Shop", "start_date": "2026-01-01"}, "the phone number is missing"),
+            ({"phone_number": "0" * 40, "phone_type": "Shop"}, "longer than 32"),
+            ({"phone_number": "0811111111", "phone_type": "Fax"}, "is not a phone type"),
+            ({"phone_number": "0811111111", "phone_type": "Shop",
+              "start_date": "2026-02-01", "end_date": "2026-01-01"}, "end date is before"),
+        ):
+            r = self._post([row])
+            self.assertEqual(r.status_code, 200, message)
+            self.assertIn(message, " ".join(r.context["form_errors"]))
+        self.assertFalse(BranchPhone.objects.filter(branch=self.b).exists())
+
+    def test_a_saved_number_cannot_be_emptied(self):
+        old = BranchPhone.objects.create(branch=self.b, phone_number="081-111-1111")
+        r = self._post([{"id": old.pk, "phone_number": "", "phone_type": "Shop"}])
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.context["branch"].id, gone.id)
-        self.assertIn(gone.id, [b.id for b in r.context["branches"]])
+        self.assertIn("can't be emptied", " ".join(r.context["form_errors"]))
+
+    def test_new_branch_saves_its_phone_rows(self):
+        r = self._post([{"phone_number": "02-555-5555", "phone_type": "Shop"}],
+                       url=reverse("backoffice:branch_new"), name="Phone New")
+        self.assertEqual(r.status_code, 302)
+        b = Branch.objects.get(name="Phone New")
+        self.assertEqual(b.phone, "02-555-5555")
+        self.assertEqual(b.phones.get().phone_number, "02-555-5555")
+
+    def test_the_edit_page_shows_the_rows(self):
+        BranchPhone.objects.create(branch=self.b, phone_number="089-333-3333", phone_type="WiFi")
+        r = self.client.get(reverse("backoffice:branch_detail", args=[self.b.id]))
+        self.assertContains(r, 'id="phones"')
+        self.assertContains(r, "089-333-3333")
+        self.assertContains(r, "Wi-Fi router SIM")
+
+    def test_nightly_run_moves_to_a_number_on_its_start_date(self):
+        BranchPhone.objects.create(branch=self.b, phone_number="081-111-1111",
+                                   end_date=self.t - timedelta(days=1))
+        BranchPhone.objects.create(branch=self.b, phone_number="081-222-2222", start_date=self.t)
+        Branch.objects.filter(pk=self.b.pk).update(phone="081-111-1111")
+        untouched = Branch.objects.create(name="Phone No History", phone="02-999-9999")
+        out = StringIO()
+        call_command("sync_branch_active", "--dry-run", stdout=out)
+        self.b.refresh_from_db()
+        self.assertEqual(self.b.phone, "081-111-1111")
+        call_command("sync_branch_active", stdout=out)
+        self.b.refresh_from_db()
+        self.assertEqual(self.b.phone, "081-222-2222")
+        self.assertIn("phone  Phone Bio: 081-222-2222", out.getvalue())
+        untouched.refresh_from_db()
+        self.assertEqual(untouched.phone, "02-999-9999")
+
+    def test_migration_copies_each_branch_phone(self):
+        import importlib
+        from django.apps import apps
+        migration = importlib.import_module("bravepos.migrations.0110_branch_phone")
+        Branch.objects.create(name="Phone Old", phone=" 02-777-7777 ")
+        Branch.objects.create(name="Phone Blank", phone="   ")
+        migration.copy_current_phones(apps, None)
+        self.assertEqual(
+            list(BranchPhone.objects.filter(branch__name__startswith="Phone ")
+                 .values_list("branch__name", "phone_number", "phone_type", "start_date")),
+            [("Phone Old", "02-777-7777", "Shop", None)])
+
+    def test_shop_settings_no_longer_sets_phone_or_logo(self):
+        self.b.phone, self.b.logo_url = "02-111-1111", "https://old.example/logo.png"
+        self.b.save()
+        r = self.client.get(reverse("backoffice:shop_settings"), {"branch": str(self.b.id)})
+        self.assertNotContains(r, 'name="logo_url"')
+        self.assertNotContains(r, 'name="phone"')
+        self.client.post(reverse("backoffice:shop_settings") + f"?branch={self.b.id}", {
+            "shop_name": "The Rolling Pinn", "branch_name": "Phone Bio", "tax_id": "",
+            "phone": "0999999999", "logo_url": "", "address_line_1": "", "address_line_2": "",
+        })
+        self.b.refresh_from_db()
+        self.assertEqual(self.b.phone, "02-111-1111")
+        self.assertEqual(self.b.logo_url, "https://old.example/logo.png")
 
 
 class SyncBranchActiveTests(TestCase):

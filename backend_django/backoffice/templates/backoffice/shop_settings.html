@@ -150,12 +150,10 @@
           <input id="f-taxid" type="text" name="tax_id" value="{{ branch_obj.tax_id }}">
         </div>
         <div class="field">
-          <label for="f-phone">Phone</label>
-          <input id="f-phone" type="text" name="phone" value="{{ branch_obj.phone }}">
-        </div>
-        <div class="field">
-          <label for="f-logo">Logo URL</label>
-          <input id="f-logo" type="text" name="logo_url" value="{{ branch_obj.logo_url }}">
+          <label>Phone</label>
+          <b class="money" style="padding:9px 0">{{ branch_obj.phone|default:"—" }}</b>
+          <span class="hint">Kept with dates on the branch page:
+            <a href="{% url 'backoffice:branch_detail' branch_obj.id %}#phones">Phone numbers</a>.</span>
         </div>
         <div class="field wide">
           <label for="f-addr1">Address line 1</label>
