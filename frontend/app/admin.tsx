@@ -4830,7 +4830,6 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
   // uncategorised — or pointing at a category that was later deleted — was
   // invisible unless you happened to search for it by name.
   const [activeCat, setActiveCat] = useState<string>(ALL);
-  const [edit, setEdit] = useState<Product | "new" | null>(null);
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<"custom" | "name">("custom");
   const [refreshing, setRefreshing] = useState(false);
@@ -4945,16 +4944,6 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
           onPress={() => setSort(sort === "name" ? "custom" : "name")}
           testID="sort-name"
         />
-        {canManage && (
-          <Btn
-            label={tr("admin.add_product")}
-            icon="add"
-            variant="blue"
-            height={40}
-            onPress={() => setEdit("new")}
-            testID="add-product"
-          />
-        )}
       </View>
 
       {/* A standing count, not a dialog shown once — a product with no price
@@ -5052,10 +5041,8 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
 
               if (!isWide) {
                 return (
-                  <TouchableOpacity
+                  <View
                     style={styles.prodMgmtRow}
-                    onPress={() => canManage && setEdit(item)}
-                    disabled={!canManage}
                     testID={`prod-${item.id}`}
                   >
                     {img ? (
@@ -5076,15 +5063,12 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
                     ) : m !== null ? (
                       <Tag tone={m >= 60 ? "ok" : "low"} mono>{`${m.toFixed(0)}%`}</Tag>
                     ) : null}
-                  </TouchableOpacity>
+                  </View>
                 );
               }
 
               return (
-                <TRow
-                  onPress={canManage ? () => setEdit(item) : undefined}
-                  testID={`prod-${item.id}`}
-                >
+                <TRow testID={`prod-${item.id}`}>
                   <TCell col={col("name")}>
                     <View style={styles.rankRow}>
                       {img ? (
@@ -5151,24 +5135,18 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
               );
             }}
           />
-          {!canManage && (
-            <View style={styles.prodFootNote}>
-              <Ionicons name="shield-outline" size={16} color={C.ink2Soft} />
-              <Text style={styles.prodFootText}>
-                {tr("admin.price_and_menu_changes_are_admin")}
-              </Text>
-            </View>
-          )}
+          {/* Products are added and edited in the backoffice only: a product
+              is one name across every branch, and adding or renaming one
+              there asks first how it reaches the others. The server refuses
+              the till's old Add/Edit calls; the favourite star stays. */}
+          <View style={styles.prodFootNote}>
+            <Ionicons name="shield-outline" size={16} color={C.ink2Soft} />
+            <Text style={styles.prodFootText}>
+              {tr("admin.products_managed_in_backoffice")}
+            </Text>
+          </View>
         </Panel>
       </View>
-
-      <ProductEditModal
-        product={edit}
-        categories={cats.filter((c) => c.name !== "Favorite")}
-        defaultCat={activeCat}
-        onClose={() => setEdit(null)}
-        onSaved={() => { setEdit(null); load(); }}
-      />
     </Body>
   );
 }
@@ -5188,261 +5166,6 @@ const PROD_COLS_FULL: Col[] = [
 // what makes a row identifiable at all.
 const PROD_COLS_COMPACT: Col[] = PROD_COLS_FULL.filter((c) => c.key !== "cost");
 
-
-function ProductEditModal({
-  product, categories, defaultCat, onClose, onSaved,
-}: {
-  product: Product | "new" | null;
-  categories: Category[];
-  defaultCat: string;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  useT(); // re-render this screen when the language changes
-  const [name, setName] = useState("");
-  const [price, setPrice] = useState("");
-  const [cost, setCost] = useState("");
-  const [stock, setStock] = useState("");
-  const [catId, setCatId] = useState("");
-  const [img, setImg] = useState("");
-  const [imgBase64, setImgBase64] = useState<string>("");   // data URI if picked from device
-  const [pickingImage, setPickingImage] = useState(false);
-  const [fav, setFav] = useState(false);
-  // The Shopster product ID.  Required: every branch's copy of a product is
-  // matched by it, and the server refuses a blank or one already on sale here.
-  const [barcode, setBarcode] = useState("");
-  const [saveError, setSaveError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const isNew = product === "new";
-
-  useEffect(() => {
-    setSaveError("");
-    if (product && product !== "new") {
-      setBarcode(product.barcode || "");
-      setName(product.name); setPrice(String(product.price));
-      setCost(String(product.cost)); setStock(String(product.stock));
-      setCatId(product.category_id); setImg(product.image_url);
-      setImgBase64(product.image_base64 || "");
-      setFav(product.is_favorite);
-    } else if (product === "new") {
-      setBarcode("");
-      setName(""); setPrice(""); setCost("0"); setStock("0");
-      setCatId(defaultCat); setImg(""); setImgBase64(""); setFav(false);
-    }
-  }, [product, defaultCat]);
-
-  // Pick from device → resize to 800px max → JPEG 70% → base64.
-  // The resize cap keeps the row under ~80 KB so the Postgres TEXT column
-  // doesn't bloat with multi-MB photos.
-  const pickImage = async () => {
-    setPickingImage(true);
-    try {
-      // The permission prompt and the gallery both take the app to the
-      // background; neither should sign the admin out mid-edit.
-      const perm = await whileAway(() => ImagePicker.requestMediaLibraryPermissionsAsync());
-      if (!perm.granted) {
-        setPickingImage(false);
-        return;
-      }
-      const result = await whileAway(() => ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 1,
-      }));
-      if (result.canceled || !result.assets?.[0]) {
-        setPickingImage(false);
-        return;
-      }
-      const original = result.assets[0];
-      // 512px matches the server's cap (bravepos.images.MAX_DIM). It used to be
-      // 800, which the server would then downscale on save — a second lossy
-      // re-encode of an already-lossy JPEG, for an image only ever shown as a
-      // thumbnail. Matching the cap means what we send is what gets stored.
-      const manipulated = await ImageManipulator.manipulateAsync(
-        original.uri,
-        [{ resize: { width: 512 } }],
-        { compress: 0.7, format: ImageManipulator.SaveFormat.JPEG, base64: true },
-      );
-      if (manipulated.base64) {
-        setImgBase64(`data:image/jpeg;base64,${manipulated.base64}`);
-        setImg(""); // clear the URL field so the new image wins
-      }
-    } catch (e) {
-      console.warn(tr("admin.image_pick_failed"), e);
-    } finally {
-      setPickingImage(false);
-    }
-  };
-
-  const clearImage = () => {
-    setImg("");
-    setImgBase64("");
-  };
-
-  const save = async () => {
-    if (!name.trim() || !price || !catId) return;
-    if (!barcode.trim()) {
-      setSaveError(tr("admin.shopster_id_required"));
-      return;
-    }
-    const body: Record<string, any> = {
-      name, barcode: barcode.trim(),
-      price: parseFloat(price), cost: parseFloat(cost || "0"),
-      category_id: catId,
-      image_url: img || "",
-      image_base64: imgBase64 || "",
-      is_favorite: fav, tax_type: "V", product_type: "P",
-    };
-    // If neither image source is set, fall back to the default placeholder so
-    // the product list grid still shows *something* instead of a broken icon.
-    if (!body.image_url && !body.image_base64) {
-      body.image_url = "https://images.pexels.com/photos/36500580/pexels-photo-36500580.jpeg?w=400";
-    }
-    // Opening stock only.  After that stock moves through Stock-In / Stock-Out
-    // / Adjust so every change leaves a movement behind — and a save from a
-    // form opened before a sale would otherwise put the sold units back.
-    if (isNew) body.stock = parseInt(stock || "0");
-    // The response is checked now: a refused save (a Shopster ID already in
-    // use) used to close the form as if it had worked.
-    setSaving(true);
-    setSaveError("");
-    try {
-      const res = isNew
-        ? await apiFetch(`${API}/products`, {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-          })
-        : await apiFetch(`${API}/products/${(product as Product).id}`, {
-            method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-          });
-      if (!res.ok) {
-        setSaveError(await apiErrorMessage(res));
-        return;
-      }
-      onSaved();
-    } catch {
-      setSaveError(tr("admin.save_failed_network"));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Modal visible={!!product} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.modalOverlay}>
-        {product && (
-          <View style={styles.editModal} testID="product-edit-modal">
-            <View style={styles.modalHead}>
-              <TouchableOpacity onPress={onClose}><Ionicons name="close" size={24} color={C.ink2} /></TouchableOpacity>
-              <Text style={styles.modalTitle}>{isNew ? tr("admin.add_product_2") : tr("admin.edit_product")}</Text>
-              <View style={{ width: 24 }} />
-            </View>
-            <ScrollView contentContainerStyle={{ padding: 20, gap: 14 }}>
-              <Text style={styles.formLabel}>{tr("common.name")}</Text>
-              <TextInput style={styles.formInput} value={name} onChangeText={setName} placeholder={tr("admin.product_name")} testID="prod-name" />
-              <Text style={styles.formLabel}>{tr("admin.shopster_id")}</Text>
-              <TextInput style={styles.formInput} value={barcode} onChangeText={setBarcode} autoCapitalize="none" autoCorrect={false} placeholder="e.g. 39722" testID="prod-barcode" />
-              <View style={{ flexDirection: "row", gap: 12 }}>
-                <View style={{ flex: 1, gap: 6 }}>
-                  <Text style={styles.formLabel}>{tr("admin.price_thb")}</Text>
-                  <TextInput style={styles.formInput} value={price} onChangeText={setPrice} keyboardType="decimal-pad" placeholder="0.00" testID="prod-price" />
-                </View>
-                <View style={{ flex: 1, gap: 6 }}>
-                  <Text style={styles.formLabel}>{tr("admin.cost_thb")}</Text>
-                  <TextInput style={styles.formInput} value={cost} onChangeText={setCost} keyboardType="decimal-pad" placeholder="0.00" testID="prod-cost" />
-                </View>
-              </View>
-              <Text style={styles.formLabel}>{tr("common.stock")}</Text>
-              {isNew ? (
-                <TextInput style={styles.formInput} value={stock} onChangeText={setStock} keyboardType="number-pad" placeholder="0" testID="prod-stock" />
-              ) : (
-                <>
-                  <TextInput style={[styles.formInput, { backgroundColor: C.bg, color: C.ink2 }]} value={stock} editable={false} testID="prod-stock" />
-                  <Text style={{ fontSize: 12, color: C.ink3 }}>{tr("admin.stock_edit_hint")}</Text>
-                </>
-              )}
-              <Text style={styles.formLabel}>{tr("admin.image")}</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                <View style={styles.imgThumb}>
-                  {imgBase64 || img ? (
-                    <Image source={{ uri: imgBase64 || img }} style={styles.imgThumbImage} />
-                  ) : (
-                    <Ionicons name="image-outline" size={36} color={C.ink3} />
-                  )}
-                </View>
-                <View style={{ flex: 1, gap: 8 }}>
-                  <TouchableOpacity
-                    style={styles.imgPickBtn}
-                    onPress={pickImage}
-                    disabled={pickingImage}
-                    testID="prod-img-pick"
-                  >
-                    <Ionicons name="camera-outline" size={18} color={C.ink} />
-                    <Text style={styles.imgPickBtnText}>
-                      {pickingImage ? tr("admin.loading") : (imgBase64 || img ? tr("admin.change_image") : tr("admin.choose_image"))}
-                    </Text>
-                  </TouchableOpacity>
-                  {(imgBase64 || img) && (
-                    <TouchableOpacity onPress={clearImage} testID="prod-img-clear">
-                      <Text style={styles.imgClearText}>{tr("admin.remove_image")}</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              </View>
-              <Text style={styles.formLabel}>{tr("admin.category")}</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                {categories.map((c) => (
-                  <TouchableOpacity
-                    key={c.id}
-                    style={[styles.catPick, catId === c.id && styles.catPickActive]}
-                    onPress={() => setCatId(c.id)}
-                  >
-                    <Text style={[styles.catPickText, catId === c.id && { color: C.surface }]}>
-                      {c.name}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-              <TouchableOpacity
-                style={styles.favToggle}
-                onPress={() => setFav((f) => !f)}
-                testID="prod-fav-toggle"
-              >
-                <Ionicons
-                  name={fav ? "heart" : "heart-outline"}
-                  size={22}
-                  color={fav ? C.brand : C.ink3}
-                />
-                <Text style={{ color: fav ? C.brand : C.ink2, fontWeight: "600" }}>
-                  {fav ? tr("common.favorite") : tr("admin.mark_as_favorite")}
-                </Text>
-              </TouchableOpacity>
-              {!!saveError && (
-                <Text style={{ color: C.danger, fontSize: 13 }} testID="prod-save-error">{saveError}</Text>
-              )}
-              <TouchableOpacity style={[styles.primaryBtn, saving && { opacity: 0.6 }]} onPress={save} disabled={saving} testID="prod-save">
-                <Text style={styles.primaryBtnText}>{isNew ? tr("admin.create") : tr("admin.save_changes")}</Text>
-              </TouchableOpacity>
-              {/*
-                No delete here. Removing a product is a backoffice job now.
-
-                This button called DELETE /products/<id>, which destroys the
-                row — and profit is computed live off `product.cost`, because
-                OrderItem snapshots name and price but never cost. So deleting
-                a product rewrote the margin on bills that were already closed:
-                a 599 sale at 400 cost stopped reading 199 profit and started
-                reading 599. Nothing on screen said so.
-
-                The backoffice equivalent takes it off sale and leaves every
-                past figure alone, and it can be undone.
-              */}
-            </ScrollView>
-          </View>
-        )}
-      </View>
-    </Modal>
-  );
-}
 
 // =================== DRAWER / SHIFT ===================
 type ShiftType = {

@@ -26,6 +26,7 @@ import { usePrinter } from "../lib/printerHost";
 import { setBusy } from "../lib/otaAutoUpdate";
 import { holdLock } from "../lib/appLock";
 import { useSelfOrderPrinting } from "../lib/useSelfOrderPrinting";
+import { useCsSlipPrinting } from "../lib/useCsSlipPrinting";
 import { useSuggestions, type Suggestion } from "../lib/useSuggestions";
 import {
   addOnSlipLines, baseProductId, canAddIn, categoriesByProduct, cleanPicks, lineGross, lineKey,
@@ -216,6 +217,9 @@ export default function POS() {
   // Gated on the branch's self_order_enabled flag inside the hook — a branch
   // that doesn't use self-ordering never polls and never prints.
   const highVolumeBranch = useSelfOrderPrinting(printReceipt, activeBranchName, authLoaded, activeBranchId);
+  // The customer-service branch's tablet prints the kitchen slips for orders
+  // taken in the backoffice.  Gated on the branch's is_cs flag inside the hook.
+  useCsSlipPrinting(printReceipt, authLoaded, activeBranchId);
 
   useEffect(() => {
     (async () => {
