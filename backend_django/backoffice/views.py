@@ -39,7 +39,8 @@ from bravepos.models import (
     AppRelease,
     AuditLog,
     Branch,
-    BRANCH_DELIVERY_CHOICES, BRANCH_LOCATION_TYPE_CHOICES, BRANCH_POS_TYPE_CHOICES,
+    BRANCH_DELIVERY_CHOICES, BRANCH_LOCATION_TYPE_CHOICES, BRANCH_PHONE_TYPE_CHOICES,
+    BRANCH_POS_TYPE_CHOICES,
     BRANCH_REGION_CHOICES, BRANCH_TYPE_CHOICES,
     BranchSession,
     Category,
@@ -683,6 +684,11 @@ def _build_transaction_row(o, tax_percent, tax_mode, service_charge_pct):
     # Omise card surcharge (0 for other methods) — passed through so the
     # detail panel / export can show it if needed.
     processing_fee = (o.processing_fee or Decimal(0)) + (o.processing_fee_vat or Decimal(0))
+    # The bill's whole-baht rounding: what the customer actually paid for the
+    # goods, minus the net after discount.  ``total`` also carries the card
+    # surcharge, which is not rounding, so it comes off first — the same
+    # derivation as the self-order page (public_views._summary_money).
+    rounding_adj = (o.total or Decimal(0)) - processing_fee - taxable
 
     items_data = []
     add_on_total = Decimal(0)
@@ -707,7 +713,7 @@ def _build_transaction_row(o, tax_percent, tax_mode, service_charge_pct):
         # Lines of the bill, not counting add-ons on them.
         "line_count": sum(1 for d in items_data if not d["add_on"]),
         "service_charge": service_charge,
-        "rounding_adj": Decimal(0),
+        "rounding_adj": rounding_adj,
         "shipping_fee": Decimal(0),
         "processing_fee": processing_fee,
         "tax_amount": tax_amount,
@@ -6581,8 +6587,9 @@ def _apply_branch_form(b: Branch, post, user=None) -> Branch:
         b.grab_linked_at = timezone.now() if grab_id else None
     b.grab_merchant_id = grab_id
     b.address = (post.get("address") or "").strip()
-    b.phone = (post.get("phone") or "").strip()
-    b.logo_url = (post.get("logo_url") or "").strip()
+    # No phone or logo here: the phone is the "Phone numbers" history table
+    # (branch_register, copied to b.phone on save) and every branch uses the
+    # one shop logo, so a branch's old logo_url is left as it was, unused.
     b.open_time = (post.get("open_time") or "09:00").strip() or "09:00"
     b.close_time = (post.get("close_time") or "22:00").strip() or "22:00"
     b.peak_account_code = (post.get("peak_account_code") or "BSV003").strip() or "BSV003"
@@ -6604,17 +6611,21 @@ def _apply_branch_form(b: Branch, post, user=None) -> Branch:
     return b
 
 
-BRANCH_TABS = ("directory", "sales", "managers", "pos")
+BRANCH_TABS = ("directory", "sales", "managers", "pos", "phones")
+# The history tabs, and the branch_register.HISTORY table each one lists.
+BRANCH_HISTORY_TABS = {"managers": "mgr", "pos": "pos", "phones": "phone"}
 
 
 @login_required
 def branch_list(request):
-    """The Branches page, in four tabs.
+    """The Branches page, in five tabs.
 
     * Directory — the branch register as a filtered table (the shopify
       BRANCH_MASTER admin), with each branch's current manager and POS.
     * Sales — the card-per-branch comparison this page always was, unchanged.
-    * Managers / POS history — every history row across branches.
+    * Managers / POS history / Phone number history — every history row
+      across branches.  Phone numbers include each Wi-Fi router's SIM, so
+      accounting can see which branch a phone bill belongs to.
 
     An old link carrying ``from``/``to`` but no tab still lands on Sales.
     """
@@ -6630,7 +6641,7 @@ def branch_list(request):
         if want_csv:
             return branch_register.directory_csv(data["rows"])
     else:
-        key = "mgr" if tab == "managers" else "pos"
+        key = BRANCH_HISTORY_TABS[tab]
         data = branch_register.history_list(request, key)
         if want_csv:
             return branch_register.history_csv(key, data["rows"])
@@ -6764,26 +6775,18 @@ def _register_form_context():
             "delivery_platform": BRANCH_DELIVERY_CHOICES,
         },
         "pos_type_choices": BRANCH_POS_TYPE_CHOICES,
+        "phone_type_choices": BRANCH_PHONE_TYPE_CHOICES,
     }
+
+
+# The add / edit branch form is about one branch and no date range, so the
+# header shows neither the branch picker nor the dates.
+BRANCH_FORM_TOPBAR = {"hide_branch": True, "hide_dates": True}
 
 
 @login_required
 def branch_detail(request, branch_id):
     b = get_object_or_404(Branch, id=branch_id)
-    topbar = _branch_topbar_context(request)
-    # On this page the header picker means "edit that branch instead". Without
-    # this it submitted `?branch=` back to the same URL and the form simply
-    # reloaded the branch already open, so the choice appeared to do nothing.
-    picked = topbar["branch"]
-    if (request.method == "GET" and request.GET.get("branch")
-            and picked is not None and picked.id != b.id):
-        return redirect("backoffice:branch_detail", branch_id=picked.id)
-    # The picker shows the branch being edited, not whichever one the reports
-    # were last scoped to.  An inactive branch isn't in the list, so on its own
-    # page it's added — otherwise the header named a different branch.
-    if not any(x.id == b.id for x in topbar["branches"]):
-        topbar["branches"] = sorted(topbar["branches"] + [b], key=lambda x: x.name)
-    topbar["branch"] = b
     errors, form_errors = [], []
     history = branch_register.history_rows(b)
     if request.method == "POST":
@@ -6796,6 +6799,7 @@ def branch_detail(request, branch_id):
         form_errors = (branch_errors(b) + register_errs
                        + branch_register.register_errors(b) + history_errs)
         if not errors and not form_errors:
+            b.phone = branch_register.shop_phone_after_save(b, history)
             with transaction.atomic():
                 b.save()
                 branch_register.save_history(b, history)
@@ -6820,7 +6824,7 @@ def branch_detail(request, branch_id):
         "grab_outlets": _grab_outlet_choices(b),
         "taken_names": _taken_branch_names(b),
         **_payment_context(b, request.user),
-        **topbar,
+        **BRANCH_FORM_TOPBAR,
     }
     return render(request, "backoffice/branch_form.html", context)
 
@@ -6841,6 +6845,7 @@ def branch_new(request):
         form_errors = (branch_errors(b) + register_errs
                        + branch_register.register_errors(b) + history_errs)
         if not errors and not form_errors:
+            b.phone = branch_register.shop_phone_after_save(b, history)
             with transaction.atomic():
                 b.save()
                 branch_register.save_history(b, history)
@@ -6862,7 +6867,7 @@ def branch_new(request):
             "grab_outlets": _grab_outlet_choices(b),
             "taken_names": _taken_branch_names(b),
             **_payment_context(b, request.user),
-            **_branch_topbar_context(request),
+            **BRANCH_FORM_TOPBAR,
         }
         return render(request, "backoffice/branch_form.html", context)
     # Show the payment config this branch is about to inherit rather than an
@@ -6882,7 +6887,7 @@ def branch_new(request):
         "grab_outlets": _grab_outlet_choices(blank),
         "taken_names": _taken_branch_names(blank),
         **_payment_context(blank, request.user),
-        **_branch_topbar_context(request),
+        **BRANCH_FORM_TOPBAR,
     }
     return render(request, "backoffice/branch_form.html", context)
 
@@ -7009,13 +7014,12 @@ def shop_settings(request):
         if branch:
             branch.name = (request.POST.get("branch_name") or branch.name).strip() or branch.name
             branch.tax_id = (request.POST.get("tax_id") or "").strip()
-            branch.phone = (request.POST.get("phone") or "").strip()
+            # Phone: the branch page's phone history.  Logo: one for the shop.
             branch.address_line_1 = (request.POST.get("address_line_1") or "").strip()
             branch.address_line_2 = (request.POST.get("address_line_2") or "").strip()
             branch.address = "\n".join(
                 line for line in [branch.address_line_1, branch.address_line_2] if line
             )
-            branch.logo_url = (request.POST.get("logo_url") or "").strip()
             branch.save()
 
         qs = f"?branch={branch.id}" if branch else ""

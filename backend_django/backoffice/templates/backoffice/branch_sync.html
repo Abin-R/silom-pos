@@ -31,6 +31,24 @@
     to match, nothing of theirs removed</div>
 {% endblock %}
 
+{% block extra_head %}
+<style>
+  .sync-spin { width: 14px; height: 14px; border-radius: 50%; display: inline-block;
+    border: 2px solid currentColor; border-right-color: transparent;
+    animation: sync-spin .8s linear infinite; vertical-align: -2px; }
+  @keyframes sync-spin { to { transform: rotate(360deg); } }
+  .sync-loading { opacity: .45; pointer-events: none; transition: opacity .15s; }
+</style>
+{% endblock %}
+
+{% block topbar_end %}
+  {# The same Sync as at the end of the preview, without scrolling to it. #}
+  {% if previews %}
+  <button type="submit" form="syncForm" class="btn btn-blue" id="syncTopBtn">
+    <svg><use href="#i-check"/></svg> Sync these branches</button>
+  {% endif %}
+{% endblock %}
+
 {% block content %}
 
 <div class="banner b-blue">
@@ -55,7 +73,7 @@
         <label class="check" style="padding:8px 10px;border-radius:8px;
                {% if source and b.id == source.id %}background:var(--blue-soft){% endif %}">
           <input type="radio" name="source" value="{{ b.id }}"
-                 onchange="this.form.submit()"
+                 onchange="this.form.requestSubmit ? this.form.requestSubmit() : this.form.submit()"
                  {% if source and b.id == source.id %}checked{% endif %}>
           <b style="font-weight:620">{{ b.name }}</b>
         </label>
@@ -74,13 +92,15 @@
     </div>
 
     <div class="panel" style="flex:1;min-width:260px">
-      <div class="panel-h">Copy to</div>
+      <div class="panel-h">Copy to
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-sm" id="tickAll" hidden>Tick all</button>
+      </div>
       <div style="padding:12px 14px;display:flex;flex-direction:column;gap:2px">
         {% for b in all_branches %}
         {% if not source or b.id != source.id %}
         <label class="check" style="padding:8px 10px;border-radius:8px">
           <input type="checkbox" name="targets" value="{{ b.id }}"
-                 onchange="this.form.submit()"
                  {% if b.id|stringformat:'s' in target_ids %}checked{% endif %}>
           <b style="font-weight:620">{{ b.name }}</b>
         </label>
@@ -98,7 +118,6 @@
         {% for s in all_sections %}
         <label class="check" style="padding:8px 10px;border-radius:8px;align-items:flex-start">
           <input type="checkbox" name="sections" value="{{ s.key }}"
-                 onchange="this.form.submit()"
                  {% if s.key in section_keys %}checked{% endif %}>
           <span><b style="font-weight:620">{{ s.label }}</b><br>
             <span style="font-size:12.5px;color:var(--mut)">{{ s.blurb }}</span></span>
@@ -106,18 +125,23 @@
         {% endfor %}
       </div>
       {% comment %}
-        The boxes submit on change where there is JS. This button is what makes
-        the page work without it, rather than leaving the selection unreachable.
+        Ticking a branch or a section does not reload the page.  It used to,
+        and with many branches ticked each reload took seconds: a reload that
+        started a few ticks earlier finished after the later ones and redrew
+        the page without them.  This button is the one way to a new preview.
       {% endcomment %}
-      <div class="srow">
-        <button type="submit" class="btn btn-sm">
+      <div class="srow" style="flex-wrap:wrap;gap:10px">
+        <button type="submit" class="btn btn-sm" id="previewBtn">
           <svg><use href="#i-search"/></svg> Show what will change</button>
+        <span id="staleNote" class="hint" hidden>Your ticks have changed. Press
+          <b>Show what will change</b> to see them before you sync.</span>
       </div>
     </div>
   </div>
 </form>
 
 {# ── The sync: a POST, reachable only from a preview that is on screen ── #}
+<div id="previewArea">
 {% if previews %}
 {% for pv in previews %}
 <div class="panel" style="margin-top:16px">
@@ -233,7 +257,7 @@
   nobody is looking at — and the preview above names every row it would touch,
   so nothing is taken off sale unseen.
 {% endcomment %}
-<form method="post" action="{% url 'backoffice:branch_sync' %}"
+<form method="post" action="{% url 'backoffice:branch_sync' %}" id="syncForm"
       onsubmit="return confirm('Sync {{ source.name|escapejs }} onto the branches above?\n\n{% for s in sections %}{{ s.label|escapejs }}{% if not forloop.last %}, {% endif %}{% endfor %} will be added and edited to match.{% if 'payment_types' in section_keys %} Payment types will be made identical — types only the target has are deleted.{% endif %} Stock is not touched.');">
   {% csrf_token %}
   <input type="hidden" name="source" value="{{ source.id }}">
@@ -249,7 +273,7 @@
   </label>
   {% endif %}
   <div class="form-actions" style="margin-top:16px">
-    <button type="submit" class="btn btn-blue">
+    <button type="submit" class="btn btn-blue" id="syncBtn">
       <svg><use href="#i-check"/></svg> Sync these branches</button>
     <div class="spacer"></div>
     <span style="font-size:12.5px;color:var(--mut)">
@@ -276,5 +300,65 @@
   </div>
 </div>
 {% endif %}
+</div>
 
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+// The Sync button carries the branches and sections of the preview on screen,
+// not the boxes as they are now.  Once a box changes it is held until the
+// preview is shown again, so it never syncs a list nobody has looked at.
+(function () {
+  var form = document.getElementById("pickForm");
+  if (!form) return;
+  var note = document.getElementById("staleNote");
+  var preview = document.getElementById("previewBtn");
+  var syncs = [document.getElementById("syncBtn"), document.getElementById("syncTopBtn")]
+    .filter(Boolean);
+  var boxes = form.querySelectorAll('input[name="targets"], input[name="sections"]');
+  var shown = Array.prototype.map.call(boxes, function (b) { return b.checked; });
+  function update() {
+    var changed = Array.prototype.some.call(boxes, function (b, i) { return b.checked !== shown[i]; });
+    note.hidden = !changed;
+    preview.classList.toggle("btn-blue", changed);
+    syncs.forEach(function (b) {
+      b.disabled = changed;
+      b.title = changed ? "Press \u201cShow what will change\u201d first" : "";
+    });
+    var targets = form.querySelectorAll('input[name="targets"]');
+    var all = targets.length && Array.prototype.every.call(targets, function (b) { return b.checked; });
+    tickAll.textContent = all ? "Untick all" : "Tick all";
+  }
+
+  var tickAll = document.getElementById("tickAll");
+  tickAll.hidden = !form.querySelector('input[name="targets"]');
+  tickAll.addEventListener("click", function () {
+    var targets = form.querySelectorAll('input[name="targets"]');
+    var all = Array.prototype.every.call(targets, function (b) { return b.checked; });
+    targets.forEach(function (b) { b.checked = !all; });
+    update();
+  });
+
+  // Building the preview for many branches takes a few seconds: say so,
+  // and stop a second press starting a second build.
+  form.addEventListener("submit", function () {
+    preview.disabled = true;
+    preview.innerHTML = '<span class="sync-spin"></span> Loading what will change\u2026';
+    note.hidden = true;
+    syncs.forEach(function (b) { b.disabled = true; });
+    var area = document.getElementById("previewArea");
+    if (area) area.classList.add("sync-loading");
+  });
+  // Coming Back to this page from the browser history shows it as it was
+  // left, spinner included; put the button back.
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted) window.location.reload();
+  });
+  form.addEventListener("change", function (e) {
+    if (e.target.name === "targets" || e.target.name === "sections") update();
+  });
+  update();
+})();
+</script>
 {% endblock %}

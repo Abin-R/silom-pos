@@ -30,36 +30,6 @@
 
   <div class="panel">
     <div class="panel-h">Identity</div>
-    <div style="padding:20px 20px 4px;display:flex;align-items:flex-start;gap:18px">
-      <div id="logoPreview"
-           style="width:110px;height:110px;border:1px solid var(--line);border-radius:12px;
-                  background:var(--sunk);display:flex;align-items:center;justify-content:center;
-                  overflow:hidden;flex-shrink:0;color:var(--mut2);font-size:12px">
-        {% if branch_obj.logo_url %}
-          <img src="{{ branch_obj.logo_url }}" alt="" style="width:100%;height:100%;object-fit:contain">
-        {% else %}No logo{% endif %}
-      </div>
-      <div style="flex:1;min-width:0">
-        <label class="flabel" for="logoUrl" style="display:block;margin-bottom:7px">Logo</label>
-        <input type="url" name="logo_url" id="logoUrl" class="inp"
-               value="{{ branch_obj.logo_url }}"
-               placeholder="Paste an image URL, or upload below">
-        <div style="display:flex;gap:9px;align-items:center;margin-top:10px;flex-wrap:wrap">
-          <label class="btn btn-sm" style="margin:0">
-            <svg><use href="#i-dl"/></svg> Upload from device
-            <input type="file" id="logoFile" accept="image/*" hidden>
-          </label>
-          {% if branch_obj.logo_url %}
-          <button type="button" class="btn btn-sm btn-danger" id="logoClear">Remove</button>
-          {% endif %}
-          <span id="logoStatus" style="font-size:12.5px;color:var(--mut)"></span>
-        </div>
-        <div class="hint" style="margin-top:8px">
-          PNG or JPG. Files are embedded as data: URLs and printed on this branch's receipts — keep under ~500 KB.
-        </div>
-      </div>
-    </div>
-
     <div class="form-grid">
       <div class="field">
         <label for="f-name">Branch name</label>
@@ -97,11 +67,6 @@
         </select>
         <span class="hint">This branch's outlet on Grab, used to sync stock with Grab —
           one outlet per branch, never shared. Blank means this branch is not synced.</span>
-      </div>
-      <div class="field">
-        <label for="f-phone">Phone</label>
-        <input id="f-phone" type="text" name="phone" value="{{ branch_obj.phone }}"
-               placeholder="Blank inherits the shop phone">
       </div>
       <div class="field">
         <label for="f-peak">Peak account code</label>
@@ -221,6 +186,18 @@
         </select>
       </div>
       <div class="field">
+        <label for="f-gprate">GP rate (%)</label>
+        <input id="f-gprate" type="number" name="gp_rate" value="{{ branch_obj.gp_rate|default_if_none:'' }}"
+               min="0" max="100" step="0.01" placeholder="e.g. 25" inputmode="decimal">
+        <span class="hint">Share of sales the location takes. Blank = not set.</span>
+      </div>
+      <div class="field">
+        <label for="f-gpfix">GP fix (THB)</label>
+        <input id="f-gpfix" type="number" name="gp_fix" value="{{ branch_obj.gp_fix|default_if_none:'' }}"
+               min="0" step="0.01" placeholder="e.g. 15000" inputmode="decimal">
+        <span class="hint">Fixed GP amount in baht. Blank = not set.</span>
+      </div>
+      <div class="field">
         <label for="f-opendate">Open date</label>
         <input id="f-opendate" type="date" name="open_date" value="{{ branch_obj.open_date|date:'Y-m-d' }}">
       </div>
@@ -253,9 +230,10 @@
 
   {% comment %}
     History tables (shopify's BranchDetail / BranchManager / BranchPos
-    inlines). Rows post as parallel lists (loc__id, loc__floor, …), one entry
-    per row. Saved rows can be edited but never removed: a manager or POS that
-    changes gets an end date. Only a row added and not yet saved has an ✕.
+    inlines, plus phone numbers). Rows post as parallel lists (loc__id,
+    loc__floor, …), one entry per row. Saved rows can be edited but never
+    removed: a manager, POS or phone number that changes gets an end date.
+    Only a row added and not yet saved has an ✕.
   {% endcomment %}
   <div class="panel" style="margin-top:16px" id="locations">
     <div class="panel-h">Location history <span class="sm">floor and zone in the mall</span>
@@ -356,6 +334,41 @@
       <td><button type="button" class="btn btn-sm btn-danger" data-drop-row title="Remove this unsaved row">✕</button></td>
     </tr></template>
     <div class="hist-empty" {% if history.pos %}hidden{% endif %}>No POS history yet.</div>
+  </div>
+
+  <div class="panel" style="margin-top:16px" id="phones">
+    <div class="panel-h">Phone numbers <span class="sm">the shop phone and the Wi-Fi router SIM, and when</span>
+      <div class="spacer"></div>
+      <button type="button" class="btn btn-sm" data-add-row="phone"><svg><use href="#i-plus"/></svg> Add row</button>
+    </div>
+    <table class="tbl hist-tbl">
+      <thead><tr><th>Phone number</th><th style="width:190px">Type</th><th style="width:160px">Start date</th><th style="width:160px">End date</th><th style="width:44px"></th></tr></thead>
+      <tbody id="rows-phone">
+        {% for r in history.phone %}
+        <tr>
+          <td><input type="hidden" name="phone__id" value="{% if not r.is_new and r.pk %}{{ r.pk }}{% endif %}">
+              <input class="inp" type="tel" name="phone__phone_number" value="{{ r.phone_number }}" maxlength="32" placeholder="e.g. 081-234-5678"></td>
+          <td><select class="inp" name="phone__phone_type">
+                {% for v, l in phone_type_choices %}<option value="{{ v }}" {% if r.phone_type == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
+              </select></td>
+          <td><input class="inp" type="date" name="phone__start_date" value="{{ r.start_date|date:'Y-m-d' }}"></td>
+          <td><input class="inp" type="date" name="phone__end_date" value="{{ r.end_date|date:'Y-m-d' }}"></td>
+          <td>{% if r.is_new %}<button type="button" class="btn btn-sm btn-danger" data-drop-row title="Remove this unsaved row">✕</button>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <template id="tpl-phone"><tr>
+      <td><input type="hidden" name="phone__id" value="">
+          <input class="inp" type="tel" name="phone__phone_number" maxlength="32" placeholder="e.g. 081-234-5678"></td>
+      <td><select class="inp" name="phone__phone_type">
+            {% for v, l in phone_type_choices %}<option value="{{ v }}">{{ l }}</option>{% endfor %}
+          </select></td>
+      <td><input class="inp" type="date" name="phone__start_date"></td>
+      <td><input class="inp" type="date" name="phone__end_date"></td>
+      <td><button type="button" class="btn btn-sm btn-danger" data-drop-row title="Remove this unsaved row">✕</button></td>
+    </tr></template>
+    <div class="hist-empty" {% if history.phone %}hidden{% endif %}>No phone number yet.</div>
   </div>
   <div class="hint" style="margin:10px 4px 0;font-size:12px;color:var(--mut)">
     History rows are kept for good. To end one, set its end date; to fix one, edit it.
@@ -554,56 +567,6 @@
 
       input.addEventListener('input', check);
       check();  // a rejected save comes back with the clashing value still typed
-    }
-  })();
-</script>
-<script>
-  // Inline file-to-data-URL conversion. Lets users "upload" without us
-  // needing MEDIA_ROOT / file storage — image lives as a data: URL in the
-  // text field and is persisted alongside the rest of the form.
-  (function () {
-    const fileInput = document.getElementById('logoFile');
-    const urlInput  = document.getElementById('logoUrl');
-    const preview   = document.getElementById('logoPreview');
-    const status    = document.getElementById('logoStatus');
-    const clearBtn  = document.getElementById('logoClear');
-
-    function renderPreview(src) {
-      preview.innerHTML = src
-        ? `<img src="${src}" style="width:100%;height:100%;object-fit:contain;">`
-        : 'No logo';
-    }
-
-    if (fileInput) {
-      fileInput.addEventListener('change', (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        if (file.size > 800 * 1024) {
-          status.textContent = `Too large (${Math.round(file.size/1024)} KB). Resize and try again.`;
-          status.style.color = 'var(--red-d)';
-          return;
-        }
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          urlInput.value = ev.target.result;
-          renderPreview(ev.target.result);
-          status.textContent = `${Math.round(file.size/1024)} KB loaded`;
-          status.style.color = 'var(--green)';
-        };
-        reader.readAsDataURL(file);
-      });
-    }
-
-    if (urlInput) {
-      urlInput.addEventListener('input', (e) => renderPreview(e.target.value));
-    }
-
-    if (clearBtn) {
-      clearBtn.addEventListener('click', () => {
-        urlInput.value = '';
-        renderPreview('');
-        status.textContent = '';
-      });
     }
   })();
 </script>

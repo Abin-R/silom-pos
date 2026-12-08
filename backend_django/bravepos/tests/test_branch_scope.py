@@ -110,30 +110,23 @@ class BranchScopeStickyTests(TestCase):
 
 
 class BranchEditPickerTests(BranchScopeStickyTests):
-    """On a branch's edit page the header picker opens that branch's edit page.
-
-    It used to submit `?branch=` back to the same URL, which reloaded the
-    branch already open — picking another branch looked like it did nothing,
-    and the picker showed the report scope rather than the branch on screen.
-    """
+    """A branch's edit page has no header branch picker (2026-12-08): it is
+    about the one branch on screen, so it neither shows nor changes the
+    branch the reports are scoped to."""
 
     def _detail(self, b):
         return reverse("backoffice:branch_detail", args=[b.id])
 
-    def test_picker_shows_the_branch_being_edited(self):
-        self.client.get(reverse("backoffice:dashboard"), {"branch": str(self.chosen.id)})
+    def test_the_edit_page_has_no_branch_picker(self):
         response = self.client.get(self._detail(self.default))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["branch"], self.default)
+        self.assertTrue(response.context["hide_branch"])
         self.assertEqual(response.context["branch_obj"], self.default)
+        self.assertNotContains(response, 'aria-label="Branch" data-spick')
 
-    def test_picking_another_branch_opens_its_edit_page(self):
-        response = self.client.get(self._detail(self.default), {"branch": str(self.chosen.id)})
-        self.assertRedirects(response, self._detail(self.chosen))
-        # And it is the scope the reports follow from now on.
-        self.assertEqual(self._branch_on("dashboard"), self.chosen)
-
-    def test_picking_the_same_branch_just_renders(self):
+    def test_opening_a_branch_leaves_the_report_scope_alone(self):
+        self.client.get(reverse("backoffice:dashboard"), {"branch": str(self.chosen.id)})
         response = self.client.get(self._detail(self.default), {"branch": str(self.default.id)})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["branch_obj"], self.default)
+        self.assertEqual(self._branch_on("dashboard"), self.chosen)

@@ -219,6 +219,8 @@ BRANCH_LOCATION_TYPE_CHOICES = [
 ]
 BRANCH_DELIVERY_CHOICES = [("No", "No"), ("Grab", "Grab")]
 BRANCH_POS_TYPE_CHOICES = [("SilomPOS", "SilomPOS"), ("BravePOS", "BravePOS"), ("-", "- (no POS)")]
+BRANCH_PHONE_SHOP = "Shop"
+BRANCH_PHONE_TYPE_CHOICES = [(BRANCH_PHONE_SHOP, "Shop phone"), ("WiFi", "Wi-Fi router SIM")]
 
 BRANCH_STATUS_UPCOMING = "Upcoming"
 BRANCH_STATUS_ACTIVE = "Active"
@@ -433,8 +435,15 @@ class Branch(models.Model):
     # The SilomPOS branch objectId.  Silom reuses a branch for the next
     # location, so the id moves with it — hence unique-when-set, not a key.
     silom_branch_id = models.CharField(max_length=50, blank=True, default="")
+    # GP the location charges this branch: a percentage of sales (``gp_rate``,
+    # e.g. 25.00 = 25 %) and/or a fixed amount in THB (``gp_fix``).  Null is
+    # "not set", which is not the same as an agreed GP of 0.
+    gp_rate = models.DecimalField("GP rate (%)", max_digits=5, decimal_places=2,
+                                  null=True, blank=True)
+    gp_fix = models.DecimalField("GP fix (THB)", max_digits=12, decimal_places=2,
+                                 null=True, blank=True)
 
-    active = models.BooleanField(default=True)
+    active =models.BooleanField(default=True)
     # A branch kept for trying things out, not a shop ("test branch (IND)",
     # "test branch (TH)").  Ticked on the branch edit page.  Alerts that are
     # about how a shop is run leave it out — see periodic_check_alerts.
@@ -599,6 +608,54 @@ class BranchPosHistory(models.Model):
 
     def __str__(self) -> str:
         return f"{self.branch_id} {self.pos_type or '-'}: {self.pos_name or '-'}"
+
+
+class BranchPhone(models.Model):
+    """A phone number a branch has, and when: the shop's own phone, or the SIM
+    in its Wi-Fi router (which accounting pays a monthly bill for).
+
+    Dated like the other history tables, so a number that changes gets an end
+    date and a new row rather than an overwrite.  ``Branch.phone`` keeps a
+    copy of the current shop phone (``current_branch_phone``) for the API and
+    the other apps that read the branch table.
+    """
+    START_FIELD, END_FIELD = "start_date", "end_date"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE, related_name="phones")
+    phone_number = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    phone_type = models.CharField(max_length=10, choices=BRANCH_PHONE_TYPE_CHOICES,
+                                  default=BRANCH_PHONE_SHOP)
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = BranchHistoryQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["branch__name", "start_date", "created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.branch_id} {self.phone_type}: {self.phone_number or '-'}"
+
+
+def current_branch_phone(rows, today) -> str:
+    """The shop phone in force on ``today`` among ``rows`` (BranchPhone rows,
+    saved or not): the one that started last, a row not yet saved counting as
+    the newest.  ``""`` when there is none."""
+    def in_force(r):
+        return (r.phone_type == BRANCH_PHONE_SHOP and r.phone_number
+                and (r.start_date is None or r.start_date <= today)
+                and (r.end_date is None or r.end_date >= today))
+
+    def newest(r):
+        unsaved = r._state.adding
+        return (r.start_date or datetime.date.min, unsaved,
+                0.0 if unsaved or r.created_at is None else r.created_at.timestamp())
+
+    current = sorted((r for r in rows if in_force(r)), key=newest, reverse=True)
+    return current[0].phone_number if current else ""
 
 
 # ─── Shop directory ──────────────────────────────────────────────────────────
