@@ -3087,7 +3087,22 @@ def cs_slips_pending(request):
     """
     from . import cs_orders
     return Response(cs_orders.claim_due_slips(
-        request.session_obj.branch, request.session_obj.id))
+        request.session_obj.branch, request.session_obj.id,
+        confirm=request.GET.get("confirm") == "1"))
+
+
+@api_view(['POST'])
+@require_session
+def cs_slip_printed(request, order_id):
+    """The tablet printed a CS slip handed out with ``?confirm=1``:
+    ``{"claim": "<the slip's claim>"}``.  See ``cs_orders.confirm_slip_printed``."""
+    from . import cs_orders
+    try:
+        result = cs_orders.confirm_slip_printed(request.session_obj.branch, order_id,
+                                                (request.data or {}).get("claim"))
+    except cs_orders.CsOrderError as exc:
+        return Response({"detail": str(exc)}, status=400)
+    return Response({"result": result})
 
 
 # ─── Order history filter choices ────────────────────────────────────────────

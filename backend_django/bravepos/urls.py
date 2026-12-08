@@ -124,6 +124,7 @@ urlpatterns = [
     # the URL root — see bravepos_api/urls.py.
     path('self-orders/pending', views.self_orders_pending),
     path('cs-slips/pending', views.cs_slips_pending),
+    path('cs-slips/<uuid:order_id>/printed', views.cs_slip_printed),
     path('self-orders/refund-due', views.self_orders_refund_due),
     path('orders/filter-options', views.order_filter_options),
     path('self-orders/<uuid:draft_id>/refunded', views.self_order_mark_refunded),

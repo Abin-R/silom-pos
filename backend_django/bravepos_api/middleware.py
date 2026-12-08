@@ -92,7 +92,8 @@ _READ_ONLY_ALLOWED = frozenset({
     "auth/login", "auth/pin-login", "auth/logout", "auth/switch-branch",
     "auth/verify-pin", "print-test", "suggestions", "crm/member", "crm/viewer-link",
 })
-_READ_ONLY_ALLOWED_PREFIXES = ("print-receipt/",)
+# "cs-slips/": the tablet confirming a kitchen slip it printed (its whole job).
+_READ_ONLY_ALLOWED_PREFIXES = ("print-receipt/", "cs-slips/")
 
 
 class CsTillReadOnlyMiddleware:

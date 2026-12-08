@@ -685,7 +685,12 @@ def edit_placed(cs, data, staff):
         if cs.delivery_at is None:
             cs.delivery_at = timezone.now()
         # Only what the kitchen slip shows prints it again (Shopster's rule).
-        reprint = cs.needs_reprint or (cs.printed_at is not None and _kitchen_snapshot(cs) != kitchen_before)
+        kitchen_changed = _kitchen_snapshot(cs) != kitchen_before
+        reprint = cs.needs_reprint or (cs.printed_at is not None and kitchen_changed)
+        if kitchen_changed:
+            # A slip being printed right now shows the old order: let go of
+            # its claim (see confirm_slip_printed).
+            cs.print_claimed_at = None
         if sale_elsewhere(cs):
             # Only delivery details, driver or notes changed (a bill change
             # was taken over above): Shopster's bill still stands.
@@ -750,6 +755,7 @@ def cancel(cs, staff):
         cs.cancelled_at = timezone.now()
         cs.cancelled_by = getattr(staff, "name", "") or ""
         cs.needs_reprint = cs.printed_at is not None
+        cs.print_claimed_at = None
         cs.save()
     # A link the customer still has must not take money for a cancelled order.
     return _disable_open_links(cs)
@@ -1013,8 +1019,11 @@ def remove_reference(cs, slip_id):
 
 def _reference_changed(cs):
     """The slip says "Reference File: Attached": a printed one goes out again."""
-    if cs.status == "placed" and cs.printed_at is not None:
-        CsOrder.objects.filter(pk=cs.pk).update(needs_reprint=True)
+    if cs.status != "placed":
+        return
+    rows = CsOrder.objects.filter(pk=cs.pk)
+    rows.filter(printed_at__isnull=False).update(needs_reprint=True, print_claimed_at=None)
+    rows.filter(printed_at__isnull=True).update(print_claimed_at=None)
 
 
 # ── The summary CS pastes into the chat ─────────────────────────────────────
@@ -1132,21 +1141,33 @@ def summary(cs, lang="th"):
 SLIP_LEAD_HOURS = 48
 
 
+# How long a slip handed to a tablet that confirms its prints waits for that
+# confirmation before it is handed out again (the printer was off, the reply
+# was lost, the app was killed mid-print).
+SLIP_CONFIRM_HOLD = datetime.timedelta(minutes=3)
+
+
 def _due_slips_q(now):
     from django.db.models import Q
     soon = now + datetime.timedelta(hours=SLIP_LEAD_HOURS)
     first_print = Q(status="placed", printed_at__isnull=True, delivery_at__lte=soon)
     reprint = Q(status__in=("placed", "cancelled"), needs_reprint=True, printed_at__isnull=False)
-    return first_print | reprint
+    free = Q(print_claimed_at__isnull=True) | Q(print_claimed_at__lt=now - SLIP_CONFIRM_HOLD)
+    return (first_print | reprint) & free
 
 
-def claim_due_slips(branch, claimant, now=None):
+def claim_due_slips(branch, claimant, now=None, confirm=False):
     """Claim and return the CS orders whose slip this tablet should print now.
 
-    The claiming UPDATE also marks the slip printed (and clears any reprint
-    request), so the row stops being due in the same statement that wins it.
-    No lease is needed, unlike self-orders: there is no "claimed but not yet
-    printed" state for a dead tablet to leave behind."""
+    ``confirm`` (the Android background printer): the slip is only held for
+    this tablet; it counts as printed when the tablet confirms it
+    (:func:`confirm_slip_printed`), and one not confirmed within
+    ``SLIP_CONFIRM_HOLD`` is handed out again, so a lost reply, a printer that
+    is off or an app killed mid-print never loses a slip.  Each slip carries
+    its ``claim`` token for the confirmation.
+
+    Without it (older app builds) the claiming UPDATE also marks the slip
+    printed, as before."""
     if branch is None or not branch.is_cs:
         return []
     now = now or timezone.now()
@@ -1162,12 +1183,46 @@ def claim_due_slips(branch, claimant, now=None):
         kind = ("cancelled" if row["status"] == "cancelled"
                 else "reprint" if row["printed_at"] is not None else "new")
         # Only one tablet can flip the row: rowcount decides who prints it.
-        if CsOrder.objects.filter(_due_slips_q(now), pk=pk).update(
-                print_claimed_at=now, print_claimed_by=str(claimant)[:64],
-                printed_at=now, needs_reprint=False):
+        fields = {"print_claimed_at": now, "print_claimed_by": str(claimant)[:64]}
+        if not confirm:
+            fields.update(printed_at=now, needs_reprint=False)
+        if CsOrder.objects.filter(_due_slips_q(now), pk=pk).update(**fields):
             won.append((pk, kind))
     orders = CsOrder.objects.select_related("pickup_branch", "driver").in_bulk([pk for pk, _ in won])
-    return [slip(orders[pk], kind) for pk, kind in won if pk in orders]
+    out = []
+    for pk, kind in won:
+        if pk in orders:
+            data = slip(orders[pk], kind)
+            if confirm:
+                data["claim"] = now.isoformat()
+            out.append(data)
+    return out
+
+
+def confirm_slip_printed(branch, order_id, claim):
+    """The tablet printed the slip it was handed under ``claim``.
+
+    Returns ``"printed"``.  If the order changed after it was handed out (an
+    edit or a cancel let go of the claim), the kitchen holds the old slip: it
+    is marked printed and a REPRINT becomes due (``"reprint"``).  A
+    confirmation for a claim already handed to someone else changes nothing
+    but the first-print time (``"superseded"``)."""
+    from django.utils.dateparse import parse_datetime
+    if branch is None or not branch.is_cs:
+        raise CsOrderError("Only the CS branch prints CS slips.")
+    claimed = parse_datetime(str(claim or ""))
+    if claimed is None:
+        raise CsOrderError("The claim is missing.")
+    rows = CsOrder.objects.filter(pk=order_id, branch=branch)
+    if not rows.exists():
+        raise CsOrderError("No such CS order at this branch.")
+    now = timezone.now()
+    if rows.filter(print_claimed_at=claimed).update(printed_at=now, needs_reprint=False, print_claimed_at=None):
+        return "printed"
+    if rows.filter(print_claimed_at__isnull=True, printed_at__isnull=True).update(printed_at=now, needs_reprint=True):
+        return "reprint"
+    rows.filter(printed_at__isnull=True).update(printed_at=now)
+    return "superseded"
 
 
 def _slip_phone(phone):
@@ -1273,6 +1328,6 @@ def request_reprint(cs, staff):
     if cs.printed_at is None:
         raise CsOrderError(f"{cs.reference}'s slip has not printed yet; it prints "
                            f"{SLIP_LEAD_HOURS} hours before the delivery time.")
-    CsOrder.objects.filter(pk=cs.pk).update(needs_reprint=True,
+    CsOrder.objects.filter(pk=cs.pk).update(needs_reprint=True, print_claimed_at=None,
                                             updated_by_name=getattr(staff, "name", "") or cs.updated_by_name)
     return CsOrder.objects.get(pk=cs.pk)
