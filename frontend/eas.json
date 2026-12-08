@@ -13,7 +13,8 @@
       "environment": "preview",
       "env": {
         "APP_VARIANT": "test",
-        "EXPO_PUBLIC_SENTRY_ENV": "test"
+        "EXPO_PUBLIC_SENTRY_ENV": "test",
+        "SENTRY_DISABLE_AUTO_UPLOAD": "true"
       }
     },
     "preview": {
