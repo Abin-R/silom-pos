@@ -126,6 +126,50 @@ def find_product(qs, barcodes=(), names=()):
     return None
 
 
+class TargetProducts:
+    """Every product of one branch, loaded once, answering `find_product`
+    and `barcode_taken` the way the database does.
+
+    The Sync page previews one source against up to every branch at once.
+    Asking the database per product made that ~300 queries a branch, and
+    past ~55 branches the page outran the server's 60-second limit — no
+    preview, no Save button.  Read-only callers pass this to `plan_product`;
+    anything that writes keeps asking the database.
+    """
+
+    def __init__(self, branch):
+        self.branch = branch
+        self.rows = list(
+            branch.products.select_related("category", "unit")
+            .prefetch_related("sale_windows")
+        )
+
+    def find(self, barcodes=(), names=(), on_sale_only=False):
+        rows = [r for r in self.rows if r.active] if on_sale_only else self.rows
+        # ``order_by("-active").first()``: an on-sale row before a removed one.
+        for code in barcodes:
+            code = (code or "").strip()
+            if code:
+                hits = [r for r in rows if r.barcode == code]
+                if hits:
+                    return max(hits, key=lambda r: r.active)
+        for name in names:
+            name = (name or "").strip()
+            if name:
+                # ``name__iexact`` — compared as Postgres does, by upper case.
+                hits = [r for r in rows if (r.name or "").upper() == name.upper()]
+                if hits:
+                    return max(hits, key=lambda r: r.active)
+        return None
+
+    def barcode_taken(self, barcode, exclude_pk=None):
+        barcode = (barcode or "").strip()
+        if not barcode:
+            return None
+        return next((r for r in self.rows if r.active and r.barcode == barcode
+                     and r.pk != exclude_pk), None)
+
+
 def barcode_taken(branch, barcode, exclude_pk=None):
     """The on-sale product at ``branch`` already using ``barcode``, or None.
 
@@ -374,6 +418,7 @@ def preview(source, target, catalogue=None, removed=None):
     function the sync acts on.
     """
     cats, prods = catalogue if catalogue is not None else source_catalogue(source)
+    rows = TargetProducts(target)
     have_cats = {
         n.strip().lower()
         for n in target.categories.values_list("name", flat=True) if n
@@ -386,7 +431,7 @@ def preview(source, target, catalogue=None, removed=None):
 
     adding, updating, conflicts, same = [], [], [], 0
     for prod in prods:
-        dest, action, changes = plan_product(target, prod)
+        dest, action, changes = plan_product(target, prod, rows=rows)
         if action == "create":
             adding.append(prod.name)
         elif action == "update":
@@ -396,10 +441,9 @@ def preview(source, target, catalogue=None, removed=None):
         else:
             same += 1
 
-    on_sale = target.products.filter(active=True)
     retiring = [
         p.name for p in (removed or [])
-        if find_product(on_sale, [p.barcode], [p.name]) is not None
+        if rows.find([p.barcode], [p.name], on_sale_only=True) is not None
     ]
 
     return {
@@ -415,7 +459,7 @@ def preview(source, target, catalogue=None, removed=None):
         "parents_adding": sorted(
             n for n in parents if (n or "").strip().lower() not in have_parents
         ),
-        "product_total": target.products.count(),
+        "product_total": len(rows.rows),
     }
 
 
@@ -457,7 +501,8 @@ def _label(row, attr):
     return obj.name if obj is not None else ""
 
 
-def plan_product(target, product, *, previous_barcode=None, previous_name=None):
+def plan_product(target, product, *, previous_barcode=None, previous_name=None,
+                 rows=None):
     """What pushing ``product`` to ``target`` would do — writing nothing.
 
     Returns ``(dest, action, changes)``.  ``action`` is ``"create"``,
@@ -467,12 +512,11 @@ def plan_product(target, product, *, previous_barcode=None, previous_name=None):
     is a list of ``(field, before, after)``.
 
     `push_product` acts on exactly this, so the Sync page's preview and the
-    sync itself cannot disagree.
+    sync itself cannot disagree.  ``rows`` (a `TargetProducts` of
+    ``target``) answers the lookups from memory, for a read-only caller.
     """
-    dest = find_product(
-        target.products,
-        [previous_barcode, product.barcode], [previous_name, product.name],
-    )
+    keys = ([previous_barcode, product.barcode], [previous_name, product.name])
+    dest = rows.find(*keys) if rows is not None else find_product(target.products, *keys)
     if dest is None:
         if not product.active:
             return None, "skip", []
@@ -487,8 +531,10 @@ def plan_product(target, product, *, previous_barcode=None, previous_name=None):
     if _windows(dest) != _windows(product):
         changes.append(("sale_windows", "", ""))
 
-    if any(f == "barcode" for f, _, _ in changes) and dest.active and barcode_taken(
-            target, product.barcode, exclude_pk=dest.pk):
+    taken = rows.barcode_taken if rows is not None else (
+        lambda code, exclude_pk: barcode_taken(target, code, exclude_pk=exclude_pk))
+    if any(f == "barcode" for f, _, _ in changes) and dest.active and taken(
+            product.barcode, exclude_pk=dest.pk):
         return dest, "conflict", changes
     return dest, ("update" if changes else "same"), changes
 
