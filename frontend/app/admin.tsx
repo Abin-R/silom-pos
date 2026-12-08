@@ -56,6 +56,7 @@ import { showAlert, confirmDialog } from "../lib/dialog";
 import { whileAway } from "../lib/appLock";
 import { phoneMatchKey } from "../lib/phone";
 import { permissionsOf, type Permission } from "../lib/permissions";
+import { ReadOnlyContext, useReadOnly, useReadOnlyFlag } from "../lib/readOnly";
 import { methodLabel } from "../lib/payments";
 import { refreshRefundDue, useRefundDue, type LatePayment } from "../lib/refundDue";
 import { canSaveStockIn, loadStockInTypes, type StockInType } from "../lib/stockInTypes";
@@ -231,6 +232,11 @@ export default function Admin() {
   const [perms, setPerms] = useState<Set<Permission>>(new Set());
   const isAdmin = role === "admin";
   const can = (p: Permission) => perms.has(p);
+  // The CS team branch's tablet changes nothing (lib/readOnly.ts): its
+  // permissions to write are off whatever the staff member's ticks say, and
+  // the sections below read the flag from ReadOnlyContext.
+  const readOnly = useReadOnly();
+  const canWrite = (p: Permission) => !readOnly && can(p);
 
   useEffect(() => {
     (async () => {
@@ -376,14 +382,23 @@ export default function Admin() {
         menuOpen={isWide ? !railCollapsed : sidebarOpen}
       />
 
+      <ReadOnlyContext.Provider value={readOnly}>
       <View style={styles.content}>
+        {readOnly && (
+          <View style={styles.readOnlyBanner} testID="read-only-banner">
+            <Ionicons name="lock-closed-outline" size={15} color={C.warnDark} />
+            <Text style={styles.readOnlyBannerText}>
+              {tr("read_only.badge")} · {tr("read_only.body")}
+            </Text>
+          </View>
+        )}
         {section === "reports" && <Reports isWide={isWide} />}
         {section === "transactions" && (
           <Transactions
             isWide={isWide}
             reprint={reprintReceipt}
             staff={staff || "Admin"}
-            canSettleLate={can("settle_late_payments")}
+            canSettleLate={canWrite("settle_late_payments")}
           />
         )}
         {section === "inventory" && (
@@ -394,9 +409,9 @@ export default function Admin() {
           />
         )}
         {section === "customers" && (
-          <Customers isWide={isWide} branchId={activeBranchId} canManage={can("manage_customers")} />
+          <Customers isWide={isWide} branchId={activeBranchId} canManage={canWrite("manage_customers")} />
         )}
-        {section === "products" && <Products isWide={isWide} canManage={can("manage_products")} />}
+        {section === "products" && <Products isWide={isWide} canManage={canWrite("manage_products")} />}
         {section === "drawer" && <Drawer isWide={isWide} staff={staff || "Admin"} />}
         {section === "settings" && (
           <SettingsView
@@ -412,6 +427,7 @@ export default function Admin() {
           />
         )}
       </View>
+      </ReadOnlyContext.Provider>
     </AppShell>
   );
 }
@@ -1861,6 +1877,7 @@ function TransactionDetail({
   // not a single action — see the reference POS's พิมพ์ซ้ำ popup.
   const [menuOpen, setMenuOpen] = useState(false);
   const [taxFlowOpen, setTaxFlowOpen] = useState(false);
+  const readOnly = useReadOnlyFlag();
 
   const isVoided = order.status === "cancel";
   const isRefunded = isVoided && order.cancel_type === "refund";
@@ -2068,7 +2085,7 @@ function TransactionDetail({
               <Ionicons name="print-outline" size={15} color={C.surface} />
               <Text style={styles.tdReprintText}>{reprintBusy ? tr("admin.printing") : tr("admin.re_print")}</Text>
             </TouchableOpacity>
-            {!order.cancel_closed && (
+            {!order.cancel_closed && !readOnly && (
               <>
                 <TouchableOpacity
                   style={[styles.tdCancelBtn, (isVoided || !!cancelBusy) && styles.tdCancelBtnDisabled]}
@@ -2215,6 +2232,8 @@ function ReprintMenu({
   onFullTaxInvoice: () => void;
 }) {
   useT(); // re-render this screen when the language changes
+  // The full tax invoice saves the buyer and the invoice before printing.
+  const readOnly = useReadOnlyFlag();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <TouchableOpacity style={styles.tiBackdrop} activeOpacity={1} onPress={onClose}>
@@ -2237,13 +2256,15 @@ function ReprintMenu({
           {/* Always offered. A branch still waiting on its Revenue Department
               machine number prints the invoice with the POS ID line left
               blank, rather than being unable to issue the document at all. */}
-          <TouchableOpacity
-            style={styles.rpItem}
-            onPress={onFullTaxInvoice}
-            testID="reprint-full-tax-invoice"
-          >
-            <Text style={styles.rpItemText}>{tr("admin.receipt_tax_invoice")}</Text>
-          </TouchableOpacity>
+          {!readOnly && (
+            <TouchableOpacity
+              style={styles.rpItem}
+              onPress={onFullTaxInvoice}
+              testID="reprint-full-tax-invoice"
+            >
+              <Text style={styles.rpItemText}>{tr("admin.receipt_tax_invoice")}</Text>
+            </TouchableOpacity>
+          )}
           {REPRINT_UNBUILT.map((opt) => (
             <View key={opt.key} style={[styles.rpItem, styles.rpItemDisabled]}>
               <Text style={[styles.rpItemText, styles.rpItemTextDisabled]}>{tr(opt.labelKey)}</Text>
@@ -2986,7 +3007,8 @@ function StockDocuments({
   const [editing, setEditing] = useState<StockDoc | null>(null);
   // Anything else opens read-only: its stock has already moved.
   const [viewing, setViewing] = useState<StockDoc | null>(null);
-  const editable = type === "check";
+  const readOnly = useReadOnlyFlag();
+  const editable = type === "check" && !readOnly;
 
   // Opens on the last 7 days; the arrows step by the range's own length and
   // the label opens the calendar for any other range.
@@ -3033,10 +3055,12 @@ function StockDocuments({
         {cfg.hasPrice && (
           <Text style={styles.docListTotal}>{tr("common.total")} <Text style={{ fontWeight: "700", color: C.ink }}>{total.toFixed(2)}</Text></Text>
         )}
-        <TouchableOpacity style={styles.createDocBtn} onPress={() => setCreating(true)} testID="create-document">
-          <Ionicons name="add" size={16} color={C.brand} />
-          <Text style={styles.createDocBtnText}>{tr("admin.create_document")}</Text>
-        </TouchableOpacity>
+        {!readOnly && (
+          <TouchableOpacity style={styles.createDocBtn} onPress={() => setCreating(true)} testID="create-document">
+            <Ionicons name="add" size={16} color={C.brand} />
+            <Text style={styles.createDocBtnText}>{tr("admin.create_document")}</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* column headers — the compact cards label themselves */}
@@ -3148,6 +3172,7 @@ function StockDocViewModal({
   useT(); // re-render this screen when the language changes
   const cfg = DOC_CONFIG[type];
   const reconcile = cfg.mode === "reconcile";
+  const readOnly = useReadOnlyFlag();
   const canEdit = type === "in" || type === "out";
   const [editing, setEditing] = useState(false);
   const [reason, setReason] = useState("");
@@ -3224,7 +3249,7 @@ function StockDocViewModal({
         <View style={[styles.pickerCard, { maxWidth: 720 }]} testID="stockdoc-view">
           <View style={styles.pickerHead}>
             <Text style={[styles.pickerTitle, { flex: 1 }]}>{doc.document_no}</Text>
-            {canEdit && !editing && (
+            {canEdit && !readOnly && !editing && (
               <TouchableOpacity
                 style={[styles.createDocBtn, { marginRight: 12 }]}
                 onPress={() => {
@@ -5195,6 +5220,7 @@ type DrawerCat = {
 
 function Drawer({ isWide, staff }: { isWide: boolean; staff: string }) {
   useT(); // re-render this screen when the language changes
+  const readOnly = useReadOnlyFlag();
   const [current, setCurrent] = useState<ShiftType | null>(null);
   const [history, setHistory] = useState<ShiftType[]>([]);
   const [tab, setTab] = useState<"shift" | "history">("shift");
@@ -5340,9 +5366,11 @@ function Drawer({ isWide, staff }: { isWide: boolean; staff: string }) {
               <View style={styles.emptyBox}>
                 <Ionicons name="file-tray-outline" size={40} color={C.lineStrong} />
                 <Text style={styles.emptyText}>{tr("admin.no_open_shift")}</Text>
-                <TouchableOpacity style={[styles.primaryBtn, { marginTop: 14 }]} onPress={() => setOpenDlg(true)} testID="open-shift">
-                  <Text style={styles.primaryBtnText}>{tr("common.open_shift")}</Text>
-                </TouchableOpacity>
+                {!readOnly && (
+                  <TouchableOpacity style={[styles.primaryBtn, { marginTop: 14 }]} onPress={() => setOpenDlg(true)} testID="open-shift">
+                    <Text style={styles.primaryBtnText}>{tr("common.open_shift")}</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
           ) : (
@@ -5359,6 +5387,7 @@ function Drawer({ isWide, staff }: { isWide: boolean; staff: string }) {
                 <ShiftRow label={tr("admin.total_cash_out")} value={current.total_paid_out.toFixed(2)} />
                 <ShiftRow label={tr("admin.expected_in_drawer")} value={expected.toFixed(2)} />
               </View>
+              {!readOnly && (<>
               <View style={styles.inOutRow}>
                 <TouchableOpacity style={styles.inOutBtn} onPress={() => setMoveDlg("paid_in")} testID="paid-in">
                   <Text style={[styles.inOutText, { color: C.ok }]}>{tr("admin.cash_in")}</Text>
@@ -5370,6 +5399,7 @@ function Drawer({ isWide, staff }: { isWide: boolean; staff: string }) {
               <TouchableOpacity style={styles.closeShiftBtn} onPress={() => setCloseDlg(true)} testID="close-shift">
                 <Text style={styles.closeShiftText}>{tr("admin.close_shift")}</Text>
               </TouchableOpacity>
+              </>)}
             </>
           )}
         </ScrollView>
@@ -5902,6 +5932,8 @@ function SelfOrderQrView({ branchId, branchName }: { branchId: string; branchNam
   );
 }
 
+const READ_ONLY_HIDDEN_SETTINGS = new Set(["Store profile", "Cash drawer", "Suggestions"]);
+
 function SettingsView({
   isWide, canManage, isAdmin, branchId, branchName, onBranchChanged,
 }: {
@@ -5943,7 +5975,11 @@ function SettingsView({
   // Must match a `sections` entry exactly — the panel below dispatches on this
   // string, so a name that isn't in the list renders the "not built yet"
   // placeholder instead of the section.
-  const [active, setActive] = useState("Store profile");
+  // On the CS team branch's tablet the sections that save to the server go;
+  // Printers (kept on the tablet itself), Language, Branch and About stay.
+  const readOnly = useReadOnlyFlag();
+  const [chosen, setActive] = useState("Store profile");
+  const active = readOnly && READ_ONLY_HIDDEN_SETTINGS.has(chosen) ? "Printers" : chosen;
   const [s, setS] = useState<Settings | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -5970,8 +6006,10 @@ function SettingsView({
   const visibleSections = sections.filter(
     (sec) =>
       (sec.key !== "Self-Order QR" || selfOrderOn) &&
-      (sec.key !== "Branch" || canManage),
+      (sec.key !== "Branch" || canManage) &&
+      !(readOnly && READ_ONLY_HIDDEN_SETTINGS.has(sec.key)),
   );
+
   // Narrow phones can't show the list + the detail side by side (leftNav is
   // 280px wide, leaving ~95px for the detail pane).  Use a master-detail
   // pattern: list first, then drill into a section.
@@ -7489,6 +7527,12 @@ function PrintersSection({
 
 // =================== STYLES ===================
 const styles = StyleSheet.create({
+  readOnlyBanner: {
+    flexDirection: "row", alignItems: "center", gap: 8,
+    marginHorizontal: 16, marginTop: 12, paddingHorizontal: 14, paddingVertical: 10,
+    backgroundColor: C.warnTint, borderRadius: R.control,
+  },
+  readOnlyBannerText: { flex: 1, fontSize: 13, fontWeight: "600", color: C.warnDark },
   // ── Back-office page furniture ─────────────────────────────────────────
   pager: {
     flexDirection: "row",

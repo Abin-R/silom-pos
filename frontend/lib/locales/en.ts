@@ -11,6 +11,14 @@
  * ใบกำกับภาษีอย่างย่อ has to show, so they never follow the UI language.
  */
 const en = {
+  read_only: {
+    badge: "Read-only",
+    title: "This tablet is read-only",
+    body: "This is the CS team branch. Make changes in the backoffice.",
+    panel_title: "Kitchen slip printer",
+    panel_body: "This tablet is signed in to the CS team branch. It prints the kitchen slips for CS orders by itself and cannot sell or change anything. Keep the app open on this screen.",
+    panel_printer: "Set up the printer in Settings › Printers.",
+  },
   admin: {
     abbreviated_tax_invoice: "Abbreviated Tax Invoice",
     abbreviated_tax_invoice_and_packer: "Abbreviated Tax Invoice and Packer Slip",

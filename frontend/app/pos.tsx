@@ -27,6 +27,7 @@ import { setBusy } from "../lib/otaAutoUpdate";
 import { holdLock } from "../lib/appLock";
 import { useSelfOrderPrinting } from "../lib/useSelfOrderPrinting";
 import { useCsSlipPrinting } from "../lib/useCsSlipPrinting";
+import { useReadOnly } from "../lib/readOnly";
 import { useSuggestions, type Suggestion } from "../lib/useSuggestions";
 import {
   addOnSlipLines, baseProductId, canAddIn, categoriesByProduct, cleanPicks, lineGross, lineKey,
@@ -220,6 +221,10 @@ export default function POS() {
   // The customer-service branch's tablet prints the kitchen slips for orders
   // taken in the backoffice.  Gated on the branch's is_cs flag inside the hook.
   useCsSlipPrinting(printReceipt, authLoaded, activeBranchId);
+  // That tablet is read-only (lib/readOnly.ts): no selling, so the screen
+  // below is a notice instead of the menu and cart.  The slip poller above
+  // keeps running regardless.
+  const readOnly = useReadOnly();
 
   useEffect(() => {
     (async () => {
@@ -1184,6 +1189,41 @@ export default function POS() {
       }
     />
   );
+
+  if (readOnly) {
+    return (
+      <AppShell
+        nav={navProps}
+        drawerOpen={sidebarOpen}
+        onDrawerChange={setSidebarOpen}
+        railCollapsed={railCollapsed}
+        onToggleRail={toggleRail}
+        testID="pos-screen"
+      >
+        <StatusBar style="dark" />
+        <View style={styles.readOnlyWrap} testID="pos-read-only">
+          <View style={styles.readOnlyCard}>
+            <Ionicons name="print-outline" size={44} color={C.brand} />
+            <Text style={styles.readOnlyTitle}>{tr("read_only.panel_title")}</Text>
+            <Text style={styles.readOnlyBody}>{tr("read_only.panel_body")}</Text>
+            <Text style={styles.readOnlyHint}>{tr("read_only.panel_printer")}</Text>
+            {queuedPrints > 0 && (
+              <Btn
+                label={tr("pos.n_queued", { count: queuedPrints }) + " · " + tr("pos.print_now")}
+                icon="print-outline"
+                onPress={async () => {
+                  await retryQueuedNow();
+                  const jobs = await listJobs().catch(() => []);
+                  setQueuedPrints(jobs.length);
+                }}
+                testID="read-only-print-now"
+              />
+            )}
+          </View>
+        </View>
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell
@@ -5522,6 +5562,14 @@ function PrintStatusPill({ status }: { status: PrintStatus }) {
 const MARGIN_TOP_AUTO = { marginTop: "auto" as any };
 
 const styles = StyleSheet.create({
+  readOnlyWrap: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
+  readOnlyCard: {
+    maxWidth: 520, width: "100%", alignItems: "center", gap: 12, padding: 28,
+    backgroundColor: C.surface, borderRadius: R.card, borderWidth: 1, borderColor: C.line,
+  },
+  readOnlyTitle: { fontSize: 22, fontWeight: "700", color: C.ink, textAlign: "center" },
+  readOnlyBody: { fontSize: 15, lineHeight: 22, color: C.ink2, textAlign: "center" },
+  readOnlyHint: { fontSize: 13, color: C.ink3, textAlign: "center" },
   root: { flex: 1, backgroundColor: C.bg },
 
   // ── Sale floor ─────────────────────────────────────────────────────────
