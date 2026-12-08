@@ -1,7 +1,15 @@
 package com.bravebrand.posprinter
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Base64
 import android.util.Log
 import com.facebook.react.bridge.Arguments
@@ -67,7 +75,8 @@ class BravePosPrinterModule(private val reactContext: ReactApplicationContext) :
         private const val PRINTER_LANG = EposShim.MODEL_ANK
     }
 
-    private val printerLock = Object()
+    // Shared with the background CS slip printer (CsSlipService).
+    private val printerLock = EpsonJob.LOCK
 
     override fun getName(): String = "BravePosPrinter"
 
@@ -305,6 +314,78 @@ class BravePosPrinterModule(private val reactContext: ReactApplicationContext) :
             }
             promise.resolve(out)
         }.start()
+    }
+
+    // ─── Background CS kitchen slips (CsSlipService) ─────────────────────
+
+    /**
+     * Start (or update) the background kitchen-slip printer: config is
+     * { apiRoot, token, printer, rightPad?, intervalMs? }.  Safe to call again
+     * at any time; it refreshes the settings and checks at once.
+     */
+    @ReactMethod
+    fun startCsSlipService(config: ReadableMap, promise: Promise) {
+        try {
+            val rightPad = if (config.hasKey("rightPad") && !config.isNull("rightPad")) config.getInt("rightPad") else 170
+            val interval = if (config.hasKey("intervalMs") && !config.isNull("intervalMs")) config.getDouble("intervalMs").toLong() else 60_000L
+            CsSlipService.configure(
+                reactContext,
+                config.getString("apiRoot") ?: "",
+                config.getString("token") ?: "",
+                config.getString("printer") ?: "",
+                rightPad, interval,
+            )
+            CsSlipService.start(reactContext)
+            promise.resolve(true)
+        } catch (t: Throwable) {
+            Log.w(TAG, "startCsSlipService failed", t)
+            promise.reject("CS_SLIP_SERVICE", t.message ?: t.javaClass.simpleName, t)
+        }
+    }
+
+    @ReactMethod
+    fun stopCsSlipService(promise: Promise) {
+        try {
+            CsSlipService.stop(reactContext)
+            promise.resolve(true)
+        } catch (t: Throwable) {
+            promise.reject("CS_SLIP_SERVICE", t.message ?: t.javaClass.simpleName, t)
+        }
+    }
+
+    @ReactMethod
+    fun csSlipServiceStatus(promise: Promise) {
+        val out: WritableMap = Arguments.createMap()
+        out.putBoolean("running", CsSlipService.isWanted(reactContext))
+        out.putString("status", CsSlipService.lastStatus(reactContext))
+        promise.resolve(out)
+    }
+
+    /**
+     * Once per app start on the CS tablet: allow the status notification
+     * (Android 13+) and ask Android not to put the app to sleep (battery
+     * optimisation), so slips keep printing with the screen off.
+     */
+    @ReactMethod
+    fun prepareBackgroundPrinting(promise: Promise) {
+        try {
+            val activity = reactContext.currentActivity
+            if (Build.VERSION.SDK_INT >= 33 && activity != null &&
+                reactContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4713)
+            }
+            val pm = reactContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val exempt = pm.isIgnoringBatteryOptimizations(reactContext.packageName)
+            if (!exempt && activity != null) {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${reactContext.packageName}"))
+                activity.startActivity(intent)
+            }
+            promise.resolve(exempt)
+        } catch (t: Throwable) {
+            Log.w(TAG, "prepareBackgroundPrinting failed", t)
+            promise.resolve(false)
+        }
     }
 
     // ─── Plumbing ─────────────────────────────────────────────────────────

@@ -135,6 +135,12 @@ async function getToken(): Promise<string | null> {
   return cachedToken ?? null;
 }
 
+/** The tablet's sign-in token, for the Android background kitchen-slip
+ *  printer (lib/useCsSlipPrinting), which calls the API without the app. */
+export async function getAuthToken(): Promise<string | null> {
+  return getToken();
+}
+
 export function setAuthToken(token: string | null): void {
   cachedToken = token;
   // A fresh login re-arms the bounce for the session that just started.
