@@ -246,6 +246,7 @@
         <div class="menu-list">
           <div class="menu-head">{{ user.email|default:user.get_username }}</div>
           {% if user.role != 'viewer' and user.role != 'packer' and user.role != 'logistic' and user.role != 'stock_supervisor' and user.role != 'cs' %}<a href="{% url 'backoffice:shop_settings' %}">Shop settings</a>{% endif %}
+          <a href="{% url 'backoffice:change_password' %}">Change password</a>
           <form method="post" action="{% url 'backoffice:logout' %}">
             {% csrf_token %}
             <button type="submit" class="danger">Sign out</button>

@@ -190,6 +190,8 @@ urlpatterns = [
     path("users/<uuid:staff_id>", views.user_detail, name="user_detail"),
     path("users/<uuid:staff_id>/reset-password", views.user_reset_password, name="user_reset_password"),
     path("users/<uuid:staff_id>/revoke", views.user_delete, name="user_delete"),
+    # Your own password — every role (middleware.EVERY_ROLE_URL_NAMES)
+    path("account/password", views.change_password, name="change_password"),
 
     # Customers
     path("customers", views.customer_list, name="customer_list"),

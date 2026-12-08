@@ -7286,6 +7286,63 @@ def user_delete(request, staff_id):
     return redirect("backoffice:user_list")
 
 
+# ─── Change your own password ───────────────────────────────────────────
+PASSWORD_MIN_LENGTH = 10  # the Users page's rule (_user_form_errors)
+
+
+def _change_password_error(user, current, new, again):
+    """Why the posted change can't be saved, or None."""
+    if not user.check_password(current):
+        return "Your current password is not right."
+    if len(new) < PASSWORD_MIN_LENGTH:
+        return f"The new password must be at least {PASSWORD_MIN_LENGTH} characters."
+    if new != again:
+        return "The two new passwords are not the same."
+    if new == current:
+        return "The new password is the same as your current one."
+    return None
+
+
+@login_required
+def change_password(request):
+    """Any signed-in user sets their own password.
+
+    The session check (`Staff.get_session_auth_hash`) follows the password, so
+    the change signs this account out everywhere else; this browser gets the
+    new hash and stays signed in.  Open to every role — see
+    `middleware.EVERY_ROLE_URL_NAMES`.
+    """
+    from django.contrib.auth import HASH_SESSION_KEY
+
+    error = None
+    if request.method == "POST":
+        me = Staff.objects.get(pk=request.user.pk)
+        error = _change_password_error(
+            me, request.POST.get("current_password") or "",
+            request.POST.get("new_password") or "", request.POST.get("new_password2") or "")
+        if error is None:
+            me.set_password(request.POST["new_password"])
+            me.save(update_fields=["password_hash"])
+            # The row diff hides the hash on both sides, so it sees no change
+            # and writes nothing; say it here instead.
+            from bravepos import audit
+            audit.record("update", instance=me, actor=me,
+                         changes={"password_hash": {"from": "***", "to": "***"}},
+                         note="changed own password")
+            request.session.cycle_key()
+            request.session[HASH_SESSION_KEY] = me.get_session_auth_hash()
+            messages.success(request, "Password changed. Other devices signed in as you "
+                                      "have been signed out.")
+            return redirect("backoffice:change_password")
+    return render(request, "backoffice/change_password.html", {
+        "active": "change_password",
+        "error": error,
+        "min_length": PASSWORD_MIN_LENGTH,
+        "hide_branch": True,
+        "hide_dates": True,
+    })
+
+
 # ─── Audit log ──────────────────────────────────────────────────────────
 AUDIT_MODEL_CHOICES = [
     "Staff", "Branch", "Settings", "Product", "Category", "Unit",

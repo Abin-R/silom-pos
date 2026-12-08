@@ -203,6 +203,10 @@ LIMITED_ROLES = {
     "cs": (CS_URL_NAMES, CS_WRITE_URL_NAMES),
 }
 
+# Pages every signed-in role may open and post to, whatever its allowlist:
+# looking after your own sign-in is not a page any role should be kept from.
+EVERY_ROLE_URL_NAMES = frozenset({"change_password"})
+
 # role -> where signing in (or opening the dashboard) lands, for a role that
 # may not see the dashboard.
 LANDING_URL_NAMES = {"logistic": "ninja_windows", "stock_supervisor": "production_request",
@@ -237,6 +241,8 @@ class ViewerAccessMiddleware:
             return None
         limits = LIMITED_ROLES.get(getattr(request.user, "role", ""))
         if limits is None:
+            return None
+        if match.url_name in EVERY_ROLE_URL_NAMES:
             return None
         pages, writable = limits
         read = request.method in ("GET", "HEAD")
