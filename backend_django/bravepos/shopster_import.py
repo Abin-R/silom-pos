@@ -36,7 +36,7 @@ from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from . import catalog, cs_orders, customers
-from .models import Branch, Category, ChannelListing, CsOrder, CsSlip, Driver, Product, Staff
+from .models import AddOn, AddOnCategory, Branch, Category, ChannelListing, CsOrder, CsSlip, Driver, Product, Staff
 
 STORE_ID = 132
 OPEN_STATUSES = ("p", "a", "sp", "fp", "cv")      # placed, approved, preparing, prepared, verified
@@ -161,9 +161,11 @@ def _first_image(images):
     return ""
 
 
-def cs_product(cs, shopster_id, shopster, report):
+def cs_product(cs, shopster_id, shopster, report, price=None):
     """The CS branch's product for a Shopster product: by Shopster ID, then by
-    name; created as it is when the CS branch has neither."""
+    name; created as it is when the CS branch has neither — on sale at the CS
+    branch, under Removed at every other branch.  ``price`` overrides
+    Shopster's product price (a product with variants: its cheapest one)."""
     found = (Product.objects.filter(branch=cs, barcode=str(shopster_id)).order_by("-active").first()
              or (shopster and Product.objects.filter(branch=cs, name__iexact=(shopster["name"] or "").strip()).first()))
     if found or not shopster:
@@ -173,12 +175,17 @@ def cs_product(cs, shopster_id, shopster, report):
         category = (Category.objects.filter(branch=cs, name__iexact=shopster["category"]).first()
                     or Category.objects.create(branch=cs, name=shopster["category"][:100]))
     product = Product(branch=cs, name=(shopster["name"] or f"Shopster product {shopster_id}").strip()[:200],
-                      name_th=(shopster.get("name_th") or "")[:200], price=_money(shopster.get("price")),
+                      name_th=(shopster.get("name_th") or "")[:200],
+                      price=_money(shopster.get("price")) if price is None else price,
                       category=category, image_url=_first_image(shopster.get("images")), active=True)
     if not catalog.barcode_taken(cs, str(shopster_id)):
         product.barcode = str(shopster_id)
     product.save()
-    catalog.fanout_new_product(product, on_sale=False, on_sale_at={str(cs.id)})
+    # Every other branch, named explicitly: while the CS branch is still ticked
+    # Test branch (the rehearsal), product_branches would keep it to the
+    # other test branches and the shops would never get their Removed copy.
+    catalog.fanout_new_product(product, on_sale=False, on_sale_at={str(cs.id)},
+                               branches=Branch.objects.exclude(pk=cs.pk).order_by("name"))
     report["products created"].append(product.name)
     return product
 
@@ -204,6 +211,150 @@ def import_tiktok(skus, cs):
                                       notes="Created on TikTok by Shopster.")
         report["listings created"].append(f"{sku['sku']} → {product.name}"
                                           + (f" + {', '.join(sku['options'])}" if sku["options"] else ""))
+    return report
+
+
+# ── Products CS sells, with their variants as add-ons ────────────────────────
+# Shopster variant types that are not choices: a free-text note and a file.
+# BravePOS keeps those on the order (customer note, reference photos).
+_NOT_CHOICES = {"n", "f"}
+
+
+def read_sold_product_ids(since):
+    """Shopster products of store 132 sold since ``since`` or in an order still
+    to be delivered (owner, 2026-12-09)."""
+    return [r["id"] for r in _rows(f"""
+        SELECT DISTINCT ci.product_id AS id FROM instamator_app_cartitem ci
+        JOIN instamator_app_order o ON o.id = ci.order_id
+        WHERE o.store_id = %s AND ci.quantity > 0 AND ci.product_id IS NOT NULL
+          AND o.status NOT IN ('c', 'd', 'o')
+          AND (o.created_at >= %s OR (o.status IN ({", ".join(["%s"] * len(OPEN_STATUSES))})
+                                      AND o.delivery_datetime >= now()))""",
+        [STORE_ID, since, *OPEN_STATUSES])]
+
+
+def read_variants(ids):
+    """``{product id: {"groups": [...], "combos": [...]}}`` — each group with
+    its options; each combo (Shopster's ProductVariant) with its price and the
+    option ids it is made of."""
+    if not ids:
+        return {}
+    groups = _rows("""SELECT id, product_id, name_en, name_th, type, is_mandatory, is_extra_field
+                      FROM instamator_app_variant
+                      WHERE product_id = ANY(%s) AND NOT deleted AND active
+                      ORDER BY product_id, display_index, id""", [list(ids)])
+    options = _rows("""SELECT id, variant_id, name_en, name_th, additional_price
+                       FROM instamator_app_variantoption
+                       WHERE variant_id = ANY(%s) AND NOT deleted AND active
+                       ORDER BY display_index, id""", [[g["id"] for g in groups]]) if groups else []
+    combos = _rows("""SELECT pv.product_id, pv.price, ARRAY_AGG(pvv.variantoption_id) AS option_ids
+                      FROM instamator_app_productvariant pv
+                      JOIN instamator_app_productvariant_variants pvv ON pvv.productvariant_id = pv.id
+                      WHERE pv.product_id = ANY(%s) AND NOT pv.deleted AND pv.active
+                      GROUP BY pv.id, pv.product_id, pv.price""", [list(ids)])
+    out = {pid: {"groups": [], "combos": []} for pid in ids}
+    by_group = {}
+    for o in options:
+        by_group.setdefault(o["variant_id"], []).append(o)
+    for g in groups:
+        out[g["product_id"]]["groups"].append(dict(g, options=by_group.get(g["id"], [])))
+    for c in combos:
+        out[c["product_id"]]["combos"].append(dict(c, option_ids=list(c["option_ids"] or [])))
+    return out
+
+
+def _grab_only(option):
+    # "Size GRAB - 0.6LB": a size sold only on Grab.
+    return "grab" in (option.get("name_en") or "").lower()
+
+
+def plan_variants(variants):
+    """How a Shopster product's variants become add-on groups.
+
+    Returns ``(base, groups, problems)``.  ``base`` is the cheapest variant's
+    price (the product's price), or None when it has no priced variants.  Each
+    group: ``{"name", "name_th", "min", "max", "options": [(name, name_th,
+    extra price)]}``.  A variant choice (Size, Flavour 1, Colour) is a required
+    pick of one, each option priced at what it adds to the cheapest variant;
+    an extra (Flavour 2, Add-ons) is optional at Shopster's own extra price.
+    Notes and files are left to the order.  ``problems``: products whose
+    prices are not a base plus one amount per option."""
+    excluded = {o["id"] for g in variants["groups"] for o in g["options"] if _grab_only(o)}
+    combos = [c for c in variants["combos"] if not excluded & set(c["option_ids"])]
+    base = min((_money(c["price"]) for c in combos), default=None)
+    delta = {}
+    if combos:
+        for c in combos:
+            for oid in c["option_ids"]:
+                price = _money(c["price"]) - base
+                delta[oid] = min(delta.get(oid, price), price)
+    groups, problems = [], []
+    for g in variants["groups"]:
+        if g["type"] in _NOT_CHOICES:
+            continue
+        options = [o for o in g["options"] if o["id"] not in excluded]
+        if not options:
+            continue
+        if not g["is_extra_field"]:
+            low, high = 1, 1
+            priced = [(o, delta.get(o["id"], _money(o["additional_price"]))) for o in options]
+        else:
+            many = g["type"] in ("m", "q")
+            low, high = (1 if g["is_mandatory"] and not many else 0), (0 if many else 1)
+            priced = [(o, _money(o["additional_price"])) for o in options]
+        groups.append({"name": (g["name_en"] or "Options").strip()[:120], "name_th": (g["name_th"] or "")[:120],
+                       "min": low, "max": high,
+                       "options": [((o["name_en"] or "").strip()[:200], (o["name_th"] or "")[:200], price)
+                                   for o, price in priced]})
+    for c in combos:
+        if _money(c["price"]) != base + sum((delta[o] for o in c["option_ids"]), ZERO):
+            problems.append(f"variant prices are not one amount per option (e.g. {_money(c['price'])}); "
+                            f"check its add-on prices")
+            break
+    return base, groups, problems
+
+
+def _add_on_groups(cs, product, groups):
+    for order, g in enumerate(groups):
+        category = AddOnCategory.objects.create(branch=cs, name=g["name"], name_th=g["name_th"],
+                                                min_select=g["min"], max_select=g["max"], order=order)
+        category.add_ons.add(*[AddOn.objects.create(branch=cs, name=name, name_th=name_th, price=price, order=i)
+                               for i, (name, name_th, price) in enumerate(g["options"])])
+        category.products.add(product)
+
+
+def import_products(ids, cs):
+    """Bring the Shopster products CS sells over to the CS branch: a missing
+    one is created on sale there and under Removed at every other branch
+    (`cs_product`); its variants, and those of one already there that has
+    no add-ons yet, become add-on groups on the CS branch (`plan_variants`).
+    Safe to run again: a product already there with add-ons is left alone."""
+    report = {"products created": [], "already there": [], "add-ons added": [], "problems": []}
+    shopster = read_products(ids)
+    variants = read_variants(ids)
+    for pid in sorted(ids):
+        row = shopster.get(pid)
+        if row is None:
+            report["problems"].append(f"Shopster product {pid} is missing.")
+            continue
+        base, groups, problems = plan_variants(variants.get(pid, {"groups": [], "combos": []}))
+        before = len(report["products created"])
+        product = cs_product(cs, pid, row, report, price=base)
+        if len(report["products created"]) == before:
+            report["already there"].append(product.name)
+        if not groups:
+            continue
+        if product.addon_categories.filter(branch=cs).exists():
+            continue
+        _add_on_groups(cs, product, groups)
+        report["add-ons added"].append(
+            f"{product.name} (฿{product.price}): "
+            + "; ".join(f"{g['name']} [{'pick 1' if g['min'] else 'optional'}] "
+                        + ", ".join(f"{n}" + (f" +{p}" if p else "") for n, _, p in g["options"])
+                        for g in groups))
+        if base is not None and product.price != base:
+            problems.append(f"its BravePOS price {product.price} differs from Shopster's cheapest variant {base}")
+        report["problems"] += [f"{product.name}: {p}" for p in problems]
     return report
 
 

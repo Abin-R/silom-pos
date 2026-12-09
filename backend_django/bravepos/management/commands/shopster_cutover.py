@@ -1,11 +1,14 @@
 """Go-live: bring drivers, TikTok links and open orders over from Shopster.
 
     manage.py shopster_cutover drivers            # dry run: says what it would do
-    manage.py shopster_cutover all --apply        # drivers, then tiktok, then orders
+    manage.py shopster_cutover all --apply        # drivers, tiktok, products, then orders
 
 Steps (bravepos.shopster_import has the rules): ``drivers``, ``tiktok``,
-``orders`` — in that order, because TikTok products must exist before the
-orders that contain them, and drivers before the orders that name them.
+``products``, ``orders`` — in that order, because products must exist before
+the orders that contain them, and drivers before the orders that name them.
+``products``: what CS sold since ``--products-since`` (default 1 Nov 2026) or
+has still to deliver, created at the CS branch (Removed elsewhere) with its
+variants as add-ons.
 Without ``--apply`` everything runs in a transaction that is rolled back, so
 the report is exact and nothing is written.  Safe to run again.
 
@@ -20,7 +23,8 @@ from django.utils import timezone
 
 from bravepos import cs_orders, shopster_import
 
-STEPS = ("drivers", "tiktok", "orders")
+STEPS = ("drivers", "tiktok", "products", "orders")
+PRODUCTS_SINCE = "2026-11-01"   # owner, 2026-12-09
 
 
 class Rollback(Exception):
@@ -35,6 +39,8 @@ class Command(BaseCommand):
         parser.add_argument("--apply", action="store_true", help="Write. Without it nothing is saved.")
         parser.add_argument("--since", help="Orders delivering on or after this date (YYYY-MM-DD, Bangkok). "
                                             "Default: today.")
+        parser.add_argument("--products-since", default=PRODUCTS_SINCE,
+                            help="Products sold on or after this date (YYYY-MM-DD). Default: %(default)s.")
 
     def handle(self, *args, **opts):
         try:
@@ -53,6 +59,9 @@ class Command(BaseCommand):
                         report = shopster_import.import_drivers(shopster_import.read_drivers())
                     elif step == "tiktok":
                         report = shopster_import.import_tiktok(shopster_import.read_tiktok_skus(), cs)
+                    elif step == "products":
+                        report = shopster_import.import_products(
+                            shopster_import.read_sold_product_ids(opts["products_since"]), cs)
                     else:
                         report = shopster_import.import_open_orders(shopster_import.read_open_orders(since), cs)
                     self.print_report(report)
