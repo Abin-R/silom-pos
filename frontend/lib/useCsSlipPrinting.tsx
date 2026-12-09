@@ -54,7 +54,7 @@ export function csSlipJobKey(slip: CsSlip, at: number): string {
   return `${slip.reference}-${slip.kind}-${at}`;
 }
 
-function toReceiptOrder(slip: CsSlip): ReceiptOrder {
+export function toReceiptOrder(slip: CsSlip): ReceiptOrder {
   const now = Date.now();
   return {
     order_number: csSlipJobKey(slip, now),

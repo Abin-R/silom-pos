@@ -57,6 +57,7 @@ import { whileAway } from "../lib/appLock";
 import { phoneMatchKey } from "../lib/phone";
 import { permissionsOf, type Permission } from "../lib/permissions";
 import { ReadOnlyContext, useReadOnly, useReadOnlyFlag } from "../lib/readOnly";
+import { toReceiptOrder as csSlipReceipt } from "../lib/useCsSlipPrinting";
 import { methodLabel } from "../lib/payments";
 import { refreshRefundDue, useRefundDue, type LatePayment } from "../lib/refundDue";
 import { canSaveStockIn, loadStockInTypes, type StockInType } from "../lib/stockInTypes";
@@ -1984,6 +1985,31 @@ function TransactionDetail({
     }
   };
 
+  // On the CS branch's tablet a bill is a CS order's sale, and Re-print gives
+  // the kitchen slip that tablet prints, not a customer receipt.  The server
+  // answers 404 for a bill that is not a CS order's (or an older server
+  // without the endpoint): then the usual document menu opens.
+  const printCsSlip = async () => {
+    setReprintBusy(true);
+    try {
+      const res = await apiFetch(`${API}/cs-slips/for-order/${order.id}`);
+      if (res.status === 404) {
+        setMenuOpen(true);
+        return;
+      }
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showAlert(tr("admin.print_failed"), body?.detail || `HTTP ${res.status}`);
+        return;
+      }
+      await sendPrint(csSlipReceipt(body));
+    } catch (e: any) {
+      showAlert(tr("admin.print_failed"), e?.message || String(e));
+    } finally {
+      setReprintBusy(false);
+    }
+  };
+
   // Called by TaxInvoiceFlow once the buyer details are saved on the server.
   // Printing is separate from saving on purpose: a print failure (paper out,
   // printer asleep) must not lose the details the cashier just typed — they
@@ -2078,7 +2104,7 @@ function TransactionDetail({
           <View style={styles.tdActions}>
             <TouchableOpacity
               style={[styles.tdReprintBtn, reprintBusy && { opacity: 0.6 }]}
-              onPress={() => setMenuOpen(true)}
+              onPress={() => (readOnly ? printCsSlip() : setMenuOpen(true))}
               disabled={reprintBusy}
               testID={`reprint-${order.order_number}`}
             >
