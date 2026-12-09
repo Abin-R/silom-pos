@@ -11,8 +11,9 @@ one message listing the branches that became late since the last run.  Each
 missed deadline is reported once only: no daily reminder.  The branch is
 reported again only after it saves a check and then misses the next deadline.
 Only active shops are watched: ``Branch.active``, status Active in the
-branch register (a branch with no open date is not), and not a test branch
-(``Branch.is_test``).  A
+branch register (a branch with no open date is not), not a test branch
+(``Branch.is_test``) and not a CS team branch (``Branch.is_cs``: it keeps
+no shelf to count — its orders are made by the kitchen).  A
 branch with no order since its clock started is not reported: a shop that
 sold nothing has nothing to count.
 """
@@ -46,10 +47,11 @@ def period_days(branch) -> int:
 
 def watched_branches(today):
     """Active shops only: "Branch active" ticked, status Active in the branch
-    register (today between its open and close dates), and not a test branch.
+    register (today between its open and close dates), not a test branch and
+    not a CS team branch (owner, 2026-12-09: stock checks do not apply to it).
     A branch with no open date, Upcoming or Closed is never alerted."""
     return (Branch.objects.with_register_status(BRANCH_STATUS_ACTIVE, today)
-            .filter(active=True, is_test=False)
+            .filter(active=True, is_test=False, is_cs=False)
             .order_by("name"))
 
 
