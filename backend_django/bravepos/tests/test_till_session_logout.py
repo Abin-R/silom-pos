@@ -17,8 +17,11 @@ Run:
 """
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.test import Client, TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from bravepos.models import AuditLog, Branch, BranchSession, Staff
 
@@ -243,6 +246,57 @@ class OneTabletPerAccountTests(PinResetMixin, TestCase):
         res = self.login(self.cashier, "9999", self.branch, "tablet-a")
         self.assertEqual(res.status_code, 401)
         self.assertEqual(BranchSession.objects.filter(staff=self.cashier).count(), 1)
+
+    def go_quiet(self, token, minutes):
+        BranchSession.objects.filter(token=token).update(
+            last_seen_at=timezone.now() - timedelta(minutes=minutes),
+        )
+
+    def test_a_reinstalled_app_takes_over_a_silent_session(self):
+        """Uninstalling wipes the device id, so the reinstalled app sends a
+        new one. Once the old install has gone quiet, its session is free."""
+        old = self.login(self.cashier, "0000", self.branch, "old-install").json()
+        self.go_quiet(old["token"], 6)
+
+        res = self.login(self.cashier, "0000", self.branch, "new-install")
+
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(
+            list(BranchSession.objects.filter(staff=self.cashier)
+                 .values_list("device_id", flat=True)),
+            ["new-install"],
+        )
+        till = Client(HTTP_AUTHORIZATION=f"Bearer {old['token']}")
+        self.assertEqual(till.get("/api/auth/me").status_code, 401)
+        entry = AuditLog.objects.filter(
+            model="BranchSession", action="logout",
+        ).latest("at")
+        self.assertIn("silent since", entry.note)
+        self.assertIn(self.branch.name, entry.object_label)
+
+    def test_a_silent_session_at_another_branch_is_freed_too(self):
+        old = self.login(self.cashier, "0000", self.branch, "tablet-a").json()
+        self.go_quiet(old["token"], 30)
+        res = self.login(self.cashier, "0000", self.other_branch, "tablet-b")
+        self.assertEqual(res.status_code, 200, res.content)
+
+    def test_a_till_still_in_use_is_not_taken_over(self):
+        old = self.login(self.cashier, "0000", self.branch, "tablet-a").json()
+        self.go_quiet(old["token"], 2)
+
+        res = self.login(self.cashier, "0000", self.branch, "tablet-b")
+
+        self.assertEqual(res.status_code, 409)
+        self.assertIn("try again in 3 min", res.json()["detail"])
+        till = Client(HTTP_AUTHORIZATION=f"Bearer {old['token']}")
+        self.assertEqual(till.get("/api/auth/me").status_code, 200)
+
+    def test_a_wrong_pin_does_not_free_a_silent_session(self):
+        old = self.login(self.cashier, "0000", self.branch, "tablet-a").json()
+        self.go_quiet(old["token"], 30)
+        res = self.login(self.cashier, "9999", self.branch, "tablet-b")
+        self.assertEqual(res.status_code, 401)
+        self.assertTrue(BranchSession.objects.filter(token=old["token"]).exists())
 
     def test_a_colleague_on_the_same_tablet_is_untouched(self):
         self.login(self.colleague, "1111", self.branch, "tablet-a")

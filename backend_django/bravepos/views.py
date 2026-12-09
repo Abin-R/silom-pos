@@ -239,6 +239,11 @@ def app_config(_request):
 
 
 # ─── Auth (email + password, branch-scoped session) ──────────────────────────
+# How long a till session can be silent before another tablet may take it
+# over (see _open_session). Signed-in tills call the API every minute.
+SESSION_ABANDONED_AFTER = timedelta(minutes=5)
+
+
 def _open_session(staff, branch, request):
     """Start ``staff``'s session, or refuse because they hold one elsewhere.
 
@@ -248,18 +253,49 @@ def _open_session(staff, branch, request):
     waking, tablet offline — the app forgets its token but the row stays, and
     without this the account is locked out of its own till. So a session
     opened on the device asking now is replaced rather than counted against
-    it. Returns ``(session, None)`` or ``(None, 409 response)``.
+    it.
+
+    A session that has gone quiet is replaced too. The device id lives in
+    app storage, so uninstalling the app wipes it and the reinstalled app
+    looks like a second tablet. The same happens when a tablet dies, is lost
+    or goes for repair. A signed-in till calls the API at least once a minute
+    (the refund-due poll, frontend lib/refundDue), so a session silent for
+    SESSION_ABANDONED_AFTER belongs to a tablet that is off or gone. If that
+    tablet comes back, its next call gets a 401 and it shows the PIN pad.
+    Returns ``(session, None)`` or ``(None, 409 response)``.
     """
     device_id = str((request.data or {}).get('device_id') or '').strip()[:64]
     held = BranchSession.objects.select_related('branch').filter(staff=staff)
     if device_id:
         held.filter(device_id=device_id).delete()
+    now = djtz.now()
+    stale_before = now - SESSION_ABANDONED_AFTER
+    for old in held.filter(last_seen_at__lt=stale_before):
+        # Audited by hand: BranchSession is in audit.NEVER (see
+        # backoffice.views._end_till_sessions).
+        if BranchSession.objects.filter(pk=old.pk).delete()[0]:
+            audit.record(
+                'logout',
+                model='BranchSession',
+                object_id=str(old.id),
+                object_label=f'{staff.name} at {old.branch.name}',
+                branch_id=old.branch_id,
+                note=(
+                    f'replaced by a sign-in at {branch.name}: silent since '
+                    f'{djtz.localtime(old.last_seen_at):%Y-%m-%d %H:%M}'
+                ),
+                actor=staff,
+            )
     existing = held.first()
     if existing:
+        wait = existing.last_seen_at + SESSION_ABANDONED_AFTER - now
+        minutes = max(1, -(-int(wait.total_seconds()) // 60))
         return None, Response({
             'detail': (
                 f'This account is already signed in at '
-                f'{existing.branch.name}. Sign out there first.'
+                f'{existing.branch.name}. Sign out there first. If that '
+                f'tablet is off or the app was reinstalled, try again in '
+                f'{minutes} min.'
             ),
             'code': 'user_already_signed_in',
             'occupied_branch': existing.branch.name,
