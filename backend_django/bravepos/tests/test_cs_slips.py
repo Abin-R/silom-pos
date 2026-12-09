@@ -251,3 +251,59 @@ class ConfirmedPrintingTests(SlipTestCase):
         self.assertNotIn("claim", self.claim()[0])
         cs.refresh_from_db()
         self.assertIsNotNone(cs.printed_at)
+
+
+class TillReprintTests(EndpointTests):
+    """Re-print on the CS tablet prints the CS order's kitchen slip, not the
+    customer receipt, and leaves the print queue alone."""
+
+    def reprint(self, order_id, branch=None):
+        session = self.session(branch or self.cs)
+        return self.client.get(f"/api/cs-slips/for-order/{order_id}",
+                               HTTP_AUTHORIZATION=f"Bearer {session.token}")
+
+    def test_a_printed_order_reprints_its_kitchen_slip(self):
+        cs = self.placed()
+        self.claim()
+        cs.refresh_from_db()
+        self.assertIsNotNone(cs.order_id)
+        response = self.reprint(cs.order_id)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual((response.json()["reference"], response.json()["kind"]), (cs.reference, "new"))
+        self.assertEqual(response.json()["lines"][0], f"(LINE) #{cs.reference}")
+        cs.refresh_from_db()
+        self.assertFalse(cs.needs_reprint)
+        self.assertEqual(self.claim(), [])                      # the queue is untouched
+
+    def test_a_cancelled_order_reprints_its_cancelled_slip(self):
+        cs = self.placed()
+        self.claim()
+        order_id = CsOrder.objects.get(pk=cs.pk).order_id
+        cs_orders.cancel(CsOrder.objects.get(pk=cs.pk), self.agent)
+        self.assertEqual(self.reprint(order_id).json()["kind"], "cancelled")
+
+    def test_a_bill_an_edit_replaced_still_finds_its_order(self):
+        cs = self.placed()
+        self.claim()
+        old = CsOrder.objects.get(pk=cs.pk).order_id
+        cs_orders.edit_placed(CsOrder.objects.get(pk=cs.pk), {"delivery_fee": "150"}, self.agent)
+        cs.refresh_from_db()
+        self.assertNotEqual(cs.order_id, old)                   # the fee change re-rang the sale
+        self.assertEqual(self.reprint(old).json()["reference"], cs.reference)
+
+    def test_a_slip_not_printed_yet_is_refused(self):
+        cs = self.placed(hours(72))
+        cs.refresh_from_db()
+        response = self.reprint(cs.order_id)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("has not printed yet", response.json()["detail"])
+
+    def test_a_bill_that_is_not_a_cs_order_is_404(self):
+        response = self.reprint("00000000-0000-0000-0000-000000000000")
+        self.assertEqual(response.status_code, 404)
+
+    def test_other_branches_get_no_slip(self):
+        cs = self.placed()
+        self.claim()
+        cs.refresh_from_db()
+        self.assertEqual(self.reprint(cs.order_id, branch=self.bio).status_code, 400)

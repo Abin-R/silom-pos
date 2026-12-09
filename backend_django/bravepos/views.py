@@ -3105,6 +3105,22 @@ def cs_slip_printed(request, order_id):
     return Response({"result": result})
 
 
+@api_view(['GET'])
+@require_session
+def cs_slip_for_order(request, order_id):
+    """The kitchen slip of the CS order a sale belongs to, for Re-print on the
+    CS branch's tablet.  Read-only: the print queue is not touched.  404 when
+    the sale is not a CS order's.  See ``cs_orders.slip_for_reprint``."""
+    from . import cs_orders
+    try:
+        data = cs_orders.slip_for_reprint(request.session_obj.branch, order_id)
+    except cs_orders.CsOrderError as exc:
+        return Response({"detail": str(exc)}, status=400)
+    if data is None:
+        return Response({"detail": "This bill is not a CS order."}, status=404)
+    return Response(data)
+
+
 # ─── Order history filter choices ────────────────────────────────────────────
 ORDER_FILTER_LOOKBACK_DAYS = 90
 

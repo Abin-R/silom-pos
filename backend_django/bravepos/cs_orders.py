@@ -1320,6 +1320,36 @@ def slip(cs, kind="new"):
     }
 
 
+def slip_for_reprint(branch, order_id):
+    """The slip to print again when the CS tablet presses Re-print on a bill.
+
+    The bill is a CS order's sale, or one an edit replaced (``sale_history``).
+    It prints exactly as the kitchen got it (CANCELLED for a cancelled order)
+    and leaves the print queue alone.  ``None`` when the bill is not a CS
+    order's, so the tablet prints the receipt as any other branch would.
+    A slip that has not printed yet is refused rather than printed early,
+    because the queue would print it again when it is due."""
+    if branch is None or not branch.is_cs:
+        raise CsOrderError("Only the CS branch prints CS slips.")
+    rows = CsOrder.objects.select_related("pickup_branch", "driver").filter(branch=branch)
+    cs = rows.filter(order_id=order_id).first()
+    if cs is None:
+        number = Order.objects.filter(pk=order_id, branch=branch).values_list(
+            "order_number", flat=True).first()
+        if not number:
+            return None
+        cs = next((c for c in rows.filter(sale_history__icontains=number)
+                   if number in (c.sale_history or [])), None)
+        if cs is None:
+            return None
+    if cs.status not in ("placed", "cancelled"):
+        raise CsOrderError(f"{cs.reference} has no kitchen slip.")
+    if cs.printed_at is None:
+        raise CsOrderError(f"{cs.reference}'s slip has not printed yet; it prints "
+                           f"{SLIP_LEAD_HOURS} hours before the delivery time.")
+    return slip(cs, "cancelled" if cs.status == "cancelled" else "new")
+
+
 def request_reprint(cs, staff):
     """CS asks for the slip again (lost, smudged).  A slip never printed is
     simply left to print when it is due."""
