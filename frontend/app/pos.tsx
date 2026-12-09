@@ -1201,6 +1201,14 @@ export default function POS() {
         testID="pos-screen"
       >
         <StatusBar style="dark" />
+        {/* The burger is the only way into the menu on a phone (and folds
+            the rail on a tablet), so the notice keeps the top bar. */}
+        <TopBar
+          title={tr("nav.sale")}
+          subtitle={activeBranchName || undefined}
+          onMenu={() => (isWide ? toggleRail() : setSidebarOpen(true))}
+          menuOpen={isWide ? !railCollapsed : sidebarOpen}
+        />
         <View style={styles.readOnlyWrap} testID="pos-read-only">
           <View style={styles.readOnlyCard}>
             <Ionicons name="print-outline" size={44} color={C.brand} />
