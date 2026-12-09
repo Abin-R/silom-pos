@@ -226,6 +226,7 @@ const th = {
     price: "ราคา",
     price_and_menu_changes_are_admin: "การแก้ไขราคาและเมนูทำได้เฉพาะผู้ดูแลระบบ",
     products_managed_in_backoffice: "การเพิ่มและแก้ไขสินค้าทำได้ในระบบหลังร้าน (Backoffice) เท่านั้น ดาวใช้กำหนดสินค้าโปรดของเครื่องนี้",
+    product_details: "รายละเอียดสินค้า",
     price_thb: "ราคา (บาท)",
     price_unit: "ราคา/หน่วย",
     print: "พิมพ์",

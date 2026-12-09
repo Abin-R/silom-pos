@@ -4855,6 +4855,9 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
   // uncategorised — or pointing at a category that was later deleted — was
   // invisible unless you happened to search for it by name.
   const [activeCat, setActiveCat] = useState<string>(ALL);
+  // The product whose read-only details are open. Editing moved to the
+  // backoffice, but staff still tap a product to check its stock.
+  const [viewing, setViewing] = useState<Product | null>(null);
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<"custom" | "name">("custom");
   const [refreshing, setRefreshing] = useState(false);
@@ -5066,8 +5069,9 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
 
               if (!isWide) {
                 return (
-                  <View
+                  <TouchableOpacity
                     style={styles.prodMgmtRow}
+                    onPress={() => setViewing(item)}
                     testID={`prod-${item.id}`}
                   >
                     {img ? (
@@ -5088,12 +5092,12 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
                     ) : m !== null ? (
                       <Tag tone={m >= 60 ? "ok" : "low"} mono>{`${m.toFixed(0)}%`}</Tag>
                     ) : null}
-                  </View>
+                  </TouchableOpacity>
                 );
               }
 
               return (
-                <TRow testID={`prod-${item.id}`}>
+                <TRow onPress={() => setViewing(item)} testID={`prod-${item.id}`}>
                   <TCell col={col("name")}>
                     <View style={styles.rankRow}>
                       {img ? (
@@ -5172,7 +5176,89 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
           </View>
         </Panel>
       </View>
+
+      <ProductViewModal
+        product={viewing}
+        categories={cats}
+        onClose={() => setViewing(null)}
+      />
     </Body>
+  );
+}
+
+// The old Edit Product form, read-only: every field shown as it is, no Save.
+// Products are added and edited in the backoffice (a product is one name
+// across every branch); the till only looks — mainly to check the stock.
+function ProductViewModal({
+  product, categories, onClose,
+}: {
+  product: Product | null;
+  categories: Category[];
+  onClose: () => void;
+}) {
+  useT(); // re-render this screen when the language changes
+  const ro = [styles.formInput, { backgroundColor: C.bg, color: C.ink2 }];
+  const img = product ? product.image_base64 || product.image_url : "";
+  const cat = product ? categories.find((c) => c.id === product.category_id) : undefined;
+
+  return (
+    <Modal visible={!!product} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.modalOverlay}>
+        {product && (
+          <View style={styles.editModal} testID="product-view-modal">
+            <View style={styles.modalHead}>
+              <TouchableOpacity onPress={onClose} testID="product-view-close">
+                <Ionicons name="close" size={24} color={C.ink2} />
+              </TouchableOpacity>
+              <Text style={styles.modalTitle}>{tr("admin.product_details")}</Text>
+              <View style={{ width: 24 }} />
+            </View>
+            <ScrollView contentContainerStyle={{ padding: 20, gap: 14 }}>
+              <Text style={styles.formLabel}>{tr("common.name")}</Text>
+              <TextInput style={ro} value={product.name} editable={false} testID="prod-name" />
+              <Text style={styles.formLabel}>{tr("admin.shopster_id")}</Text>
+              <TextInput style={ro} value={product.barcode || "—"} editable={false} testID="prod-barcode" />
+              <View style={{ flexDirection: "row", gap: 12 }}>
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Text style={styles.formLabel}>{tr("admin.price_thb")}</Text>
+                  <TextInput style={ro} value={String(product.price)} editable={false} testID="prod-price" />
+                </View>
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Text style={styles.formLabel}>{tr("admin.cost_thb")}</Text>
+                  <TextInput style={ro} value={String(product.cost)} editable={false} testID="prod-cost" />
+                </View>
+              </View>
+              <Text style={styles.formLabel}>{tr("common.stock")}</Text>
+              <TextInput style={ro} value={String(product.stock)} editable={false} testID="prod-stock" />
+              <Text style={{ fontSize: 12, color: C.ink3 }}>{tr("admin.stock_edit_hint")}</Text>
+              <Text style={styles.formLabel}>{tr("admin.image")}</Text>
+              <View style={styles.imgThumb}>
+                {img ? (
+                  <Image source={{ uri: img }} style={styles.imgThumbImage} />
+                ) : (
+                  <Ionicons name="image-outline" size={36} color={C.ink3} />
+                )}
+              </View>
+              <Text style={styles.formLabel}>{tr("admin.category")}</Text>
+              <TextInput style={ro} value={cat?.name || tr("admin.uncategorised")} editable={false} testID="prod-category" />
+              <View style={styles.favToggle}>
+                <Ionicons
+                  name={product.is_favorite ? "heart" : "heart-outline"}
+                  size={22}
+                  color={product.is_favorite ? C.brand : C.ink3}
+                />
+                <Text style={{ color: product.is_favorite ? C.brand : C.ink2, fontWeight: "600" }}>
+                  {product.is_favorite ? tr("common.favorite") : "—"}
+                </Text>
+              </View>
+              <Text style={{ fontSize: 12, color: C.ink3 }}>
+                {tr("admin.products_managed_in_backoffice")}
+              </Text>
+            </ScrollView>
+          </View>
+        )}
+      </View>
+    </Modal>
   );
 }
 
