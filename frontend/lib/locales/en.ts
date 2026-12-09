@@ -227,6 +227,7 @@ const en = {
     price: "Price",
     price_and_menu_changes_are_admin: "Price and menu changes are admin-only.",
     products_managed_in_backoffice: "Products are added and edited in the backoffice. The star marks favourites on this till.",
+    product_details: "Product details",
     price_thb: "Price (THB)",
     price_unit: "Price/Unit",
     print: "Print",
