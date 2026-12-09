@@ -539,6 +539,13 @@ class ProductViewSet(TillPermissionMixin, BranchScopedMixin, viewsets.ModelViewS
     def _refused(self):
         return Response({'detail': self.BACKOFFICE_ONLY}, status=403)
 
+    def get_serializer_context(self):
+        # Small photos: the Sale screen waits for this whole list
+        # (images.thumbnail).  The till only reads photos, never saves them.
+        context = super().get_serializer_context()
+        context['till_thumbnails'] = True
+        return context
+
     def create(self, request, *args, **kwargs):
         return self._refused()
 

@@ -126,6 +126,16 @@ class ProductSerializer(serializers.ModelSerializer):
     def validate_image_url(self, value):
         return images.normalize(value)
 
+    # The till's product list asks for small photos (``till_thumbnails`` in
+    # the context, set by ProductViewSet); the stored photo is untouched.
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if self.context.get('till_thumbnails'):
+            for field in ('image_url', 'image_base64'):
+                if data.get(field):
+                    data[field] = images.thumbnail(data[field])
+        return data
+
     def validate_image_base64(self, value):
         return images.normalize(value)
 
