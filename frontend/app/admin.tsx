@@ -546,6 +546,8 @@ function Reports({ isWide }: { isWide: boolean }) {
           contentContainerStyle={{ gap: 16, paddingBottom: 8 }}
           showsVerticalScrollIndicator={false}
         >
+          {/* No profit or GP%: either one next to the sales gives the cost away,
+              and cost is for the backoffice only. */}
           {/* Only the headline metric gets the blue sparkline — if every card
               is blue the eye has nowhere to land first. */}
           <View style={[styles.statRow, !isWide && { flexWrap: "wrap" }]}>
@@ -555,8 +557,6 @@ function Reports({ isWide }: { isWide: boolean }) {
               tintFg={C.brand}
               label={tr("admin.net_sales")}
               value={THB(data.total_sales)}
-              delta={`GP ${(data.gp_percent ?? 0).toFixed(1)}%`}
-              deltaDir={(data.gp_percent ?? 0) >= 60 ? "up" : "down"}
               spark={timeline.map((t) => t.value)}
               sparkAccent
               dense={dense}
@@ -570,16 +570,6 @@ function Reports({ isWide }: { isWide: boolean }) {
               dense={dense}
               value={String(data.tx_count ?? 0)}
               delta={`${THB(data.avg_bill)} average bill`}
-              style={!isWide ? { minWidth: "46%" } : undefined}
-            />
-            <Stat
-              icon="trending-up-outline"
-              tint={C.accentTint}
-              tintFg={C.accentDark}
-              label={tr("admin.profit")}
-              dense={dense}
-              value={THB(data.profit)}
-              delta={`after ${THB(data.cost)} cost`}
               style={!isWide ? { minWidth: "46%" } : undefined}
             />
             <Stat
@@ -2962,7 +2952,9 @@ const DOC_CONFIG: Record<DocType, {
   refLabel?: string;        // Purchasing Document Ref. / Ref Doc No.
   refCol?: string;          // list column header for the ref/name
   hasParty: boolean;        // show vendor/receiver select
-  hasPrice: boolean;        // show price/discount/total columns
+  // Show price/discount/total. Off for in/out: the price is the product's cost,
+  // which staff must not see. It is still saved on the document.
+  hasPrice: boolean;
   hasName: boolean;         // adjust/check use a Document Name
   hasAdjustType: boolean;   // adjust shows A+/A- toggle
   hasAvgCost: boolean;      // stock-in only
@@ -2975,14 +2967,14 @@ const DOC_CONFIG: Record<DocType, {
     mode: "purchase",
     title: "admin.create_stock_in_document", partyLabel: "admin.vendor",
     refLabel: "admin.purchasing_document_ref", refCol: "admin.purchasing_document_ref",
-    hasParty: true, hasPrice: true, hasName: false, hasAdjustType: false, hasAvgCost: true,
+    hasParty: true, hasPrice: false, hasName: false, hasAdjustType: false, hasAvgCost: true,
     addBarLabel: "admin.items",
   },
   out: {
     mode: "purchase",
     title: "admin.create_stock_out_document", partyLabel: "admin.receiver",
     refLabel: "admin.ref_doc_no", refCol: "admin.ref_doc_no",
-    hasParty: true, hasPrice: true, hasName: false, hasAdjustType: false, hasAvgCost: false,
+    hasParty: true, hasPrice: false, hasName: false, hasAdjustType: false, hasAvgCost: false,
     addBarLabel: "admin.items",
   },
   adjust: {
@@ -3889,9 +3881,9 @@ function CreateStockDocModal({
             ) : (
               <>
                 <Text style={[styles.itemsHeadCell, { width: 70 }]}>{tr("common.quantity")}</Text>
-                <Text style={[styles.itemsHeadCell, { width: 80 }]}>{tr("admin.price_unit")}</Text>
-                <Text style={[styles.itemsHeadCell, { width: 70 }]}>{tr("common.discount")}</Text>
-                <Text style={[styles.itemsHeadCell, { width: 80 }]}>{tr("common.total")}</Text>
+                {cfg.hasPrice && <Text style={[styles.itemsHeadCell, { width: 80 }]}>{tr("admin.price_unit")}</Text>}
+                {cfg.hasPrice && <Text style={[styles.itemsHeadCell, { width: 70 }]}>{tr("common.discount")}</Text>}
+                {cfg.hasPrice && <Text style={[styles.itemsHeadCell, { width: 80 }]}>{tr("common.total")}</Text>}
               </>
             )}
             <View style={{ width: 28 }} />
@@ -3943,6 +3935,7 @@ function CreateStockDocModal({
                             <Text style={styles.itemInputText}>{l.qty}</Text>
                           </TouchableOpacity>
                         </View>
+                        {cfg.hasPrice && (<>
                         <View style={styles.itemCardField}>
                           <Text style={styles.itemCardLabel} numberOfLines={1}>{tr("admin.price_unit")}</Text>
                           <TouchableOpacity style={styles.itemInput} onPress={() => setKeypad({ idx: i, field: "price" })}>
@@ -3959,6 +3952,7 @@ function CreateStockDocModal({
                           <Text style={styles.itemCardLabel} numberOfLines={1}>{tr("common.total")}</Text>
                           <Text style={[styles.itemCell, { paddingVertical: 7, fontWeight: "700" }]}>{lineTotal(l).toFixed(2)}</Text>
                         </View>
+                        </>)}
                       </>
                     )}
                   </View>
@@ -3987,6 +3981,7 @@ function CreateStockDocModal({
                     <TouchableOpacity style={[styles.itemInput, { width: 70 }, qtyMissing(l) && styles.itemInputMissing]} onPress={() => setKeypad({ idx: i, field: "qty" })} testID={`qty-${i}`}>
                       <Text style={styles.itemInputText}>{l.qty}</Text>
                     </TouchableOpacity>
+                    {cfg.hasPrice && (<>
                     <TouchableOpacity style={[styles.itemInput, { width: 80 }]} onPress={() => setKeypad({ idx: i, field: "price" })}>
                       <Text style={styles.itemInputText}>{(parseFloat(l.price) || 0).toFixed(2)}</Text>
                     </TouchableOpacity>
@@ -3994,6 +3989,7 @@ function CreateStockDocModal({
                       <Text style={styles.itemInputText}>{(parseFloat(l.discount) || 0).toFixed(2)}</Text>
                     </TouchableOpacity>
                     <Text style={[styles.itemCell, { width: 80, textAlign: "right" }]}>{lineTotal(l).toFixed(2)}</Text>
+                    </>)}
                   </>
                 )}
                 <TouchableOpacity style={{ width: 28, alignItems: "center" }} onPress={() => removeLine(i)}>
@@ -4012,7 +4008,7 @@ function CreateStockDocModal({
         </ScrollView>
 
         {/* ── footer totals (purchase only) ── */}
-        {!reconcile && (
+        {!reconcile && cfg.hasPrice && (
           <View style={[styles.docFooter, compact && styles.docFooterCompact]}>
             {cfg.hasAvgCost && (
               <View style={styles.footToggle}>
