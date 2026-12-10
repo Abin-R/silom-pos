@@ -4937,13 +4937,6 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
     load();
   };
 
-  // Margin sits next to price because that is the actual decision — nobody
-  // edits a price in isolation, they are asking whether it still earns.
-  const margin = (p: Product) =>
-    p.price > 0 && p.cost > 0 ? ((p.price - p.cost) / p.price) * 100 : null;
-
-  const { width: winW } = useWindowDimensions();
-  const PROD_COLS = winW >= 1360 ? PROD_COLS_FULL : PROD_COLS_COMPACT;
   const col = (k: string) => PROD_COLS.find((c) => c.key === k)!;
 
   const unpriced = prods.filter((p) => p.price === 0).length;
@@ -5064,7 +5057,6 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
               />
             }
             renderItem={({ item }) => {
-              const m = margin(item);
               const img = item.image_base64 || item.image_url;
 
               if (!isWide) {
@@ -5084,13 +5076,11 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.invName} numberOfLines={1}>{item.name}</Text>
                       <Money style={styles.prodPriceLabel}>
-                        {`${THB(item.price)} · cost ${THB(item.cost)}`}
+                        {THB(item.price)}
                       </Money>
                     </View>
                     {item.price === 0 ? (
                       <Tag tone="low">{tr("admin.no_price")}</Tag>
-                    ) : m !== null ? (
-                      <Tag tone={m >= 60 ? "ok" : "low"} mono>{`${m.toFixed(0)}%`}</Tag>
                     ) : null}
                   </TouchableOpacity>
                 );
@@ -5119,22 +5109,6 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
                     <TText mono strong color={item.price === 0 ? C.danger : undefined}>
                       {THB(item.price)}
                     </TText>
-                  </TCell>
-                  {PROD_COLS.length === PROD_COLS_FULL.length && (
-                    <TCell col={col("cost")}>
-                      <TText mono muted>{THB(item.cost)}</TText>
-                    </TCell>
-                  )}
-                  <TCell col={col("margin")}>
-                    {m === null ? (
-                      <TText muted>—</TText>
-                    ) : (
-                      // Amber marks anything below the 60% house target,
-                      // without shouting about it.
-                      <TText mono strong color={m >= 60 ? C.ok : C.warn}>
-                        {`${m.toFixed(0)}%`}
-                      </TText>
-                    )}
                   </TCell>
                   <TCell col={col("stock")}>
                     {/* Out-of-stock products still show, greyed in place,
@@ -5186,7 +5160,7 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
   );
 }
 
-// The old Edit Product form, read-only: every field shown as it is, no Save.
+// The old Edit Product form, read-only and without the cost price: no Save.
 // Products are added and edited in the backoffice (a product is one name
 // across every branch); the till only looks — mainly to check the stock.
 function ProductViewModal({
@@ -5218,16 +5192,8 @@ function ProductViewModal({
               <TextInput style={ro} value={product.name} editable={false} testID="prod-name" />
               <Text style={styles.formLabel}>{tr("admin.shopster_id")}</Text>
               <TextInput style={ro} value={product.barcode || "—"} editable={false} testID="prod-barcode" />
-              <View style={{ flexDirection: "row", gap: 12 }}>
-                <View style={{ flex: 1, gap: 6 }}>
-                  <Text style={styles.formLabel}>{tr("admin.price_thb")}</Text>
-                  <TextInput style={ro} value={String(product.price)} editable={false} testID="prod-price" />
-                </View>
-                <View style={{ flex: 1, gap: 6 }}>
-                  <Text style={styles.formLabel}>{tr("admin.cost_thb")}</Text>
-                  <TextInput style={ro} value={String(product.cost)} editable={false} testID="prod-cost" />
-                </View>
-              </View>
+              <Text style={styles.formLabel}>{tr("admin.price_thb")}</Text>
+              <TextInput style={ro} value={String(product.price)} editable={false} testID="prod-price" />
               <Text style={styles.formLabel}>{tr("common.stock")}</Text>
               <TextInput style={ro} value={String(product.stock)} editable={false} testID="prod-stock" />
               <Text style={{ fontSize: 12, color: C.ink3 }}>{tr("admin.stock_edit_hint")}</Text>
@@ -5265,17 +5231,14 @@ function ProductViewModal({
 // Fixed pixel widths were the design's, drawn at 1536 — on a narrower panel
 // they add up to more than the row has and the name column collapses to a
 // single letter. Flex lets every column shrink together instead.
-const PROD_COLS_FULL: Col[] = [
+// No cost or margin: staff use this list, and margin next to the price gives
+// the cost away. Both stay in the backoffice.
+const PROD_COLS: Col[] = [
   { key: "name", title: "admin.product_2", flex: 3 },
   { key: "price", title: "admin.price", flex: 1.1, right: true },
-  { key: "cost", title: "admin.cost", flex: 1, right: true },
-  { key: "margin", title: "admin.margin", flex: 0.9, right: true },
   { key: "stock", title: "common.stock", flex: 1.1, right: true },
   { key: "fav", title: "admin.favourite", flex: 1, right: true },
 ];
-// Cost is the first thing to go: margin already carries it, and the name is
-// what makes a row identifiable at all.
-const PROD_COLS_COMPACT: Col[] = PROD_COLS_FULL.filter((c) => c.key !== "cost");
 
 
 // =================== DRAWER / SHIFT ===================
