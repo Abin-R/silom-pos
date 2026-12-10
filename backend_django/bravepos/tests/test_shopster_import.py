@@ -17,7 +17,7 @@ from django.core.management import call_command
 from django.utils import timezone
 
 from bravepos import cs_orders, shopster_import
-from bravepos.models import ChannelListing, CsOrder, Driver, Order, Product
+from bravepos.models import AddOnCategory, ChannelListing, CsOrder, Driver, Order, Product
 from bravepos.tests.test_cs_orders import CsOrderTestCase
 from bravepos.tests.test_user_management_and_audit import make_user
 
@@ -103,6 +103,93 @@ class TikTokTests(ShopsterTestCase):
         report = shopster_import.import_tiktok(self.skus(), self.cs)
         self.assertEqual((report["products created"], report["listings created"]), ([], []))
         self.assertEqual(ChannelListing.objects.count(), 3)
+
+
+def group(gid, name, options, kind="s", extra=False, mandatory=False):
+    return {"id": gid, "product_id": 0, "name_en": name, "name_th": "", "type": kind,
+            "is_mandatory": mandatory, "is_extra_field": extra,
+            "options": [{"id": oid, "variant_id": gid, "name_en": n, "name_th": "", "additional_price": p}
+                        for oid, n, p in options]}
+
+
+# QUEEN B in Shopster: Size × Colour (price by size only), an extra flavour,
+# notes and a reference file; plus a Grab-only size that is not carried over.
+QUEEN_B = {
+    "groups": [
+        group(1, "Size", [(11, "0.75lb", 0), (12, "1.5lb", 0), (13, "Size GRAB - 0.6LB", 0)]),
+        group(2, "Color", [(21, "Pink", 0), (22, "Blue", 0)], kind="c"),
+        group(3, "Flavor 2", [(31, "Red Velvet", 0)], extra=True),
+        group(4, "Add Ons", [(41, "Crown", 200), (42, "Card", 0)], kind="q", extra=True),
+        group(5, "Customizations desc", [], kind="n", extra=True),
+        group(6, "Reference File", [], kind="f", extra=True),
+    ],
+    "combos": [{"price": 1550, "option_ids": [11, 21]}, {"price": 1550, "option_ids": [11, 22]},
+               {"price": 2750, "option_ids": [12, 21]}, {"price": 2750, "option_ids": [12, 22]},
+               {"price": 1490, "option_ids": [13, 21]}],
+}
+
+
+class ProductTests(ShopsterTestCase):
+    """Products CS sold since 1 Nov or has still to deliver (owner, 2026-12-09)."""
+
+    def run_import(self, ids, variants):
+        products = {30892: {"id": 30892, "name": "QUEEN B", "name_th": "", "price": 1450, "images": "[]",
+                            "category": "Character cakes"},
+                    50001: {"id": 50001, "name": "Party Gems Cake (1lb)", "name_th": "", "price": 990,
+                            "images": "[]", "category": "Cakes"},
+                    48000: SHOPSTER_PRODUCTS[48000]}
+        with mock.patch("bravepos.shopster_import.read_products",
+                        side_effect=lambda wanted: {i: products[i] for i in wanted if i in products}), \
+                mock.patch("bravepos.shopster_import.read_variants",
+                           side_effect=lambda wanted: {i: variants.get(i, {"groups": [], "combos": []})
+                                                       for i in wanted}):
+            return shopster_import.import_products(ids, self.cs)
+
+    def test_variants_become_a_priced_pick_and_optional_extras(self):
+        base, groups, problems = shopster_import.plan_variants(QUEEN_B)
+        self.assertEqual(base, Decimal("1550.00"))          # the cheapest, Grab-only size left out
+        self.assertEqual([(g["name"], g["min"], g["max"]) for g in groups],
+                         [("Size", 1, 1), ("Color", 1, 1), ("Flavor 2", 0, 1), ("Add Ons", 0, 0)])
+        self.assertEqual(groups[0]["options"], [("0.75lb", "", Decimal("0")), ("1.5lb", "", Decimal("1200"))])
+        self.assertEqual(groups[3]["options"][0], ("Crown", "", Decimal("200.00")))
+        self.assertEqual(problems, [])
+
+    def test_a_missing_product_is_made_at_the_cs_branch_and_removed_elsewhere(self):
+        report = self.run_import([30892, 50001], {30892: QUEEN_B})
+        self.assertEqual(sorted(report["products created"]), ["Party Gems Cake (1lb)", "QUEEN B"])
+        queen = Product.objects.get(branch=self.cs, name="QUEEN B")
+        self.assertEqual((queen.price, queen.active), (Decimal("1550.00"), True))
+        self.assertFalse(Product.objects.get(branch=self.bio, name="QUEEN B").active)
+        self.assertFalse(Product.objects.get(branch=self.other, name="Party Gems Cake (1lb)").active)
+        size = AddOnCategory.objects.get(branch=self.cs, name="Size", products=queen)
+        self.assertEqual(sorted((a.name, a.price) for a in size.add_ons.all()),
+                         [("0.75lb", Decimal("0.00")), ("1.5lb", Decimal("1200.00"))])
+        # Only the CS branch's copy has the add-ons.
+        self.assertFalse(AddOnCategory.objects.exclude(branch=self.cs).exists())
+
+    def test_the_shops_get_a_removed_copy_while_the_cs_branch_is_still_a_test_branch(self):
+        self.cs.is_test = True
+        self.cs.save()
+        self.run_import([50001], {})
+        self.assertFalse(Product.objects.get(branch=self.bio, name="Party Gems Cake (1lb)").active)
+        self.assertFalse(Product.objects.get(branch=self.other, name="Party Gems Cake (1lb)").active)
+
+    def test_one_already_there_gets_its_add_ons_once_and_keeps_its_price(self):
+        report = self.run_import([48000], {48000: QUEEN_B})
+        self.assertEqual(report["already there"], ["Forest Fairy Cake"])
+        cake = Product.objects.get(branch=self.cs, name="Forest Fairy Cake")
+        self.assertEqual(cake.price, Decimal("1200.00"))
+        self.assertIn("differs from Shopster's cheapest variant", report["problems"][0])
+        again = self.run_import([48000], {48000: QUEEN_B})
+        self.assertEqual(again["add-ons added"], [])
+        self.assertEqual(AddOnCategory.objects.filter(products=cake).count(), 4)
+
+    def test_prices_that_are_not_one_amount_per_option_are_reported(self):
+        odd = {"groups": QUEEN_B["groups"][:2],
+               "combos": [{"price": 1550, "option_ids": [11, 21]}, {"price": 1600, "option_ids": [11, 22]},
+                          {"price": 2750, "option_ids": [12, 21]}, {"price": 2750, "option_ids": [12, 22]}]}
+        _base, _groups, problems = shopster_import.plan_variants(odd)
+        self.assertTrue(problems)
 
 
 class OrderTests(ShopsterTestCase):
@@ -274,6 +361,7 @@ class CommandTests(ShopsterTestCase):
         out = StringIO()
         with mock.patch("bravepos.shopster_import.read_drivers", return_value=[{"name": "Inter Express", "phone": ""}]), \
                 mock.patch("bravepos.shopster_import.read_tiktok_skus", return_value=[]), \
+                mock.patch("bravepos.shopster_import.read_sold_product_ids", return_value=[]), \
                 mock.patch("bravepos.shopster_import.read_open_orders", return_value=[order_row()]):
             call_command("shopster_cutover", *args, stdout=out)
         return out.getvalue()
