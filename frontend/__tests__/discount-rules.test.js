@@ -14,11 +14,12 @@ const FIXTURE = path.join(
 
 const clean = (l) => Object.fromEntries(Object.entries(l).filter(([, v]) => v !== undefined));
 
-// The till's per-line dropdown filter (CartItemModal in app/pos.tsx).
+// The till's per-line dropdown filter (CartItemModal in app/pos.tsx).  An
+// automatic free item is added by the till itself, so it is never offered.
 function offered(rules, lines, presets, pid) {
   const bill = rules.billBeforeDiscounts(lines);
   return presets.filter((p) => {
-    if (!rules.meetsMinimum(p, bill)) return false;
+    if (!rules.meetsMinimum(p, bill) || rules.isAuto(p)) return false;
     if (rules.isCombo(p)) {
       return p.conditions.some((r) => r.product_ids.includes(pid))
         && rules.comboSetsWith(lines, p, pid) > 0;

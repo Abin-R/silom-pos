@@ -68,8 +68,8 @@ from bravepos.models import (
 )
 from backoffice import branch_register, payment_filters
 from bravepos import (
-    add_ons, appdist, catalog, crm_branch_sync, discounts, grab_sync, images, inventory_history, permissions,
-    sale_windows,
+    add_ons, appdist, catalog, crm_branch_sync, discounts, dry_ice, grab_sync, images, inventory_history,
+    permissions, sale_windows,
 )
 from bravepos import branch_sync as sync_sections
 from bravepos import payment_types as payment_type_rules
@@ -5028,6 +5028,9 @@ def _apply_discount_form(dt, post, branch):
 
     dt.active = post.get("active") == "on"
     dt.self_order = post.get("self_order") == "on"
+    # Only where the dry-ice gate is on.  Elsewhere the tick isn't on the
+    # form, so saving there turns it off (the feed ignores it there anyway).
+    dt.auto_apply = post.get("auto_apply") == "on" and dry_ice.enabled_for(branch)
 
     # Validity period. Blank means open-ended on that side.
     for field, label in (("start_date", "start"), ("end_date", "end")):
@@ -5135,7 +5138,21 @@ def _apply_discount_form(dt, post, branch):
             dt.free_qty = 1
         # A free item has no amount to cap.
         dt.max_discount = None
+        # The till adds an automatic free item with no cashier there to pick
+        # from a category, and on no particular line a combination could
+        # name; self-order never gets one at all.
+        if dt.auto_apply:
+            if dt.free_category is not None:
+                errors.append("“Apply automatically” needs one fixed free product, not a category "
+                              "the cashier picks from.")
+            if dt.applies_to == DiscountType.APPLIES_COMBO:
+                errors.append("“Apply automatically” can't be used with a combination.")
+            if dt.self_order:
+                errors.append("“Apply automatically” works on the till only — untick “Also offer "
+                              "it on self-order”.")
     else:
+        # Only a free item is added automatically; the tick hides with it.
+        dt.auto_apply = False
         dt.max_discount = money("max_discount", "maximum discount")
         try:
             dt.value = Decimal((post.get("value") or "").strip())
@@ -5202,11 +5219,13 @@ def _discount_history(dt, limit=100):
                 change = {"from": show(field, change.get("from")), "to": show(field, change.get("to"))}
             else:
                 change = show(field, change)
+            # Worded as the form's tick is; the other fields read fine as they are.
+            label = "apply automatically" if field == "auto_apply" else field.replace("_", " ")
             if isinstance(change, dict) and ("from" in change or "to" in change):
-                diffs.append({"field": field.replace("_", " "), "old": _audit_value(change.get("from")),
+                diffs.append({"field": label, "old": _audit_value(change.get("from")),
                               "new": _audit_value(change.get("to")), "is_diff": True})
             else:
-                diffs.append({"field": field.replace("_", " "), "old": "",
+                diffs.append({"field": label, "old": "",
                               "new": _audit_value(change), "is_diff": False})
         e.diffs = diffs
     return entries
@@ -5281,6 +5300,8 @@ def _discount_form_context(request, branches, branch, dt, mode, picks, sync=None
         "sync_scope": scope,
         "sync_rows": sync_rows,
         "history": _discount_history(dt),
+        # The "Apply automatically" tick: dry-ice branches only.
+        "auto_apply_allowed": dry_ice.enabled_for(b),
         "hide_dates": True,
         "qs": _filter_qs(request),
     }

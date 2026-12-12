@@ -20,7 +20,7 @@ from unittest import mock
 from django.test import TestCase
 from django.urls import reverse
 
-from bravepos import seatalk
+from bravepos import discounts, seatalk
 from bravepos.models import (
     Branch, BranchSession, Category, DiscountCondition, DiscountType, Order, OrderItem,
     Product, Staff, StockDocument, StockMovement,
@@ -61,7 +61,7 @@ class FeedTests(TillTestCase):
         self.branch.discount_types_enabled = False
         self.branch.save()
         res = self.client.get("/api/discount-types", **self.auth)
-        self.assertEqual(res.json(), {"enabled": False, "discount_types": []})
+        self.assertEqual(res.json(), {"enabled": False, "discount_types": [], "free_on_slip": False})
 
     def test_offers_active_presets_of_this_branch_only(self):
         DiscountType.objects.create(branch=self.branch, name="Staff", value=10)
@@ -816,3 +816,174 @@ class PromotionHistoryTests(ComboFormTests):
         self.assertFalse(AuditLog.objects.filter(model="DiscountCondition").exists())
         self.assertTrue(AuditLog.objects.filter(model="DiscountType", object_id=str(dt.id),
                                                 changes__has_key="combination").exists())
+
+
+class AutoApplyFeedTests(TillTestCase):
+    """"Apply automatically" free items (dry ice): sent only to a v4 till at a
+    dry-ice branch, never to self-order, never to an older till."""
+
+    def setUp(self):
+        super().setUp()
+        self.branch.is_test = True
+        self.branch.save()
+        self.ice = make_product(self.branch, name="Dry-Ice", price="5.00")
+        self.auto = DiscountType.objects.create(
+            branch=self.branch, name="Dry ice", kind="free", free_product=self.ice,
+            free_qty=1, applies_to="products", auto_apply=True)
+        self.auto.products.add(self.cake)
+        self.plain = DiscountType.objects.create(branch=self.branch, name="Staff", value=10)
+
+    def feed(self, v):
+        res = self.client.get(f"/api/discount-types?v={v}", **self.auth).json()
+        return {d["name"]: d for d in res["discount_types"]}
+
+    def test_v4_at_a_test_branch_carries_the_auto_row(self):
+        rows = self.feed(4)
+        self.assertTrue(rows["Dry ice"]["auto_apply"])
+        self.assertEqual(rows["Dry ice"]["free_product"]["id"], str(self.ice.id))
+        self.assertEqual(rows["Dry ice"]["product_ids"], [str(self.cake.id)])
+        self.assertFalse(rows["Staff"]["auto_apply"])
+
+    def test_older_tills_never_see_it(self):
+        for v in (1, 2, 3):
+            rows = self.feed(v)
+            self.assertNotIn("Dry ice", rows, v)
+            self.assertIn("Staff", rows, v)
+            self.assertNotIn("auto_apply", rows["Staff"], v)
+
+    def test_dropped_at_a_branch_outside_the_gate(self):
+        self.branch.is_test = False
+        self.branch.save()
+        self.assertEqual(set(self.feed(4)), {"Staff"})
+
+    def test_dropped_at_the_cs_test_branch(self):
+        self.branch.is_cs = True
+        self.branch.save()
+        self.assertNotIn("Dry ice", {d["name"] for d in discounts.preset_feed(self.branch, "4")})
+
+    def test_self_order_never_gets_it(self):
+        self.auto.self_order = True
+        self.auto.save()
+        for v in ("2", "3", "4"):
+            self.assertEqual(discounts.preset_feed(self.branch, v, self_order=True), [], v)
+
+    def test_free_on_slip(self):
+        res = self.client.get("/api/discount-types?v=4", **self.auth).json()
+        self.assertTrue(res["free_on_slip"])
+        self.branch.is_test = False
+        self.branch.save()
+        res = self.client.get("/api/discount-types?v=4", **self.auth).json()
+        self.assertFalse(res["free_on_slip"])
+        self.branch.is_test = True
+        self.branch.discount_types_enabled = False
+        self.branch.save()
+        res = self.client.get("/api/discount-types?v=4", **self.auth).json()
+        self.assertEqual((res["enabled"], res["free_on_slip"]), (False, False))
+
+    def test_fan_out_copies_the_tick(self):
+        self.assertIn("auto_apply", discounts.COPIED_FIELDS)
+
+
+class AutoApplyFormTests(ComboFormTests):
+    def setUp(self):
+        super().setUp()
+        self.branch.is_test = True
+        self.branch.save()
+        self.ice = make_product(self.branch, name="Dry-Ice", price="5.00")
+
+    def post_auto(self, **fields):
+        body = {"name": "Dry ice", "active": "on", "applies_to": "products",
+                "products": [str(self.cookie.id)], "kind": "free",
+                "free_product": str(self.ice.id), "free_qty": "1", "auto_apply": "on"}
+        body.update(fields)
+        return self.client.post(self.url, body)
+
+    def test_saves_the_tick_at_a_test_branch(self):
+        self.assertEqual(self.post_auto().status_code, 302)
+        self.assertTrue(DiscountType.objects.get().auto_apply)
+        page = self.client.get(reverse("backoffice:discount_list") + f"?branch={self.branch.id}")
+        self.assertContains(page, ">Auto</span>")
+
+    def test_form_shows_the_tick_only_at_a_test_branch(self):
+        self.assertContains(self.client.get(self.url), 'name="auto_apply"')
+        self.branch.is_test = False
+        self.branch.save()
+        self.assertNotContains(self.client.get(self.url), 'name="auto_apply"')
+
+    def test_tick_ignored_outside_the_gate(self):
+        self.branch.is_test = False
+        self.branch.save()
+        self.assertEqual(self.post_auto().status_code, 302)
+        self.assertFalse(DiscountType.objects.get().auto_apply)
+
+    def test_only_a_free_item_is_automatic(self):
+        res = self.post_auto(kind="percent", value="10")
+        self.assertEqual(res.status_code, 302)
+        self.assertFalse(DiscountType.objects.get().auto_apply)
+
+    def test_refused_with_a_category_a_combination_or_self_order(self):
+        for bad in ({"free_product": f"cat:{self.cookies.id}"},
+                    {"applies_to": "combo", "cond_target": [f"p:{self.latte.id}"],
+                     "cond_qty": ["1"]},
+                    {"self_order": "on"}):
+            res = self.post_auto(**bad)
+            self.assertEqual(res.status_code, 200, bad)
+            self.assertContains(res, "Apply automatically", msg_prefix=str(bad))
+        self.assertFalse(DiscountType.objects.exists())
+
+    def test_history_names_the_tick(self):
+        self.post_auto(auto_apply="")
+        dt = DiscountType.objects.get()
+        url = reverse("backoffice:discount_detail", args=[dt.id]) + f"?branch={self.branch.id}"
+        self.client.post(url, {"name": "Dry ice", "active": "on", "applies_to": "products",
+                               "products": [str(self.cookie.id)], "kind": "free",
+                               "free_product": str(self.ice.id), "free_qty": "1",
+                               "auto_apply": "on"})
+        self.assertContains(self.client.get(url), "apply automatically")
+
+
+class FreeItemsOnTheOrderTests(TillTestCase):
+    """``Order.free_items`` keeps the bill's free items for a reprint; the API
+    hands them back only at a dry-ice branch."""
+
+    def setUp(self):
+        super().setUp()
+        self.ice = make_product(self.branch, name="Dry-Ice", price="5.00")
+        self.promo = DiscountType.objects.create(
+            branch=self.branch, name="Dry ice", kind="free", free_product=self.ice,
+            free_qty=1, auto_apply=True)
+
+    def sell_with_ice(self):
+        elsewhere = make_product(make_branch(name="Elsewhere"), name="Dry-Ice")
+        res = self.client.post("/api/orders", {
+            "items": [{"product_id": str(self.cake.id), "name": "Cake", "price": 200, "qty": 2}],
+            "free_items": [
+                {"product_id": str(self.ice.id), "name": "Ice (sent)", "qty": 2,
+                 "discount_type_id": str(self.promo.id), "discount_label": "Dry ice"},
+                # Another branch's product never left this branch's stock.
+                {"product_id": str(elsewhere.id), "name": "Dry-Ice", "qty": 1},
+            ],
+            "subtotal": 400, "total": 400, "discount_amount": 0, "discount_type": "none",
+            "payment_method": "cash", "paid_amount": 400,
+        }, content_type="application/json", **self.auth)
+        self.assertEqual(res.status_code, 201)
+        return res.json(), Order.objects.get()
+
+    def test_order_keeps_free_items_with_code_and_label(self):
+        _, order = self.sell_with_ice()
+        self.assertEqual(order.free_items, [{
+            "product_id": str(self.ice.id), "name": "Dry-Ice", "qty": 2,
+            "code": self.promo.code, "label": "Dry ice"}])
+        self.assertTrue(self.promo.code)
+
+    def test_api_gives_them_only_at_a_dry_ice_branch(self):
+        body, order = self.sell_with_ice()
+        self.assertEqual(body["free_items"], [])
+        self.branch.is_test = True
+        self.branch.save()
+        listed = self.client.get("/api/orders", **self.auth).json()
+        self.assertEqual(listed[0]["free_items"], order.free_items)
+        self.branch.is_cs = True
+        self.branch.save()
+        from bravepos.serializers import OrderSerializer
+        self.assertEqual(OrderSerializer(Order.objects.get()).data["free_items"], [])

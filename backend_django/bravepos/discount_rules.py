@@ -62,6 +62,11 @@ def is_free(p) -> bool:
         bool(p.get("free_product")) or bool(p.get("free_choices")))
 
 
+def is_auto(p) -> bool:
+    """``isAuto``: an "Apply automatically" free item, added by the till itself."""
+    return is_free(p) and bool(p.get("auto_apply")) and bool(p.get("free_product"))
+
+
 def picks_free(p) -> bool:
     return is_free(p) and not p.get("free_product")
 
@@ -87,6 +92,10 @@ def free_qty_for(p, line_qty) -> int:
 
 def free_line_key(preset_id: str, trigger_pid: str) -> str:
     return f"free:{preset_id}:{trigger_pid}"
+
+
+def auto_line_key(preset_id: str, trigger_pid: str) -> str:
+    return f"auto:{preset_id}:{trigger_pid}"
 
 
 def _eligible(l, combo_id) -> bool:
@@ -175,7 +184,12 @@ def reconcile(cart, presets):
     if presets is None:
         return cart
     by_id = {p["id"]: p for p in presets}
-    lines = [dict(l) for l in cart]
+    # An automatic promotion never sits in a line's slot (old carts).
+    lines = [
+        _cleared(l) if (not is_free_line(l) and l.get("discount_type_id")
+                        and is_auto(by_id.get(l["discount_type_id"]))) else dict(l)
+        for l in cart
+    ]
 
     # Minimum order.
     bill = bill_before_discounts(lines)
@@ -236,6 +250,37 @@ def reconcile(cart, presets):
     for key, line in wanted.items():
         if not any(l["product_id"] == key for l in lines):
             lines.append(line)
+
+    # Automatic free items: rebuilt, each right after the line that earns it.
+    autos = [p for p in presets if is_auto(p)]
+    lines = [l for l in lines if not l.get("auto")]
+    if autos:
+        out = []
+        for l in lines:
+            out.append(l)
+            if is_free_line(l):
+                continue
+            pid = l.get("base_product_id") or l["product_id"]
+            for p in autos:
+                if not (p.get("all_products") or pid in (p.get("product_ids") or [])) \
+                        or not meets_minimum(p, bill):
+                    continue
+                fp = p["free_product"]
+                qty = free_qty_for(p, l.get("qty"))
+                out.append({
+                    "product_id": auto_line_key(p["id"], l["product_id"]),
+                    "real_product_id": fp["id"],
+                    "free_of": l["product_id"],
+                    "name": fp["name"],
+                    "price": fp["price"],
+                    "qty": qty,
+                    "discount": round2(fp["price"] * qty),
+                    "discount_type_id": p["id"],
+                    "discount_label": p["name"],
+                    "is_free": True,
+                    "auto": True,
+                })
+        lines = out
 
     # Combinations.
     combo_ids: list = []
@@ -298,7 +343,8 @@ def reconcile(cart, presets):
             continue
         parts = []
         if is_free_line(l):
-            parts.append(f"free item with {names.get(l['free_of']) or 'a product'}")
+            auto = "auto " if l.get("auto") else ""
+            parts.append(f"{auto}free item with {names.get(l['free_of']) or 'a product'}")
         elif is_free(p):
             fp = free_product_for(p, l)
             parts.append(f"earned free {(fp or {}).get('name') or 'item'} ×{free_qty_for(p, l.get('qty'))}")
@@ -332,7 +378,7 @@ def offered(lines, presets, pid) -> list:
     bill = bill_before_discounts(lines)
     out = []
     for p in presets or []:
-        if not meets_minimum(p, bill):
+        if not meets_minimum(p, bill) or is_auto(p):
             continue
         if is_combo(p):
             if (any(pid in r["product_ids"] for r in p["conditions"])

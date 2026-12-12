@@ -18,6 +18,13 @@
  *   cart only: it is kept out of the totals and the receipt, and the order
  *   sends it apart as `free_items`, which the backend only takes out of stock.
  *
+ * - **Automatic free item** (`auto_apply`, "Apply automatically"): a free-item
+ *   preset with a fixed product that the till adds by itself, `free_qty` per
+ *   unit of every qualifying line, right after that line. It never takes the
+ *   line's discount slot (`discount_type_id`), so a shop promotion can still
+ *   go on the same line — dry ice with a frozen cake that is also 10% off. It
+ *   is never offered in the line's dropdown.
+ *
  * Two bill-level rules apply to every kind of promotion:
  *
  * - **Minimum order**: offered, and kept, only while the bill before any
@@ -54,6 +61,8 @@ export type DiscountPreset = {
   free_choices?: { id: string; name: string; price: number }[];
   free_category_name?: string;
   free_qty?: number;
+  /** "Apply automatically": the till adds the free item by itself (`isAuto`). */
+  auto_apply?: boolean;
   /** Promotion details shown under the dropdown entry. */
   code?: string;
   start_date?: string | null; // YYYY-MM-DD, inclusive
@@ -132,6 +141,8 @@ export type DiscountLine = {
   is_free?: boolean;
   /** On the earning line: the product picked from the preset's `free_choices`. */
   free_pick?: string;
+  /** A free-item line the till added by itself, from an `isAuto` preset. */
+  auto?: boolean;
   /**
    * How the promotion applied, in words — "combination (all of these) ·
    * 2 sets · capped at ฿100". Stored on the bill line for audit.
@@ -144,6 +155,10 @@ export const isCombo = (p: DiscountPreset | undefined) =>
 
 export const isFree = (p: DiscountPreset | undefined) =>
   !!p && p.kind === "free" && (!!p.free_product || !!p.free_choices?.length);
+
+/** Added by the till itself, on no line's slot — never picked by the cashier. */
+export const isAuto = (p: DiscountPreset | undefined) =>
+  isFree(p) && !!p!.auto_apply && !!p!.free_product;
 
 /** Does the cashier pick the free product (from a category)? */
 export const picksFree = (p: DiscountPreset | undefined) =>
@@ -166,6 +181,9 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export const freeLineKey = (presetId: string, triggerPid: string) =>
   `free:${presetId}:${triggerPid}`;
+
+export const autoLineKey = (presetId: string, triggerPid: string) =>
+  `auto:${presetId}:${triggerPid}`;
 
 
 /**
@@ -266,7 +284,20 @@ export function reconcileDiscounts<T extends DiscountLine>(
 ): T[] {
   if (!presets) return cart;
   const byId = new Map(presets.map((p) => [p.id, p]));
-  let lines = cart.map((l) => ({ ...l }));
+  // An automatic promotion never sits in a line's slot. A cart from before it
+  // was made automatic may still carry it there: the line is cleared, and the
+  // free item it earned comes back below as an automatic one.
+  let lines = cart.map((l) =>
+    !isFreeLine(l) && l.discount_type_id && isAuto(byId.get(l.discount_type_id))
+      ? {
+          ...l,
+          discount: undefined,
+          discount_type_id: undefined,
+          discount_label: undefined,
+          discount_reason: undefined,
+        }
+      : { ...l },
+  );
 
   // ── Minimum order ────────────────────────────────────────────────
   // A promotion whose minimum the bill no longer reaches comes off. Its free
@@ -327,6 +358,40 @@ export function reconcileDiscounts<T extends DiscountLine>(
     .map((l) => (isFreeLine(l) ? { ...l, ...wanted.get(l.product_id)! } : l));
   for (const [key, line] of wanted) {
     if (!lines.some((l) => l.product_id === key)) lines.push(line);
+  }
+
+  // ── Automatic free items ─────────────────────────────────────────
+  // Rebuilt from scratch every time, each right after the line that earns
+  // it: one per automatic promotion the line's product qualifies for. The
+  // earning line itself is left as it is — its slot stays free.
+  const autos = presets.filter(isAuto);
+  lines = lines.filter((l) => !l.auto);
+  if (autos.length) {
+    const out: T[] = [];
+    for (const l of lines) {
+      out.push(l);
+      if (isFreeLine(l)) continue;
+      const pid = l.base_product_id || l.product_id;
+      for (const p of autos) {
+        if (!(p.all_products || p.product_ids.includes(pid)) || !meetsMinimum(p, bill)) continue;
+        const fp = p.free_product!;
+        const qty = freeQtyFor(p, l.qty);
+        out.push({
+          product_id: autoLineKey(p.id, l.product_id),
+          real_product_id: fp.id,
+          free_of: l.product_id,
+          name: fp.name,
+          price: fp.price,
+          qty,
+          discount: round2(fp.price * qty),
+          discount_type_id: p.id,
+          discount_label: p.name,
+          is_free: true,
+          auto: true,
+        } as T);
+      }
+    }
+    lines = out;
   }
 
   // ── Combinations ─────────────────────────────────────────────────
@@ -404,7 +469,7 @@ export function reconcileDiscounts<T extends DiscountLine>(
     }
     const parts: string[] = [];
     if (isFreeLine(l)) {
-      parts.push(`free item with ${names.get(l.free_of!) || "a product"}`);
+      parts.push(`${l.auto ? "auto " : ""}free item with ${names.get(l.free_of!) || "a product"}`);
     } else if (isFree(p)) {
       parts.push(`earned free ${freeProductFor(p, l)?.name || "item"} ×${freeQtyFor(p, l.qty)}`);
     } else {
