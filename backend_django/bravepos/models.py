@@ -825,6 +825,31 @@ class Product(models.Model):
         return self.name
 
 
+class ProductStockUnit(models.Model):
+    """A unit a product is *bought* in, and how many of the product's own unit
+    one of it holds: Dry-Ice is counted in Piece (250 g) and bought in KG,
+    1 KG = 4 Piece.  Stock in offers these beside the product's own unit and
+    converts what is typed (``stock_units.to_base``); stock itself is always
+    kept in the product's own unit.  A product may have several (KG ×4,
+    BOX ×20).  Only used at ``dry_ice.enabled_for`` branches for now."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product, on_delete=models.CASCADE, related_name="stock_units",
+    )
+    unit = models.ForeignKey(Unit, on_delete=models.PROTECT, related_name="+")
+    factor = models.PositiveIntegerField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["factor"]
+        constraints = [
+            models.UniqueConstraint(fields=["product", "unit"], name="product_stock_unit_once"),
+        ]
+
+    def __str__(self) -> str:
+        return f"1 {self.unit.name} = {self.factor}"
+
+
 class AddOn(models.Model):
     """A priced extra sold on a product line — a "Congrats!" sign on a cake, a
     postcard.  Mirrors the SilomPOS Add-on list.  Branch-scoped like the rest
@@ -1300,6 +1325,13 @@ class Order(models.Model):
     # it; past the limit it marks "gave_up" and reports to Sentry.  Null = owes
     # nothing.  See bravepos.loyalty.
     crm_retry = models.JSONField(null=True, blank=True)
+
+    # The promotion free items given with this bill: what ``free_items`` the
+    # till sent, as [{product_id, name, qty, code, label}].  Not bill lines —
+    # they never touch the totals — kept so a reprint can print them beside
+    # the bought items.  Stock-wise they live in StockMovement ("Free item ·
+    # …"), see ``orders._record_free_items``.  Empty on bills before 2026-12.
+    free_items = models.JSONField(default=list, blank=True)
 
     # ── Peak full-tax-invoice integration (removed 2026-12-02) ─────────
     # Written by the per-bill Peak tax-invoice form, which no longer exists:
@@ -1997,6 +2029,12 @@ class DiscountType(models.Model):
     # picking for themselves can't be trusted to — only the deals meant for
     # everyone are ticked.  The till ignores this.
     self_order = models.BooleanField(default=False)
+    # "Apply automatically": the till adds the free item by itself whenever a
+    # qualifying product is in the cart, without taking that line's discount
+    # slot — so a shop promotion or a CRM reward can still go on the bill
+    # (dry ice with frozen cakes).  Free items with a fixed product only; sent
+    # only to tills at ``dry_ice.enabled_for`` branches.
+    auto_apply = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -2445,6 +2483,15 @@ class StockDocumentItem(models.Model):
     # the counted ("reconcile") target.  ``qty`` carries the resulting delta.
     before_qty = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     reconcile_qty = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    # Stock in by a buying unit (``ProductStockUnit``): what staff typed —
+    # "2" of "KG" at "฿200" with "4" pieces per KG.  ``qty`` and ``price``
+    # above stay in the product's own unit (8 pcs at ฿50) so every report,
+    # export and stock count reads them unchanged.  Blank = typed in the
+    # product's own unit.
+    entry_unit = models.CharField(max_length=64, blank=True, default="")
+    entry_qty = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    entry_factor = models.PositiveIntegerField(null=True, blank=True)
+    entry_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
 
 
 class StockDocumentImage(models.Model):
