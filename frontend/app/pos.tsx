@@ -42,7 +42,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Sentry from "@sentry/react-native";
 import qrcode from "qrcode-generator";
 import { C, MONO, R } from "../lib/theme";
-import { showAlert, confirmDialog, showToast } from "../lib/dialog";
+import { showAlert, confirmDialog, showToast, isDialogOpen } from "../lib/dialog";
 import { Btn, Empty, Money, SearchField, Tag } from "../lib/ui";
 import { FALLBACK_CUSTOM_TYPES, customTypeNames, methodLabel } from "../lib/payments";
 import {
@@ -145,6 +145,13 @@ type CartItem = {
   // automatically", e.g. dry ice): it uses no line's discount slot, and the
   // cashier can neither change its quantity nor take it off.
   auto?: boolean;
+  // On a line that qualifies for an automatic free item: the promotions the
+  // customer said no to (lib/discountRules — reconcile leaves their free
+  // line off), and the ones the till has already asked about, so adding the
+  // same product again follows the first answer. Till-only; dropped from
+  // the order POST.
+  auto_off?: string[];
+  auto_asked?: string[];
   discount_logic?: string;
   // On a line earning a category free item: the product the cashier picked.
   free_pick?: string;
@@ -160,6 +167,26 @@ type CartItem = {
 // The dropdown's last entry: a hand-typed ฿/% discount that needs a reason.
 // The label is what the backend keys the SeaTalk alert on.
 const DISCOUNT_OTHER = "other";
+
+/**
+ * A line's answers to automatic free items, updated: each preset id in
+ * `asked` now counts as asked, and is off exactly when it is in `off`. Ids
+ * not in `asked` keep their earlier answer. Empty lists are left off the line.
+ */
+function autoAnswers(
+  l: { auto_off?: string[]; auto_asked?: string[] },
+  asked: string[],
+  off: string[],
+): { auto_off?: string[]; auto_asked?: string[] } {
+  const askedNow = Array.from(new Set([...(l.auto_asked || []), ...asked]));
+  const offNow = Array.from(
+    new Set([...(l.auto_off || []).filter((id) => !asked.includes(id)), ...off.filter((id) => asked.includes(id))]),
+  );
+  return {
+    auto_asked: askedNow.length ? askedNow : undefined,
+    auto_off: offNow.length ? offNow : undefined,
+  };
+}
 const DISCOUNT_OTHER_LABEL = "Other";
 type DiscountChoice = {
   discount_type_id?: string;
@@ -696,6 +723,9 @@ export default function POS() {
         qty: line.qty,
         ...(picks.length ? { base_product_id: pid, add_ons: picks } : {}),
         ...(line.suggested ? { suggested: true } : {}),
+        // Same product, other picks: the customer's free-item answers stand.
+        ...(line.auto_off?.length ? { auto_off: line.auto_off } : {}),
+        ...(line.auto_asked?.length ? { auto_asked: line.auto_asked } : {}),
       };
       const out = [...rest];
       out.splice(Math.min(idx, out.length), 0, next);
@@ -744,7 +774,15 @@ export default function POS() {
     });
 
   // Apply qty/discount edits from the cart-item modal. A zero qty removes the line.
-  const applyItemEdit = (pid: string, qty: number, discount: number, choice: DiscountChoice = {}) => {
+  // `auto` is the modal's automatic free-item toggles: the ones switched off
+  // (`off`) out of those it showed (`shown`) — all of them count as asked.
+  const applyItemEdit = (
+    pid: string,
+    qty: number,
+    discount: number,
+    choice: DiscountChoice = {},
+    auto?: { off: string[]; shown: string[] },
+  ) => {
     // A combination or free item can sit on a line at ฿0 of its own (the
     // free product carries the ฿0; a combination is priced by reconcile), so
     // a picked preset keeps its label even when this line's amount is zero.
@@ -772,12 +810,71 @@ export default function POS() {
                 discount_reason: on ? choice.discount_reason : undefined,
                 discount_logic: undefined,
                 free_pick: on && isFree(preset) ? choice.free_pick : undefined,
+                // Not a promotion the customer chose, so a CRM reward on
+                // the bill doesn't stop it either way.
+                ...(auto ? autoAnswers(i, auto.shown, auto.off) : {}),
               }
             : i
         )
         .filter((i) => i.qty > 0)
     );
   };
+
+  // ── Automatic free items: ask as they appear ─────────────────────────
+  // A product that earns one (dry ice) gets it in the cart straight away;
+  // the till then asks whether the customer wants it, once per line and
+  // promotion. Yes keeps it — its qty follows the product's from then on;
+  // No takes it off that line (`auto_off`, lib/discountRules). Driven off the
+  // cart, so every way a line arrives is covered (a retrieved parked order
+  // is marked asked in onRetrieve). One prompt at a time: the next pending
+  // one comes up when the answer's cart change runs this again.
+  const autoAskRef = useRef<{ at: number } | null>(null);
+  const [autoAskRetry, setAutoAskRetry] = useState(0);
+  useEffect(() => {
+    const busy = autoAskRef.current;
+    // Ours is up. (A dialog raised over it replaces it and its answer never
+    // comes: once no dialog is open, the line is asked about again.)
+    if (busy && (isDialogOpen() || Date.now() - busy.at < 1500)) return;
+    const free = cart.find((f) => {
+      if (!f.auto || !f.discount_type_id) return false;
+      const by = cart.find((l) => l.product_id === f.free_of);
+      return !!by && !by.auto_asked?.includes(f.discount_type_id);
+    });
+    if (!free) {
+      autoAskRef.current = null;
+      return;
+    }
+    // Somebody else's dialog is up: don't replace it, look again shortly.
+    if (isDialogOpen()) {
+      const id = setTimeout(() => setAutoAskRetry((n) => n + 1), 800);
+      return () => clearTimeout(id);
+    }
+    const token = { at: Date.now() };
+    autoAskRef.current = token;
+    const linePid = free.free_of!;
+    const presetId = free.discount_type_id!;
+    const product = cart.find((l) => l.product_id === linePid)?.name || "";
+    void new Promise<boolean>((resolve) =>
+      showAlert(
+        tr("pos.auto_free_ask_title", { name: free.name }),
+        tr("pos.auto_free_ask", { name: free.name, product }),
+        [
+          { text: tr("pos.auto_free_no"), style: "cancel", onPress: () => resolve(false) },
+          { text: tr("pos.auto_free_yes"), onPress: () => resolve(true) },
+        ],
+      ),
+    ).then((yes) => {
+      if (autoAskRef.current !== token) return; // asked again since
+      autoAskRef.current = null;
+      commitCart((c) =>
+        c.map((l) =>
+          l.product_id === linePid
+            ? { ...l, ...autoAnswers(l, [presetId], yes ? [] : [presetId]) }
+            : l,
+        ),
+      );
+    });
+  }, [cart, commitCart, autoAskRetry]);
 
   const clearCart = () => {
     setCart([]);
@@ -789,8 +886,6 @@ export default function POS() {
   // twice. A ref rather than state: both touches in one frame would read the
   // same stale state value and sail past a state-based guard.
   const payingRef = useRef(false);
-  // The free-item prompt at checkout is open (startPayment).
-  const autoPromptRef = useRef(false);
 
   /**
    * Open the payment screen, unless a ticked reward has been left stranded.
@@ -803,36 +898,6 @@ export default function POS() {
    * the counter with nothing recording it.
    */
   const startPayment = async (afterClose?: () => void) => {
-    // A free item the till added by itself (dry ice) has to go in the bag, and
-    // nobody chose it: say so before payment, every time. Cancel stays in the
-    // cart. First, so the phone's cart sheet is still open on a Cancel.
-    const autoLines = cart.filter((i) => i.auto);
-    if (autoLines.length) {
-      // A second tap while the prompt is up must not raise a second one.
-      if (autoPromptRef.current) return;
-      autoPromptRef.current = true;
-      let proceed = false;
-      try {
-        const lines = autoLines.map((l) => {
-          const earnedBy = cart.find((c) => c.product_id === l.free_of);
-          return tr("pos.auto_free_line", {
-            name: l.name,
-            qty: l.qty,
-            product: earnedBy?.name ?? "",
-            product_qty: earnedBy?.qty ?? 0,
-          });
-        });
-        proceed = await confirmDialog(
-          tr("pos.auto_free_title"),
-          `${lines.join("\n")}\n\n${tr("pos.auto_free_pack")}`,
-          tr("pos.auto_free_proceed"),
-          false,
-        );
-      } finally {
-        autoPromptRef.current = false;
-      }
-      if (!proceed) return;
-    }
     // A free-item reward is not on the bill until the cashier says which
     // product the customer is taking.
     if (loyalty.reward?.kind === "free" && !loyalty.freePick) {
@@ -895,7 +960,7 @@ export default function POS() {
         body: JSON.stringify({
           // A line with add-ons goes back to its real product, its picks in
           // `add_ons` (lib/addOns `toOrderItem`).
-          items: billLines.map(({ free_pick, ...i }, k) =>
+          items: billLines.map(({ free_pick, auto_off, auto_asked, ...i }, k) =>
             toOrderItem(
               rewardShares && rewardShares[k] > 0
                 ? {
@@ -1771,8 +1836,8 @@ export default function POS() {
           });
         }}
         onClose={() => setEditItem(null)}
-        onSave={(pid, qty, discount, choice) => {
-          applyItemEdit(pid, qty, discount, choice);
+        onSave={(pid, qty, discount, choice, auto) => {
+          applyItemEdit(pid, qty, discount, choice, auto);
           setEditItem(null);
         }}
         onRemove={(pid) => {
@@ -1818,7 +1883,11 @@ export default function POS() {
         currentCart={cart}
         onPark={parkCurrentOrder}
         onRetrieve={(items) => {
-          commitCart(() => items);
+          // Decided when the order was rung up: never asked again.
+          const autoIds = (presetsRef.current || []).filter(isAuto).map((p) => p.id);
+          commitCart(() =>
+            items.map((i) => (isFreeLine(i) ? i : { ...i, ...autoAnswers(i, autoIds, i.auto_off || []) })),
+          );
           setShowParked(false);
         }}
       />
@@ -4391,7 +4460,13 @@ function CartItemModal({
   addOnCats?: AddOnCategory[];
   onEditAddOns: (line: CartItem) => void;
   onClose: () => void;
-  onSave: (pid: string, qty: number, discount: number, choice: DiscountChoice) => void;
+  onSave: (
+    pid: string,
+    qty: number,
+    discount: number,
+    choice: DiscountChoice,
+    auto?: { off: string[]; shown: string[] },
+  ) => void;
   onRemove: (pid: string) => void;
 }) {
   useT(); // re-render this screen when the language changes
@@ -4405,10 +4480,14 @@ function CartItemModal({
   const [presetQuery, setPresetQuery] = useState("");
   // A free item from a category: which of its products the customer gets.
   const [freePick, setFreePick] = useState("");
+  // Automatic free items (dry ice) switched off for this line. A toggle of
+  // its own beside the line's promotion: picking one never touches the other.
+  const [autoOff, setAutoOff] = useState<string[]>([]);
 
   useEffect(() => {
     if (item) {
       setFreePick(item.free_pick || "");
+      setAutoOff(item.auto_off || []);
       setQty(item.qty);
       setDisc(item.discount ? String(item.discount) : "");
       // Percent is what a cashier is normally given ("10% off"), so that is
@@ -4468,7 +4547,10 @@ function CartItemModal({
               </Text>
               <Text style={styles.discOptionDetail} testID={item.auto ? "item-modal-auto-note" : undefined}>
                 {item.auto
-                  ? tr("pos.auto_free_by", { discount: item.discount_label || "" })
+                  ? `${tr("pos.auto_free_by", { discount: item.discount_label || "" })}\n${tr(
+                      "pos.auto_free_change",
+                      { product: earnedBy?.name || "" },
+                    )}`
                   : tr("pos.discount_free_line_remove")}
               </Text>
             </View>
@@ -4501,6 +4583,16 @@ function CartItemModal({
     }
     return p.all_products || p.product_ids.includes(baseProductId(item));
   });
+  // The automatic free items this line qualifies for: on unless switched off.
+  const autoOffered = (presets || []).filter(
+    (p) =>
+      isAuto(p) &&
+      meetsPromoMinimum(p, bill) &&
+      (p.all_products || p.product_ids.includes(baseProductId(item))),
+  );
+  const autoOn = autoOffered.filter((p) => !autoOff.includes(p.id));
+  const toggleAuto = (id: string) =>
+    setAutoOff((off) => (off.includes(id) ? off.filter((x) => x !== id) : [...off, id]));
   const preset = offered.find((p) => p.id === choiceId);
   // The search narrows the presets only: "No discount" and "Other" stay put,
   // so a cashier can never search their way out of either.
@@ -4546,11 +4638,15 @@ function CartItemModal({
     !!preset && picksFree(preset) && !preset.free_choices!.some((c) => c.id === freePick);
   const cantSave = reasonMissing || pickMissing;
 
-  const choiceLabel = !choiceId
-    ? tr("pos.discount_none")
-    : choiceId === DISCOUNT_OTHER
-      ? tr("pos.discount_other")
-      : preset?.name || item.discount_label || tr("pos.discount_other");
+  const choiceLabel = [
+    !choiceId
+      ? tr("pos.discount_none")
+      : choiceId === DISCOUNT_OTHER
+        ? tr("pos.discount_other")
+        : preset?.name || item.discount_label || tr("pos.discount_other"),
+    // The automatic free items that are on ride along: "Staff 20% + Dry ice ✓".
+    ...autoOn.map((p) => `${p.name} ✓`),
+  ].join(" + ");
 
   const presetValue = (p: DiscountPreset) => {
     if (isFree(p)) {
@@ -4580,7 +4676,10 @@ function CartItemModal({
         };
       }
     }
-    onSave(item.product_id, qty, discAmount, choice);
+    onSave(item.product_id, qty, discAmount, choice, {
+      off: autoOff,
+      shown: autoOffered.map((p) => p.id),
+    });
   };
 
   const pick = (id: string) => {
@@ -4768,6 +4867,37 @@ function CartItemModal({
                     />
                   )}
                   <ScrollView keyboardShouldPersistTaps="handled">
+                    {/* Automatic free items: ticks of their own, kept
+                        alongside whatever promotion is picked below. */}
+                    {autoOffered.map((p) => {
+                      const on = !autoOff.includes(p.id);
+                      return (
+                        <TouchableOpacity
+                          key={`auto-${p.id}`}
+                          style={[styles.discOption, on && styles.discOptionOn]}
+                          onPress={() => toggleAuto(p.id)}
+                          testID={`item-discount-auto-${p.id}`}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: on }}
+                        >
+                          <Ionicons
+                            name={on ? "checkbox" : "square-outline"}
+                            size={20}
+                            color={on ? C.brand : C.ink3}
+                            style={{ marginRight: 10 }}
+                          />
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={[styles.discOptionText, on && { color: C.brand }]} numberOfLines={1}>
+                              {p.name}
+                            </Text>
+                            <Text style={styles.discOptionSub} numberOfLines={1}>
+                              {on ? tr("pos.auto_free_on") : tr("pos.auto_free_off")}
+                            </Text>
+                          </View>
+                          <Text style={styles.discOptionDetail}>{presetValue(p)}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
                     {option("", tr("pos.discount_none"), null, "item-discount-none")}
                     {shown.map((p) =>
                       option(
@@ -4859,6 +4989,14 @@ function CartItemModal({
               </Text>
             </View>
           )}
+          {!pickerOpen &&
+            autoOn.map((p) => (
+              <View key={`auto-${p.id}`} style={styles.itemDiscSummaryRow} testID={`item-auto-on-${p.id}`}>
+                <Text style={styles.itemDiscSummaryText}>
+                  {`+ ${p.free_product!.name} ×${freeQtyFor(p, qty)} ${tr("pos.discount_free")} ✓`}
+                </Text>
+              </View>
+            ))}
           {discAmount > 0 && (
             <View style={styles.itemDiscSummaryRow}>
               <Text style={styles.itemDiscSummaryText}>

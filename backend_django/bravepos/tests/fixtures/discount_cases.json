@@ -1413,5 +1413,242 @@
   "offered": {
    "cake": []
   }
+ },
+ {
+  "name": "automatic free item declined for a line (auto_off): no free line, other lines keep theirs",
+  "presets": [
+   {
+    "all_products": false,
+    "product_ids": [
+     "cake",
+     "tart"
+    ],
+    "id": "dry",
+    "name": "Dry ice",
+    "kind": "free",
+    "value": 0,
+    "applies_to": "products",
+    "free_product": {
+     "id": "ice",
+     "name": "Dry-Ice",
+     "price": 5
+    },
+    "free_qty": 1,
+    "auto_apply": true
+   }
+  ],
+  "cart": [
+   {
+    "product_id": "cake",
+    "name": "Cake",
+    "price": 120,
+    "qty": 1,
+    "auto_off": [
+     "dry"
+    ]
+   },
+   {
+    "product_id": "tart",
+    "name": "Tart",
+    "price": 80,
+    "qty": 2
+   },
+   {
+    "product_id": "auto:dry:cake",
+    "real_product_id": "ice",
+    "free_of": "cake",
+    "name": "Dry-Ice",
+    "price": 5,
+    "qty": 1,
+    "discount": 5,
+    "discount_type_id": "dry",
+    "discount_label": "Dry ice",
+    "is_free": true,
+    "auto": true
+   }
+  ],
+  "expect": [
+   {
+    "product_id": "cake",
+    "name": "Cake",
+    "price": 120,
+    "qty": 1,
+    "auto_off": [
+     "dry"
+    ]
+   },
+   {
+    "product_id": "tart",
+    "name": "Tart",
+    "price": 80,
+    "qty": 2
+   },
+   {
+    "product_id": "auto:dry:tart",
+    "real_product_id": "ice",
+    "free_of": "tart",
+    "name": "Dry-Ice",
+    "price": 5,
+    "qty": 2,
+    "discount": 10,
+    "discount_type_id": "dry",
+    "discount_label": "Dry ice",
+    "is_free": true,
+    "auto": true,
+    "discount_logic": "auto free item with Tart"
+   }
+  ],
+  "offered": {
+   "cake": [],
+   "tart": []
+  }
+ },
+ {
+  "name": "one of two automatic free items declined for a line",
+  "presets": [
+   {
+    "all_products": false,
+    "product_ids": [
+     "cake",
+     "tart"
+    ],
+    "id": "dry",
+    "name": "Dry ice",
+    "kind": "free",
+    "value": 0,
+    "applies_to": "products",
+    "free_product": {
+     "id": "ice",
+     "name": "Dry-Ice",
+     "price": 5
+    },
+    "free_qty": 1,
+    "auto_apply": true
+   },
+   {
+    "all_products": false,
+    "product_ids": [
+     "cake"
+    ],
+    "id": "bag",
+    "name": "Cool bag",
+    "kind": "free",
+    "value": 0,
+    "applies_to": "products",
+    "free_product": {
+     "id": "coolbag",
+     "name": "Cool bag",
+     "price": 20
+    },
+    "free_qty": 1,
+    "auto_apply": true
+   }
+  ],
+  "cart": [
+   {
+    "product_id": "cake",
+    "name": "Cake",
+    "price": 120,
+    "qty": 2,
+    "auto_off": [
+     "bag"
+    ]
+   }
+  ],
+  "expect": [
+   {
+    "product_id": "cake",
+    "name": "Cake",
+    "price": 120,
+    "qty": 2,
+    "auto_off": [
+     "bag"
+    ]
+   },
+   {
+    "product_id": "auto:dry:cake",
+    "real_product_id": "ice",
+    "free_of": "cake",
+    "name": "Dry-Ice",
+    "price": 5,
+    "qty": 2,
+    "discount": 10,
+    "discount_type_id": "dry",
+    "discount_label": "Dry ice",
+    "is_free": true,
+    "auto": true,
+    "discount_logic": "auto free item with Cake"
+   }
+  ],
+  "offered": {
+   "cake": []
+  }
+ },
+ {
+  "name": "automatic free item declined while the line keeps its own promotion",
+  "presets": [
+   {
+    "all_products": false,
+    "product_ids": [
+     "cake"
+    ],
+    "id": "p10",
+    "name": "10% cake",
+    "kind": "percent",
+    "value": 10,
+    "applies_to": "products"
+   },
+   {
+    "all_products": false,
+    "product_ids": [
+     "cake",
+     "tart"
+    ],
+    "id": "dry",
+    "name": "Dry ice",
+    "kind": "free",
+    "value": 0,
+    "applies_to": "products",
+    "free_product": {
+     "id": "ice",
+     "name": "Dry-Ice",
+     "price": 5
+    },
+    "free_qty": 1,
+    "auto_apply": true
+   }
+  ],
+  "cart": [
+   {
+    "product_id": "cake",
+    "name": "Cake",
+    "price": 120,
+    "qty": 1,
+    "discount_type_id": "p10",
+    "auto_off": [
+     "dry"
+    ]
+   }
+  ],
+  "expect": [
+   {
+    "product_id": "cake",
+    "name": "Cake",
+    "price": 120,
+    "qty": 1,
+    "discount_type_id": "p10",
+    "auto_off": [
+     "dry"
+    ],
+    "discount": 12,
+    "discount_label": "10% cake",
+    "discount_logic": "one product · 10% off"
+   }
+  ],
+  "offered": {
+   "cake": [
+    "p10"
+   ]
+  }
  }
 ]

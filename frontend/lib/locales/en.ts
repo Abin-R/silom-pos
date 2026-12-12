@@ -702,11 +702,14 @@ const en = {
     one_promo_reward_on: "One promotion per bill — remove the CRM reward first",
     // A free item the till adds by itself (a preset with "Apply
     // automatically", e.g. dry ice): confirmed at checkout, read-only in the cart.
-    auto_free_title: "Free item added",
-    auto_free_line: "%{name} × %{qty} — free with %{product} × %{product_qty}",
-    auto_free_pack: "Please pack it with the order.",
-    auto_free_proceed: "Proceed",
     auto_free_by: "Added automatically by %{discount}",
+    auto_free_ask_title: "Free %{name}",
+    auto_free_ask: "Add free %{name} with %{product}?",
+    auto_free_no: "No",
+    auto_free_yes: "Yes",
+    auto_free_on: "Added free — tap to take it off",
+    auto_free_off: "Not added — tap to add it free",
+    auto_free_change: "To change it, open %{product} and use its discount list.",
     no_products_found: "No products found",
     new_customer: "New Customer",
     new_order: "New Order",
