@@ -697,6 +697,13 @@ const en = {
     crm_pick_free_item: "Pick the free item for this reward",
     one_promo_shop_on: "One promotion per bill — remove the shop promotion first",
     one_promo_reward_on: "One promotion per bill — remove the CRM reward first",
+    // A free item the till adds by itself (a preset with "Apply
+    // automatically", e.g. dry ice): confirmed at checkout, read-only in the cart.
+    auto_free_title: "Free item added",
+    auto_free_line: "%{name} × %{qty} — free with %{product} × %{product_qty}",
+    auto_free_pack: "Please pack it with the order.",
+    auto_free_proceed: "Proceed",
+    auto_free_by: "Added automatically by %{discount}",
     no_products_found: "No products found",
     new_customer: "New Customer",
     new_order: "New Order",

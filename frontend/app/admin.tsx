@@ -174,6 +174,9 @@ type Order = {
   cancel_type?: "" | "void" | "refund";
   // Too old to be voided or refunded: the server says so, and refuses both.
   cancel_closed?: boolean;
+  // The bill's free items, for the slip (dry ice and other promotions' free
+  // items). Empty unless the branch prints them on the customer slip.
+  free_items?: { product_id: string; name: string; qty: number; code?: string; label?: string }[];
 };
 
 // What /orders/<id>/tax-invoice stores and returns.  ``issued_by`` /
@@ -1905,9 +1908,14 @@ function TransactionDetail({
     branch_pos_id: order.branch_pos_id || "",
     // ``parent_id`` marks an add-on line (the server sends it right after
     // its line); it prints indented under it.
-    items: order.items.map((it: any) => ({
-      name: it.name, qty: it.qty, price: it.price, ...(it.parent_id ? { addon: true } : {}),
-    })),
+    // Then the free items, "ฟรี" in place of an amount — sent only where the
+    // branch prints them on the customer slip, so the reprint matches.
+    items: [
+      ...order.items.map((it: any) => ({
+        name: it.name, qty: it.qty, price: it.price, ...(it.parent_id ? { addon: true } : {}),
+      })),
+      ...(order.free_items || []).map((f) => ({ name: f.name, qty: f.qty, price: 0, free: true })),
+    ],
     subtotal: Number(order.subtotal) || 0,
     discount_amount: Number(order.discount_amount) || 0,
     total: order.total,
