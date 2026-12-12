@@ -144,6 +144,11 @@ export type DiscountLine = {
   /** A free-item line the till added by itself, from an `isAuto` preset. */
   auto?: boolean;
   /**
+   * On an earning line: the automatic promotions (preset ids) the customer
+   * said no to for this line. Absent or empty — every one applies.
+   */
+  auto_off?: string[];
+  /**
    * How the promotion applied, in words — "combination (all of these) ·
    * 2 sets · capped at ฿100". Stored on the bill line for audit.
    */
@@ -362,8 +367,9 @@ export function reconcileDiscounts<T extends DiscountLine>(
 
   // ── Automatic free items ─────────────────────────────────────────
   // Rebuilt from scratch every time, each right after the line that earns
-  // it: one per automatic promotion the line's product qualifies for. The
-  // earning line itself is left as it is — its slot stays free.
+  // it: one per automatic promotion the line's product qualifies for, unless
+  // the line declines it (`auto_off`). The earning line itself is left as it
+  // is — its slot stays free.
   const autos = presets.filter(isAuto);
   lines = lines.filter((l) => !l.auto);
   if (autos.length) {
@@ -374,6 +380,7 @@ export function reconcileDiscounts<T extends DiscountLine>(
       const pid = l.base_product_id || l.product_id;
       for (const p of autos) {
         if (!(p.all_products || p.product_ids.includes(pid)) || !meetsMinimum(p, bill)) continue;
+        if (l.auto_off?.includes(p.id)) continue; // the customer said no
         const fp = p.free_product!;
         const qty = freeQtyFor(p, l.qty);
         out.push({

@@ -251,7 +251,8 @@ def reconcile(cart, presets):
         if not any(l["product_id"] == key for l in lines):
             lines.append(line)
 
-    # Automatic free items: rebuilt, each right after the line that earns it.
+    # Automatic free items: rebuilt, each right after the line that earns it,
+    # except the ones the line declines (``auto_off``).
     autos = [p for p in presets if is_auto(p)]
     lines = [l for l in lines if not l.get("auto")]
     if autos:
@@ -265,6 +266,8 @@ def reconcile(cart, presets):
                 if not (p.get("all_products") or pid in (p.get("product_ids") or [])) \
                         or not meets_minimum(p, bill):
                     continue
+                if p["id"] in (l.get("auto_off") or []):
+                    continue  # the customer said no (till only; absent = applies)
                 fp = p["free_product"]
                 qty = free_qty_for(p, l.get("qty"))
                 out.append({
