@@ -1093,8 +1093,14 @@ export default function POS() {
           };
           const results = [await printReceipt(cfg, receipt, shop)];
           // High-volume branches get the packer's copy as well, the same as a
-          // self-order.  It always lists the free items (the customer slip
-          // does only with free_on_slip), because they have to go in the bag.
+          // self-order.  It always lists the free items, because they have to
+          // go in the bag; marked "ฟรี" only where the feed says free_on_slip
+          // (test branches) — elsewhere it prints exactly as before (฿0.00).
+          const packerLine = (l: { name: string; qty: number; price: number; addon?: true; free?: boolean }) => {
+            if (freeOnSlip) return l;
+            const { free: _free, ...rest } = l;
+            return rest;
+          };
           if (highVolumeBranch) {
             const packerCfg = await loadPackerPrinterConfig();
             results.push(await printReceipt(
@@ -1102,7 +1108,7 @@ export default function POS() {
               {
                 ...receipt,
                 doc_type: "packer" as const,
-                items: [...cart.flatMap(slipLines), ...crmFreeSlip],
+                items: [...cart.flatMap(slipLines), ...crmFreeSlip].map(packerLine),
               },
               shop,
             ));
