@@ -26,7 +26,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from . import audit, crm, discounts, gateways, images, loyalty, permissions, sale_windows, selforder
-from . import add_ons, dry_ice, inventory_history, till_devices
+from . import add_ons, dry_ice, inventory_history, stock_units, till_devices
 from . import payment_types as payment_type_rules
 from .customers import phone_search_digits
 from .orders import create_order_from_items, retake_bill_stock, return_bill_stock
@@ -580,6 +580,8 @@ class ProductViewSet(TillPermissionMixin, BranchScopedMixin, viewsets.ModelViewS
         # (images.thumbnail).  The till only reads photos, never saves them.
         context = super().get_serializer_context()
         context['till_thumbnails'] = True
+        sess = getattr(self.request, 'session_obj', None)
+        context['buy_units_enabled'] = dry_ice.enabled_for(sess.branch if sess else None)
         return context
 
     def create(self, request, *args, **kwargs):
@@ -596,7 +598,10 @@ class ProductViewSet(TillPermissionMixin, BranchScopedMixin, viewsets.ModelViewS
         return super().update(request, *args, **kwargs)
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = super().get_queryset().select_related('unit')
+        sess = getattr(self.request, 'session_obj', None)
+        if dry_ice.enabled_for(sess.branch if sess else None):
+            qs = qs.prefetch_related('stock_units__unit')
         category_id = self.request.query_params.get('category_id')
         active = self.request.query_params.get('active')
         if category_id:
@@ -2220,6 +2225,44 @@ def find_duplicate_stock_document(branch, doc_type, arrived, created_by, header,
     return None
 
 
+def _stock_in_entry_lines(branch, items):
+    """A till's stock-in lines with buying units converted to the product's
+    own unit.  Returns ``(items, entries, error)``: ``items`` copied, each
+    line sent with ``entry_unit_id`` given the converted ``qty`` and ``price``
+    per own unit (the till's own ``qty`` for it is ignored — the factor is
+    the server's); ``entries`` maps a line's index to its ``entry_*``
+    snapshot.  Call only at a ``dry_ice.enabled_for`` branch."""
+    pids = [l.get('product_id') for l in items
+            if isinstance(l, dict) and l.get('entry_unit_id') and l.get('product_id')]
+    products = {}
+    if pids:
+        try:
+            products = {str(p.id): p for p in Product.objects.filter(
+                branch=branch, id__in=pids).prefetch_related('stock_units__unit')}
+        except (ValueError, DjangoValidationError):
+            products = {}
+    out, entries = [], {}
+    for idx, line in enumerate(items):
+        if not isinstance(line, dict) or not line.get('entry_unit_id'):
+            out.append(line)
+            continue
+        name = (line.get('product_name') or '').strip() or 'A product'
+        product = products.get(_uuid_key(line.get('product_id')) or '')
+        if product is None:
+            return None, None, f'{name}: this product is not at this branch.'
+        try:
+            qty, price, entry = stock_units.to_base(
+                product, line.get('entry_unit_id'), line.get('entry_qty'), line.get('price'))
+        except stock_units.StockUnitError as exc:
+            return None, None, f'{product.name}: {exc}'
+        line = dict(line)
+        line['qty'] = qty
+        line['price'] = price
+        out.append(line)
+        entries[idx] = entry
+    return out, entries, None
+
+
 @api_view(['GET', 'POST'])
 @require_session
 def stock_documents(request):
@@ -2261,6 +2304,14 @@ def stock_documents(request):
     items = payload.get('items') or []
     if not items:
         return Response({'detail': 'At least one item is required'}, status=400)
+    # Stock in by a buying unit ("2 KG" of Dry-Ice → 8 Piece), at the branches
+    # that have them.  Anywhere else ``entry_*`` is ignored and the line's
+    # ``qty`` stands, exactly as before.
+    entries = {}
+    if doc_type == 'in' and dry_ice.enabled_for(branch):
+        items, entries, entry_error = _stock_in_entry_lines(branch, items)
+        if entry_error:
+            return Response({'detail': entry_error}, status=400)
     photos = []
     if doc_type == 'out':
         # Photos taken with the stock-out (damage, a signed note), resized on
@@ -2351,13 +2402,14 @@ def stock_documents(request):
             .filter(id__in=[l.get('product_id') for l in items if l.get('product_id')],
                     branch=branch).order_by('id')
         }
-        for line in items:
+        for idx, line in enumerate(items):
             pid = line.get('product_id')
             product = locked.get(_uuid_key(pid)) if pid else None
             qty = _dec(line.get('qty'))           # in/out qty OR adjust update-delta
             reconcile = _dec(line.get('reconcile_qty'))
             before = _dec(line.get('before_qty'))
             StockDocumentItem.objects.create(
+                **entries.get(idx, {}),
                 document=doc,
                 product=product,
                 barcode=line.get('barcode', '') or (product.barcode if product else ''),
@@ -2492,6 +2544,11 @@ def save_stock_in_document(branch, lines, vendor='', ref_no='', note='',
     The backoffice's Create stock in page saves through here — the mirror of
     ``save_stock_out_document``: add each line to on-hand and write the
     matching StockMovement, as a till's ``type=in`` POST does.
+
+    A line may carry a fifth element: the ``entry_*`` snapshot of a quantity
+    typed in a buying unit (`stock_units.to_base`).  ``qty`` and ``price`` are
+    then already in the product's own unit; the line's total is what was
+    typed — packages × price per package — so it is exact.
     """
     doc_no = _next_stock_doc_no(branch, 'in')
     with transaction.atomic():
@@ -2501,14 +2558,20 @@ def save_stock_in_document(branch, lines, vendor='', ref_no='', note='',
         )
         total = Decimal(0)
         locked = _lock_products([p for p, *_ in lines])
-        for product, qty, price, discount in lines:
+        for line in lines:
+            product, qty, price, discount = line[:4]
+            entry = (line[4] if len(line) > 4 else None) or {}
             product = locked.get(product.pk, product)
-            line_total = max(Decimal(0), qty * price - discount)
+            if entry and entry.get('entry_price') is not None:
+                line_total = max(Decimal(0), entry['entry_qty'] * entry['entry_price'] - discount)
+            else:
+                line_total = max(Decimal(0), qty * (price or 0) - discount)
             total += line_total
             StockDocumentItem.objects.create(
                 document=doc, product=product,
                 barcode=product.barcode or '', product_name=product.name,
-                qty=qty, price=price, discount=discount, total=line_total,
+                qty=qty, price=price or 0, discount=discount, total=line_total,
+                **entry,
             )
             product.stock = (product.stock or 0) + int(qty)
             product.save(update_fields=['stock'])
@@ -2518,7 +2581,7 @@ def save_stock_in_document(branch, lines, vendor='', ref_no='', note='',
                 created_by=created_by,
             )
         doc.subtotal = doc.total = total
-        doc.discount = sum((d for _p, _q, _pr, d in lines), Decimal(0))
+        doc.discount = sum((line[3] for line in lines), Decimal(0))
         doc.save(update_fields=['subtotal', 'total', 'discount'])
     return doc
 

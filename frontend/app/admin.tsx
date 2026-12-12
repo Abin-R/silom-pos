@@ -62,6 +62,10 @@ import { methodLabel } from "../lib/payments";
 import { refreshRefundDue, useRefundDue, type LatePayment } from "../lib/refundDue";
 import { canSaveStockIn, loadStockInTypes, type StockInType } from "../lib/stockInTypes";
 import {
+  convertedLabel, entryText, isWholePackages, nextUnitId, rescalePrice, unitFactor, wholeQty,
+  type BuyUnit,
+} from "../lib/stockUnits";
+import {
   Btn, Col, Empty, KV, Lbl, MixRow, Money, Notice, Panel, PanelHead, Pill,
   Rank, SearchField, Spacer, Stat, TCell, THead, TRow, TText, Tag, Toggle,
 } from "../lib/ui";
@@ -106,11 +110,17 @@ type Product = {
   id: string; name: string; name_th?: string; price: number; cost: number;
   category_id: string; image_url: string; image_base64?: string; is_favorite: boolean;
   stock: number; tax_type: string; product_type: string; barcode?: string;
+  // Stock in by a buying unit (test branches): the product's own unit, and
+  // the units it is bought in — [] elsewhere, absent from older servers.
+  unit_name?: string; buy_units?: BuyUnit[];
 };
 type StockDocItem = {
   product_id?: string | null; barcode: string; product_name: string;
   qty: number; price: number; discount: number; total: number;
   before_qty?: number; reconcile_qty?: number;
+  // Set when the line was received in a buying unit: "2" "KG" of 4 each.
+  entry_unit?: string; entry_qty?: number | string | null;
+  entry_factor?: number | null; entry_price?: number | string | null;
 };
 type StockDoc = {
   id: string; type: "in" | "out" | "adjust" | "check"; document_no: string;
@@ -3175,6 +3185,7 @@ function StockDocuments({
         key={viewing?.id || "none"}
         doc={viewing}
         type={type}
+        products={products}
         onClose={() => setViewing(null)}
         onSaved={(d) => { setViewing(d); load(); }}
       />
@@ -3193,8 +3204,11 @@ function StockDocuments({
 // with a new document.  Stock in / out can still change their Type and Note
 // (Edit) — the same two fields the backoffice lets you edit.
 function StockDocViewModal({
-  doc, type, onClose, onSaved,
-}: { doc: StockDoc | null; type: DocType; onClose: () => void; onSaved: (d: StockDoc) => void }) {
+  doc, type, onClose, onSaved, products,
+}: {
+  doc: StockDoc | null; type: DocType; onClose: () => void; onSaved: (d: StockDoc) => void;
+  products?: Product[];
+}) {
   useT(); // re-render this screen when the language changes
   const cfg = DOC_CONFIG[type];
   const reconcile = cfg.mode === "reconcile";
@@ -3371,7 +3385,12 @@ function StockDocViewModal({
                 {reconcile && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{num(it.before_qty)}</Text>}
                 {reconcile && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{num(it.reconcile_qty)}</Text>}
                 {reconcile && !!cfg.reconcileCols!.result && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{num(it.qty)}</Text>}
-                {!reconcile && <Text style={[styles.docCell, { width: 70, textAlign: "right" }]}>{num(it.qty)}</Text>}
+                {!reconcile && (it.entry_unit ? (
+                  <Text style={[styles.docCell, { width: 70, textAlign: "right" }]}>
+                    {entryText(it.entry_unit, it.entry_qty, it.qty,
+                      products?.find((p) => p.id === it.product_id)?.unit_name)}
+                  </Text>
+                ) : <Text style={[styles.docCell, { width: 70, textAlign: "right" }]}>{num(it.qty)}</Text>)}
                 {cfg.hasPrice && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{(Number(it.price) || 0).toFixed(2)}</Text>}
                 {cfg.hasPrice && <Text style={[styles.docCell, { width: 90, textAlign: "right" }]}>{(Number(it.total) || 0).toFixed(2)}</Text>}
               </View>
@@ -3430,6 +3449,9 @@ type DraftLine = {
   product_id: string; barcode: string; product_name: string;
   qty: string; price: string; discount: string;
   before: string; reconcile: string;
+  // Stock in only: a buying unit's id ("" / absent = the product's own
+  // unit).  `qty` and `price` are then per that unit, whole packages only.
+  unit_id?: string;
 };
 
 // Stock-out photos: same cap as the server (bravepos.images.ATTACHMENT_MAX_COUNT
@@ -3544,6 +3566,46 @@ function CreateStockDocModal({
 
   const lineTotal = (l: DraftLine) =>
     Math.max(0, (parseFloat(l.qty) || 0) * (parseFloat(l.price) || 0) - (parseFloat(l.discount) || 0));
+  // Buying units (stock in at test branches): what a line can be typed in,
+  // and the factor of the one chosen (0 = the product's own unit).
+  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const buyUnitsOf = (l: DraftLine): BuyUnit[] =>
+    (type === "in" ? productById.get(l.product_id)?.buy_units : undefined) || [];
+  const lineFactor = (l: DraftLine) => unitFactor(buyUnitsOf(l), l.unit_id);
+  const unitLabel = (l: DraftLine) => {
+    const u = buyUnitsOf(l).find((x) => x.unit_id === l.unit_id);
+    return u ? u.unit : (productById.get(l.product_id)?.unit_name || tr("admin.own_unit"));
+  };
+  // Tapping the unit chip moves the line to the next unit; the price typed
+  // follows (฿50 a Piece is ฿200 a KG), and part packages are dropped.
+  const cycleUnit = (idx: number) => setLines((prev) => prev.map((l, i) => {
+    if (i !== idx) return l;
+    const units = buyUnitsOf(l);
+    const next = nextUnitId(units, l.unit_id);
+    const to = unitFactor(units, next);
+    return {
+      ...l, unit_id: next,
+      price: rescalePrice(l.price, unitFactor(units, l.unit_id), to),
+      qty: to ? wholeQty(l.qty) : l.qty,
+    };
+  }));
+  const unitChip = (l: DraftLine, i: number) => (
+    <TouchableOpacity
+      onPress={() => cycleUnit(i)}
+      style={{ alignSelf: "center", marginTop: 4, paddingHorizontal: 8, paddingVertical: 2,
+        borderRadius: 10, borderWidth: 1, borderColor: lineFactor(l) ? C.brand : C.ink3 }}
+      testID={`unit-${i}`}
+    >
+      <Text style={{ fontSize: 11, fontWeight: "700", color: lineFactor(l) ? C.brand : C.ink3 }} numberOfLines={1}>
+        {unitLabel(l)} ▾
+      </Text>
+    </TouchableOpacity>
+  );
+  const convText = (l: DraftLine) => lineFactor(l)
+    ? <Text style={{ fontSize: 11, color: C.ink3, textAlign: "center" }} numberOfLines={1}>
+        {convertedLabel(l.qty, lineFactor(l), productById.get(l.product_id)?.unit_name)}
+      </Text>
+    : null;
   const updateDelta = (l: DraftLine) => (parseFloat(l.reconcile) || 0) - (parseFloat(l.before) || 0);
   const subtotal = lines.reduce((s, l) => s + lineTotal(l), 0);
   const discountSum = lines.reduce((s, l) => s + (parseFloat(l.discount) || 0), 0);
@@ -3585,10 +3647,15 @@ function CreateStockDocModal({
       qtyBy.set(it.product_id as string, (qtyBy.get(it.product_id as string) || 0) + q);
     }
     setLines((prev) => {
-      const next = prev.map((l) =>
-        qtyBy.has(l.product_id)
-          ? { ...l, qty: String((parseFloat(l.qty) || 0) + (qtyBy.get(l.product_id) || 0)) }
-          : l);
+      const next = prev.map((l) => {
+        if (!qtyBy.has(l.product_id)) return l;
+        // Check documents count in the product's own unit: a line on a
+        // buying unit goes back to the own unit first.
+        const f = lineFactor(l);
+        const base = f ? { ...l, unit_id: "", qty: String((parseFloat(l.qty) || 0) * f),
+                           price: rescalePrice(l.price, f, 0) } : l;
+        return { ...base, qty: String((parseFloat(base.qty) || 0) + (qtyBy.get(l.product_id) || 0)) };
+      });
       const have = new Set(prev.map((l) => l.product_id));
       for (const p of products) {
         if (!qtyBy.has(p.id) || have.has(p.id)) continue;
@@ -3676,11 +3743,23 @@ function CreateStockDocModal({
       body.tax_included = taxIncluded;
       body.avg_cost = avgCost;
       body.subtotal = subtotal; body.discount = discountSum; body.tax = tax; body.total = subtotal;
-      body.items = lines.map((l) => ({
-        product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
-        qty: parseFloat(l.qty) || 0, price: parseFloat(l.price) || 0,
-        discount: parseFloat(l.discount) || 0, total: lineTotal(l),
-      }));
+      body.items = lines.map((l) => {
+        const item: any = {
+          product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
+          qty: parseFloat(l.qty) || 0, price: parseFloat(l.price) || 0,
+          discount: parseFloat(l.discount) || 0, total: lineTotal(l),
+        };
+        const f = lineFactor(l);
+        if (f) {
+          // Typed in a buying unit: the server converts with its own factor
+          // and ignores `qty`; `qty` is sent converted all the same, and
+          // `price` stays per the unit typed.
+          item.entry_unit_id = l.unit_id;
+          item.entry_qty = parseFloat(l.qty) || 0;
+          item.qty = (parseFloat(l.qty) || 0) * f;
+        }
+        return item;
+      });
       if (type === "in") { body.vendor = party; body.reason = inReason; }
       if (type === "out") {
         body.receiver = party; body.reason = outReason;
@@ -3711,7 +3790,8 @@ function CreateStockDocModal({
   // A stock in / out line left at 0 saves a document that moves nothing —
   // Central Pinklao's expired cookies on 2026-11-23. Highlight it and hold Save.
   const qtyMissing = (l: DraftLine) =>
-    (type === "in" || type === "out") && !((parseFloat(l.qty) || 0) > 0);
+    (type === "in" || type === "out")
+    && (!((parseFloat(l.qty) || 0) > 0) || (!!lineFactor(l) && !isWholePackages(l.qty)));
   const anyQtyMissing = lines.some(qtyMissing);
   const canSave = (type === "in"
     ? canSaveStockIn(lines.length, inReason)
@@ -3942,6 +4022,8 @@ function CreateStockDocModal({
                           <TouchableOpacity style={[styles.itemInput, qtyMissing(l) && styles.itemInputMissing]} onPress={() => setKeypad({ idx: i, field: "qty" })} testID={`qty-${i}`}>
                             <Text style={styles.itemInputText}>{l.qty}</Text>
                           </TouchableOpacity>
+                          {buyUnitsOf(l).length > 0 && unitChip(l, i)}
+                          {convText(l)}
                         </View>
                         {cfg.hasPrice && (<>
                         <View style={styles.itemCardField}>
@@ -3986,9 +4068,19 @@ function CreateStockDocModal({
                   </>
                 ) : (
                   <>
-                    <TouchableOpacity style={[styles.itemInput, { width: 70 }, qtyMissing(l) && styles.itemInputMissing]} onPress={() => setKeypad({ idx: i, field: "qty" })} testID={`qty-${i}`}>
-                      <Text style={styles.itemInputText}>{l.qty}</Text>
-                    </TouchableOpacity>
+                    {buyUnitsOf(l).length > 0 ? (
+                      <View style={{ width: 70 }}>
+                        <TouchableOpacity style={[styles.itemInput, { width: 70 }, qtyMissing(l) && styles.itemInputMissing]} onPress={() => setKeypad({ idx: i, field: "qty" })} testID={`qty-${i}`}>
+                          <Text style={styles.itemInputText}>{l.qty}</Text>
+                        </TouchableOpacity>
+                        {unitChip(l, i)}
+                        {convText(l)}
+                      </View>
+                    ) : (
+                      <TouchableOpacity style={[styles.itemInput, { width: 70 }, qtyMissing(l) && styles.itemInputMissing]} onPress={() => setKeypad({ idx: i, field: "qty" })} testID={`qty-${i}`}>
+                        <Text style={styles.itemInputText}>{l.qty}</Text>
+                      </TouchableOpacity>
+                    )}
                     {cfg.hasPrice && (<>
                     <TouchableOpacity style={[styles.itemInput, { width: 80 }]} onPress={() => setKeypad({ idx: i, field: "price" })}>
                       <Text style={styles.itemInputText}>{(parseFloat(l.price) || 0).toFixed(2)}</Text>
@@ -4052,7 +4144,16 @@ function CreateStockDocModal({
           visible={!!keypad}
           initial={keypad ? lines[keypad.idx]?.[keypad.field] ?? "0" : "0"}
           onCancel={() => setKeypad(null)}
-          onDone={(v) => { if (keypad) setField(keypad.idx, keypad.field, v); setKeypad(null); }}
+          onDone={(v) => {
+            const line = keypad ? lines[keypad.idx] : undefined;
+            if (keypad && keypad.field === "qty" && line && lineFactor(line) && !isWholePackages(v)) {
+              // A buying unit is whole packages: 1, 2, 3 KG — never 1.5.
+              showAlert(tr("admin.whole_packages_title"), tr("admin.whole_packages_only", { unit: unitLabel(line) }));
+              return;
+            }
+            if (keypad) setField(keypad.idx, keypad.field, v);
+            setKeypad(null);
+          }}
         />
 
         {/* Stock-in/out type picker */}

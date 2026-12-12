@@ -8,6 +8,12 @@
   Import documents loads check-stock documents' quantities: the same product
   across several documents adds up, and so does one already on the form.
   The price column starts at the product's cost, like the till's form.
+
+  Buying units (test branches, bravepos.stock_units): a product with any gets
+  a unit picker beside its quantity — its own unit, or e.g. "KG (×4)".  The
+  quantity and price are then per KG, whole KG only, and the server adds
+  qty × 4 to stock.  Every row posts a ``unit`` ("" = own unit) so the lists
+  stay parallel.  Import documents always adds in the own unit.
 {% endcomment %}
 
 {% block title %}Create stock in{% endblock %}
@@ -23,6 +29,8 @@
 {% block extra_head %}
 <style>
   .ck-qty { width: 100px; height: 36px; text-align: right; font-family: var(--mono); }
+  .ck-unit { height: 36px; margin-right: 6px; }
+  .ck-conv { display: block; font-size: 12px; color: var(--mut); margin-top: 3px; }
   .ck-empty { padding: 48px 20px; text-align: center; color: var(--mut2); font-size: 15px; }
   dialog.ck-dlg {
     border: 0; border-radius: 14px; padding: 0;
@@ -96,7 +104,7 @@
       <thead>
         <tr>
           <th style="width:44px">#</th><th class="ck-hide-sm">Barcode</th><th>Product</th>
-          <th class="r ck-hide-sm">On hand</th><th class="r" style="width:120px">Quantity</th>
+          <th class="r ck-hide-sm">On hand</th><th class="r" style="min-width:120px">Quantity</th>
           <th class="r" style="width:120px">Price</th><th class="r ck-hide-sm">Total</th><th style="width:48px"></th>
         </tr>
       </thead>
@@ -209,6 +217,11 @@
     trs.forEach(function (tr, i) {
       tr.querySelector(".ck-n").textContent = i + 1;
       var q = parseFloat(tr.querySelector("[name=qty]").value) || 0;
+      var conv = tr.querySelector(".ck-conv");
+      if (conv) {
+        var f = factorOf(tr);
+        conv.textContent = f ? "= " + (q * f) + (byId[tr.dataset.pid].unit ? " " + byId[tr.dataset.pid].unit : "") : "";
+      }
       var pr = parseFloat(tr.querySelector("[name=price]").value) || 0;
       tr.querySelector(".ck-line").textContent = "฿" + money.format(q * pr);
       sum += q * pr;
@@ -218,7 +231,16 @@
     foot.hidden = trs.length === 0;
   }
 
-  function addRow(p, qty, price) {
+  // The chosen buying unit's factor on a row, or 0 for the product's own unit.
+  function factorOf(tr) {
+    var sel = tr.querySelector("select[name=unit]");
+    if (!sel || !sel.value) return 0;
+    var p = byId[tr.dataset.pid];
+    var b = (p.buy_units || []).filter(function (u) { return u.unit_id === sel.value; })[0];
+    return b ? b.factor : 0;
+  }
+
+  function addRow(p, qty, price, unit) {
     var tr = el("tr", { "data-pid": p.id });
     tr.appendChild(el("td", { "class": "money ck-n", style: "color:var(--mut)" }));
     tr.appendChild(el("td", { "class": "money ck-hide-sm", style: "color:var(--mut)" }, p.barcode || "—"));
@@ -234,8 +256,21 @@
     tr.appendChild(el("td", { "class": "r money ck-hide-sm" }, String(p.stock)));
     var q = el("td", { "class": "r" });
     q.appendChild(el("input", { type: "hidden", name: "product_id", value: p.id }));
+    if (p.buy_units && p.buy_units.length) {
+      var sel = el("select", { "class": "inp ck-unit", name: "unit", "aria-label": "Unit of " + p.name });
+      sel.appendChild(el("option", { value: "" }, p.unit || "Own unit"));
+      p.buy_units.forEach(function (b) {
+        sel.appendChild(el("option", { value: b.unit_id }, b.unit + " (×" + b.factor + ")"));
+      });
+      if (unit && sel.querySelector('option[value="' + unit + '"]')) sel.value = unit;
+      sel.dataset.prev = sel.value;
+      q.appendChild(sel);
+    } else {
+      q.appendChild(el("input", { type: "hidden", name: "unit", value: "" }));
+    }
     q.appendChild(el("input", { "class": "inp ck-qty", type: "number", name: "qty", min: "1", step: "1",
                                 required: "", value: qty || "1", "aria-label": "Quantity of " + p.name }));
+    if (p.buy_units && p.buy_units.length) q.appendChild(el("span", { "class": "ck-conv" }));
     tr.appendChild(q);
     var pr = el("td", { "class": "r" });
     pr.appendChild(el("input", { "class": "inp ck-qty", type: "number", name: "price", min: "0", step: "any",
@@ -257,6 +292,23 @@
     recalc();
   });
   rows.addEventListener("input", recalc);
+  // Switching a line between its own unit and a buying unit: the price typed
+  // is per the unit shown, so it follows (฿50 a Piece ↔ ฿200 a KG).
+  rows.addEventListener("change", function (e) {
+    var sel = e.target.closest("select[name=unit]");
+    if (!sel) return;
+    var tr = sel.closest("tr");
+    var p = byId[tr.dataset.pid];
+    function f(id) {
+      var b = (p.buy_units || []).filter(function (u) { return u.unit_id === id; })[0];
+      return b ? b.factor : 1;
+    }
+    var pr = tr.querySelector("[name=price]");
+    var v = parseFloat(pr.value);
+    if (!isNaN(v)) pr.value = Math.round(v / f(sel.dataset.prev || "") * f(sel.value) * 100) / 100;
+    sel.dataset.prev = sel.value;
+    recalc();
+  });
 
   function shown() {
     var q = search.value.trim().toLowerCase();
@@ -394,6 +446,15 @@
       var tr = rows.querySelector('tr[data-pid="' + pid + '"]');
       if (tr) {
         var inp = tr.querySelector("[name=qty]");
+        // Check documents count in the product's own unit: a line on a
+        // buying unit goes back to the own unit first.
+        var sel = tr.querySelector("select[name=unit]");
+        if (sel && sel.value) {
+          var f = factorOf(tr), pr = tr.querySelector("[name=price]");
+          inp.value = (parseFloat(inp.value) || 0) * f;
+          if (pr.value !== "") pr.value = Math.round(parseFloat(pr.value) / f * 100) / 100;
+          sel.value = ""; sel.dataset.prev = "";
+        }
         inp.value = (parseFloat(inp.value) || 0) + qtyBy[pid];
       } else {
         addRow(byId[pid], qtyBy[pid]);
@@ -420,7 +481,7 @@
     }
   });
 
-  posted.forEach(function (l) { if (byId[l.id]) addRow(byId[l.id], l.qty, l.price); });
+  posted.forEach(function (l) { if (byId[l.id]) addRow(byId[l.id], l.qty, l.price, l.unit); });
   recalc();
 })();
 </script>

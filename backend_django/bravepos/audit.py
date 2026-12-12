@@ -38,7 +38,7 @@ _local = threading.local()
 # Model names as they appear in ``Model.__name__``.
 AUDITED = {
     "Staff", "Branch", "Settings",
-    "Product", "ProductSaleWindow", "AddOn", "AddOnCategory", "ParentCategory", "Category", "Unit", "DrawerCategory",
+    "Product", "ProductSaleWindow", "ProductStockUnit", "AddOn", "AddOnCategory", "ParentCategory", "Category", "Unit", "DrawerCategory",
     "StockOutReason", "StockInReason", "PaymentType",
     "StockMovement", "StockDocument", "StockDocumentItem",
     "ProductionCutoffPolicy", "ProductionRequest", "ProductionRequestItem",
