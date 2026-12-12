@@ -386,6 +386,7 @@ const th = {
     enter_qty_above_zero: "กรุณาใส่จำนวนมากกว่า 0 สำหรับสินค้าที่ไฮไลต์ไว้",
     whole_packages_title: "กรอกเป็นจำนวนเต็มเท่านั้น",
     whole_packages_only: "กรุณาใส่จำนวน %{unit} เป็นจำนวนเต็ม (1, 2, 3)",
+    whole_count_only: "กรุณานับ %{unit} เป็นจำนวนเต็ม (0, 1, 2) ถ้าเปิดใช้ไปบางส่วนให้นับเป็น %{own}",
     own_unit: "หน่วย",
     saving_customer: "\u0e01\u0e33\u0e25\u0e31\u0e07\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e25\u0e39\u0e01\u0e04\u0e49\u0e32\u2026",
     updating: "\u0e01\u0e33\u0e25\u0e31\u0e07\u0e2d\u0e31\u0e1b\u0e40\u0e14\u0e15\u2026",

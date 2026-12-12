@@ -172,6 +172,7 @@
 {% endblock %}
 
 {% block extra_scripts %}
+{% include "backoffice/_buy_units_js.html" %}
 <script>
 (function () {
   var form = document.getElementById("ckForm");
@@ -218,10 +219,7 @@
       tr.querySelector(".ck-n").textContent = i + 1;
       var q = parseFloat(tr.querySelector("[name=qty]").value) || 0;
       var conv = tr.querySelector(".ck-conv");
-      if (conv) {
-        var f = factorOf(tr);
-        conv.textContent = f ? "= " + (q * f) + (byId[tr.dataset.pid].unit ? " " + byId[tr.dataset.pid].unit : "") : "";
-      }
+      if (conv) conv.textContent = BoBuyUnits.conv(byId[tr.dataset.pid], q, factorOf(tr));
       var pr = parseFloat(tr.querySelector("[name=price]").value) || 0;
       tr.querySelector(".ck-line").textContent = "฿" + money.format(q * pr);
       sum += q * pr;
@@ -234,10 +232,7 @@
   // The chosen buying unit's factor on a row, or 0 for the product's own unit.
   function factorOf(tr) {
     var sel = tr.querySelector("select[name=unit]");
-    if (!sel || !sel.value) return 0;
-    var p = byId[tr.dataset.pid];
-    var b = (p.buy_units || []).filter(function (u) { return u.unit_id === sel.value; })[0];
-    return b ? b.factor : 0;
+    return sel ? BoBuyUnits.factor(byId[tr.dataset.pid], sel.value) : 0;
   }
 
   function addRow(p, qty, price, unit) {
@@ -256,21 +251,10 @@
     tr.appendChild(el("td", { "class": "r money ck-hide-sm" }, String(p.stock)));
     var q = el("td", { "class": "r" });
     q.appendChild(el("input", { type: "hidden", name: "product_id", value: p.id }));
-    if (p.buy_units && p.buy_units.length) {
-      var sel = el("select", { "class": "inp ck-unit", name: "unit", "aria-label": "Unit of " + p.name });
-      sel.appendChild(el("option", { value: "" }, p.unit || "Own unit"));
-      p.buy_units.forEach(function (b) {
-        sel.appendChild(el("option", { value: b.unit_id }, b.unit + " (×" + b.factor + ")"));
-      });
-      if (unit && sel.querySelector('option[value="' + unit + '"]')) sel.value = unit;
-      sel.dataset.prev = sel.value;
-      q.appendChild(sel);
-    } else {
-      q.appendChild(el("input", { type: "hidden", name: "unit", value: "" }));
-    }
+    q.appendChild(BoBuyUnits.picker(p, unit));
     q.appendChild(el("input", { "class": "inp ck-qty", type: "number", name: "qty", min: "1", step: "1",
                                 required: "", value: qty || "1", "aria-label": "Quantity of " + p.name }));
-    if (p.buy_units && p.buy_units.length) q.appendChild(el("span", { "class": "ck-conv" }));
+    if (BoBuyUnits.has(p)) q.appendChild(el("span", { "class": "ck-conv" }));
     tr.appendChild(q);
     var pr = el("td", { "class": "r" });
     pr.appendChild(el("input", { "class": "inp ck-qty", type: "number", name: "price", min: "0", step: "any",
@@ -299,10 +283,7 @@
     if (!sel) return;
     var tr = sel.closest("tr");
     var p = byId[tr.dataset.pid];
-    function f(id) {
-      var b = (p.buy_units || []).filter(function (u) { return u.unit_id === id; })[0];
-      return b ? b.factor : 1;
-    }
+    function f(id) { return BoBuyUnits.factor(p, id) || 1; }
     var pr = tr.querySelector("[name=price]");
     var v = parseFloat(pr.value);
     if (!isNaN(v)) pr.value = Math.round(v / f(sel.dataset.prev || "") * f(sel.value) * 100) / 100;

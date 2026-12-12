@@ -7,6 +7,12 @@
 
   The quantity is what a till's Stock-In → Import Documents fills in, so a
   delivery can be received against this list instead of typed again.
+
+  Buying units (test branches, bravepos.stock_units): a product with any gets
+  a unit picker beside its quantity, and the count is then whole KG (0, 1,
+  2…) — a part-used bag is counted in the own unit.  The server saves it in
+  the own unit (3 KG → 12 Piece) and remembers the KG, so a saved line
+  re-opens as "3" on KG.  Every row posts a ``unit`` ("" = own unit).
 {% endcomment %}
 
 {% block title %}{% if doc %}{{ doc.document_no }}{% else %}Create check stock document{% endif %}{% endblock %}
@@ -29,6 +35,8 @@
 {% block extra_head %}
 <style>
   .ck-qty { width: 110px; height: 36px; text-align: right; font-family: var(--mono); }
+  .ck-unit { height: 36px; margin-right: 6px; }
+  .ck-conv { display: block; font-size: 12px; color: var(--mut); margin-top: 3px; }
   .ck-empty { padding: 48px 20px; text-align: center; color: var(--mut2); font-size: 15px; }
   dialog.ck-dlg {
     border: 0; border-radius: 14px; padding: 0;
@@ -87,7 +95,7 @@
       <thead>
         <tr>
           <th style="width:44px">#</th><th class="ck-hide-sm">Barcode</th><th>Product</th>
-          <th class="r ck-hide-sm">On hand</th><th class="r" style="width:130px">Check stock</th><th style="width:48px"></th>
+          <th class="r ck-hide-sm">On hand</th><th class="r" style="{% if buy_units_on %}min-width{% else %}width{% endif %}:130px">Check stock</th><th style="width:48px"></th>
         </tr>
       </thead>
       <tbody id="ckRows">
@@ -109,10 +117,11 @@
           <td class="r">
             {% if it.product_id %}
               <input type="hidden" name="product_id" value="{{ it.product_id }}">
-              <input class="inp ck-qty" type="number" name="qty" min="0" step="any" required
-                     value="{{ it.reconcile_qty|floatformat:'-2'|unlocalize }}" aria-label="Check stock for {{ it.product_name }}">
+              {% if buy_units_on %}<input type="hidden" name="unit" value="{{ it.entry_unit_id }}">{% endif %}
+              <input class="inp ck-qty" type="number" name="qty" min="0" step="{% if it.entry_unit_id %}1{% else %}any{% endif %}" required
+                     value="{% if it.entry_unit_id %}{{ it.entry_qty|floatformat:'-2'|unlocalize }}{% else %}{{ it.reconcile_qty|floatformat:'-2'|unlocalize }}{% endif %}" aria-label="Check stock for {{ it.product_name }}">
             {% else %}
-              <span class="money">{{ it.reconcile_qty|floatformat:"-2" }}</span>
+              <span class="money">{% if it.entry_text %}{{ it.entry_text }}{% else %}{{ it.reconcile_qty|floatformat:"-2" }}{% endif %}</span>
             {% endif %}
           </td>
           <td>{% if it.product_id %}<button type="button" class="ico-btn ck-del" aria-label="Remove {{ it.product_name }}"><svg><use href="#i-trash"/></svg></button>{% endif %}</td>
@@ -155,11 +164,15 @@
 {% endblock %}
 
 {% block extra_scripts %}
+{% include "backoffice/_buy_units_js.html" %}
 <script>
 (function () {
   var form = document.getElementById("ckForm");
   if (!form) return;
+  var unitsOn = {{ buy_units_on|yesno:"true,false" }};
   var products = JSON.parse(document.getElementById("ckProducts").textContent);
+  var byId = {};
+  products.forEach(function (p) { byId[p.id] = p; });
   var rows = document.getElementById("ckRows");
   var empty = document.getElementById("ckEmpty");
   var dlg = document.getElementById("ckDlg");
@@ -190,8 +203,35 @@
   }
   function renumber() {
     var trs = rows.querySelectorAll("tr");
-    trs.forEach(function (tr, i) { tr.querySelector(".ck-n").textContent = i + 1; });
+    trs.forEach(function (tr, i) {
+      tr.querySelector(".ck-n").textContent = i + 1;
+      paintConv(tr);
+    });
     empty.hidden = trs.length > 0;
+  }
+  // The chosen buying unit's factor on a row, or 0 for the product's own unit.
+  function factorOf(tr) {
+    var sel = tr.querySelector("select[name=unit]");
+    return sel ? BoBuyUnits.factor(byId[tr.dataset.pid], sel.value) : 0;
+  }
+  // "= 12 Piece" under a count typed in KG; whole KG only, so step 1.
+  function paintConv(tr) {
+    var conv = tr.querySelector(".ck-conv");
+    if (!conv) return;
+    var f = factorOf(tr);
+    var qty = tr.querySelector("[name=qty]");
+    qty.step = f ? "1" : "any";
+    conv.textContent = BoBuyUnits.conv(byId[tr.dataset.pid], qty.value, f);
+  }
+  // A row's unit picker, after its product_id; a row saved earlier gets one
+  // here, set to the unit it was counted in.
+  function addPicker(tr, p, unit) {
+    if (!unitsOn) return;
+    var old = tr.querySelector("input[name=unit]");
+    var pick = BoBuyUnits.picker(p, unit, "Unit of " + p.name);
+    var qty = tr.querySelector("[name=qty]");
+    if (old) old.replaceWith(pick); else qty.parentNode.insertBefore(pick, qty);
+    if (BoBuyUnits.has(p)) qty.parentNode.appendChild(el("span", { "class": "ck-conv" }));
   }
 
   function addRow(p) {
@@ -213,6 +253,7 @@
     q.appendChild(el("input", { "class": "inp ck-qty", type: "number", name: "qty", min: "0", step: "any",
                                 required: "", value: "0", "aria-label": "Check stock for " + p.name }));
     tr.appendChild(q);
+    addPicker(tr, p, "");
     var d = el("td");
     var del = el("button", { type: "button", "class": "ico-btn ck-del", "aria-label": "Remove " + p.name });
     del.appendChild(icon("i-trash"));
@@ -226,6 +267,16 @@
     if (!b) return;
     b.closest("tr").remove();
     renumber();
+  });
+  rows.addEventListener("input", function (e) { var tr = e.target.closest("tr"); if (tr) paintConv(tr); });
+  rows.addEventListener("change", function (e) {
+    if (e.target.matches("select[name=unit]")) paintConv(e.target.closest("tr"));
+  });
+  // Rows saved earlier: their products' unit pickers.
+  rows.querySelectorAll("tr[data-pid]").forEach(function (tr) {
+    var p = byId[tr.dataset.pid];
+    var unit = tr.querySelector("input[name=unit]");
+    if (p && BoBuyUnits.has(p)) addPicker(tr, p, unit ? unit.value : "");
   });
 
   function shown() {
@@ -301,6 +352,18 @@
     if (!rows.querySelector("tr")) {
       e.preventDefault();
       empty.textContent = "Add at least one product before saving.";
+      return;
+    }
+    var bad = Array.prototype.filter.call(rows.querySelectorAll("tr[data-pid]"), function (tr) {
+      var qty = tr.querySelector("[name=qty]");
+      return qty && factorOf(tr) && !BoBuyUnits.whole(qty.value, true);
+    })[0];
+    if (bad) {
+      e.preventDefault();
+      var sel = bad.querySelector("select[name=unit]");
+      alert(byId[bad.dataset.pid].name + ": count whole " + sel.options[sel.selectedIndex].text.split(" (")[0] +
+            " (0, 1, 2) — count a part-used one in " + (byId[bad.dataset.pid].unit || "the product's own unit") + ".");
+      bad.querySelector("[name=qty]").focus();
     }
   });
 

@@ -62,8 +62,8 @@ import { methodLabel } from "../lib/payments";
 import { refreshRefundDue, useRefundDue, type LatePayment } from "../lib/refundDue";
 import { canSaveStockIn, loadStockInTypes, type StockInType } from "../lib/stockInTypes";
 import {
-  convertedLabel, entryText, isWholePackages, nextUnitId, rescalePrice, unitFactor, wholeQty,
-  type BuyUnit,
+  convertedLabel, entryText, isWholeCount, isWholePackages, nextUnitId, rescalePrice, unitFactor,
+  unitIdByName, wholeQty, type BuyUnit,
 } from "../lib/stockUnits";
 import {
   Btn, Col, Empty, KV, Lbl, MixRow, Money, Notice, Panel, PanelHead, Pill,
@@ -3383,7 +3383,15 @@ function StockDocViewModal({
                   {!!it.barcode && <Text style={[styles.docCell, { fontSize: 12, color: C.ink3 }]}>{it.barcode}</Text>}
                 </View>
                 {reconcile && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{num(it.before_qty)}</Text>}
-                {reconcile && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{num(it.reconcile_qty)}</Text>}
+                {reconcile && (
+                  <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>
+                    {it.entry_unit
+                      // Counted in a buying unit: "3 KG (= 12 Piece)".
+                      ? entryText(it.entry_unit, it.entry_qty, it.reconcile_qty,
+                        products?.find((p) => p.id === it.product_id)?.unit_name)
+                      : num(it.reconcile_qty)}
+                  </Text>
+                )}
                 {reconcile && !!cfg.reconcileCols!.result && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{num(it.qty)}</Text>}
                 {!reconcile && (it.entry_unit ? (
                   <Text style={[styles.docCell, { width: 70, textAlign: "right" }]}>
@@ -3449,8 +3457,9 @@ type DraftLine = {
   product_id: string; barcode: string; product_name: string;
   qty: string; price: string; discount: string;
   before: string; reconcile: string;
-  // Stock in only: a buying unit's id ("" / absent = the product's own
-  // unit).  `qty` and `price` are then per that unit, whole packages only.
+  // A buying unit's id ("" / absent = the product's own unit).  Stock in /
+  // out: `qty` and `price` are then per that unit; adjust / check: the
+  // counted `reconcile` is.  Whole packages only.
   unit_id?: string;
 };
 
@@ -3492,6 +3501,10 @@ function CreateStockDocModal({
   // 86 ms apart, on 2026-11-21. A ref takes effect on the first tap; it stays
   // set after a successful save and is released only when the save fails.
   const saveLock = useRef(false);
+  // Read when a saved check re-opens, without making a product-list refresh
+  // reset the form (it is not a dependency of that effect).
+  const productsRef = useRef(products);
+  useEffect(() => { productsRef.current = products; }, [products]);
   // Stock-in/out types stay separate from `reason` above, which belongs to the
   // reconcile flow — the forms never coexist, but sharing one slot invites a
   // stray value from whichever form was opened last.
@@ -3515,11 +3528,18 @@ function CreateStockDocModal({
         // Reopening a saved check document: on-hand stays the figure from
         // when each line was added, the quantity is what was saved.
         setDocName(editing.document_name || editing.note || "");
-        setLines(editing.items.filter((it) => !!it.product_id).map((it) => ({
-          product_id: it.product_id as string, barcode: it.barcode || "", product_name: it.product_name,
-          qty: "0", price: "0", discount: "0",
-          before: String(it.before_qty ?? 0), reconcile: String(it.reconcile_qty ?? 0),
-        })));
+        // A count saved in a buying unit re-opens in it: "3" on KG, not "12".
+        setLines(editing.items.filter((it) => !!it.product_id).map((it) => {
+          const unitId = unitIdByName(
+            productsRef.current.find((p) => p.id === it.product_id)?.buy_units, it.entry_unit);
+          return {
+            product_id: it.product_id as string, barcode: it.barcode || "", product_name: it.product_name,
+            qty: "0", price: "0", discount: "0",
+            before: String(it.before_qty ?? 0),
+            reconcile: unitId ? String(Number(it.entry_qty) || 0) : String(it.reconcile_qty ?? 0),
+            ...(unitId ? { unit_id: unitId } : {}),
+          };
+        }));
       }
     }
   }, [visible, editing]);
@@ -3566,11 +3586,11 @@ function CreateStockDocModal({
 
   const lineTotal = (l: DraftLine) =>
     Math.max(0, (parseFloat(l.qty) || 0) * (parseFloat(l.price) || 0) - (parseFloat(l.discount) || 0));
-  // Buying units (stock in at test branches): what a line can be typed in,
-  // and the factor of the one chosen (0 = the product's own unit).
+  // Buying units (test branches): what a line can be typed in — a stock in /
+  // out quantity or an adjust / check count — and the factor of the one
+  // chosen (0 = the product's own unit).
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
-  const buyUnitsOf = (l: DraftLine): BuyUnit[] =>
-    (type === "in" ? productById.get(l.product_id)?.buy_units : undefined) || [];
+  const buyUnitsOf = (l: DraftLine): BuyUnit[] => productById.get(l.product_id)?.buy_units || [];
   const lineFactor = (l: DraftLine) => unitFactor(buyUnitsOf(l), l.unit_id);
   const unitLabel = (l: DraftLine) => {
     const u = buyUnitsOf(l).find((x) => x.unit_id === l.unit_id);
@@ -3583,6 +3603,7 @@ function CreateStockDocModal({
     const units = buyUnitsOf(l);
     const next = nextUnitId(units, l.unit_id);
     const to = unitFactor(units, next);
+    if (reconcile) return { ...l, unit_id: next, reconcile: to ? wholeQty(l.reconcile) : l.reconcile };
     return {
       ...l, unit_id: next,
       price: rescalePrice(l.price, unitFactor(units, l.unit_id), to),
@@ -3603,10 +3624,13 @@ function CreateStockDocModal({
   );
   const convText = (l: DraftLine) => lineFactor(l)
     ? <Text style={{ fontSize: 11, color: C.ink3, textAlign: "center" }} numberOfLines={1}>
-        {convertedLabel(l.qty, lineFactor(l), productById.get(l.product_id)?.unit_name)}
+        {convertedLabel(reconcile ? l.reconcile : l.qty, lineFactor(l), productById.get(l.product_id)?.unit_name)}
       </Text>
     : null;
-  const updateDelta = (l: DraftLine) => (parseFloat(l.reconcile) || 0) - (parseFloat(l.before) || 0);
+  // The counted figure in the product's own unit (3 KG → 12), and the
+  // difference from on-hand it makes.
+  const countedOwn = (l: DraftLine) => (parseFloat(l.reconcile) || 0) * (lineFactor(l) || 1);
+  const updateDelta = (l: DraftLine) => countedOwn(l) - (parseFloat(l.before) || 0);
   const subtotal = lines.reduce((s, l) => s + lineTotal(l), 0);
   const discountSum = lines.reduce((s, l) => s + (parseFloat(l.discount) || 0), 0);
   const tax = taxIncluded ? subtotal * 0.07 : 0;
@@ -3719,24 +3743,29 @@ function CreateStockDocModal({
     saveLock.current = true;
     setSaving(true);
     const body: any = { type };
+    // A count typed in a buying unit: the server converts with its own
+    // factor; `reconcile_qty` and `qty` are sent converted all the same.
+    const countItem = (l: DraftLine) => {
+      const item: any = {
+        product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
+        qty: updateDelta(l),
+        before_qty: parseFloat(l.before) || 0,
+        reconcile_qty: countedOwn(l),
+      };
+      if (lineFactor(l)) {
+        item.entry_unit_id = l.unit_id;
+        item.entry_qty = parseFloat(l.reconcile) || 0;
+      }
+      return item;
+    };
     if (isCheck) {
       body.document_name = docName.trim();
       body.note = "";
-      body.items = lines.map((l) => ({
-        product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
-        qty: updateDelta(l),
-        before_qty: parseFloat(l.before) || 0,
-        reconcile_qty: parseFloat(l.reconcile) || 0,
-      }));
+      body.items = lines.map(countItem);
     } else if (reconcile) {
       body.document_name = reason || docName;
       body.note = reason || note;
-      body.items = lines.map((l) => ({
-        product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
-        qty: updateDelta(l),
-        before_qty: parseFloat(l.before) || 0,
-        reconcile_qty: parseFloat(l.reconcile) || 0,
-      }));
+      body.items = lines.map(countItem);
     } else {
       body.ref_no = ref;
       body.note = note;
@@ -4005,6 +4034,8 @@ function CreateStockDocModal({
                           <TouchableOpacity style={styles.itemInput} onPress={() => setKeypad({ idx: i, field: "reconcile" })} testID={`reconcile-${i}`}>
                             <Text style={styles.itemInputText}>{parseFloat(l.reconcile) || 0}</Text>
                           </TouchableOpacity>
+                          {buyUnitsOf(l).length > 0 && unitChip(l, i)}
+                          {convText(l)}
                         </View>
                         {!isCheck && (
                           <View style={styles.itemCardField}>
@@ -4057,9 +4088,19 @@ function CreateStockDocModal({
                 {reconcile ? (
                   <>
                     <Text style={[styles.itemCellRO, { width: 90 }]}>{parseFloat(l.before) || 0}</Text>
-                    <TouchableOpacity style={[styles.itemInput, { width: 90 }]} onPress={() => setKeypad({ idx: i, field: "reconcile" })} testID={`reconcile-${i}`}>
-                      <Text style={styles.itemInputText}>{parseFloat(l.reconcile) || 0}</Text>
-                    </TouchableOpacity>
+                    {buyUnitsOf(l).length > 0 ? (
+                      <View style={{ width: 90 }}>
+                        <TouchableOpacity style={[styles.itemInput, { width: 90 }]} onPress={() => setKeypad({ idx: i, field: "reconcile" })} testID={`reconcile-${i}`}>
+                          <Text style={styles.itemInputText}>{parseFloat(l.reconcile) || 0}</Text>
+                        </TouchableOpacity>
+                        {unitChip(l, i)}
+                        {convText(l)}
+                      </View>
+                    ) : (
+                      <TouchableOpacity style={[styles.itemInput, { width: 90 }]} onPress={() => setKeypad({ idx: i, field: "reconcile" })} testID={`reconcile-${i}`}>
+                        <Text style={styles.itemInputText}>{parseFloat(l.reconcile) || 0}</Text>
+                      </TouchableOpacity>
+                    )}
                     {!isCheck && (
                       <Text style={[styles.itemCellRO, { width: 80, textAlign: "right", color: d > 0 ? C.ok : d < 0 ? C.danger : C.ink2Soft }]}>
                         {d > 0 ? `+${d}` : `${d}`}
@@ -4149,6 +4190,15 @@ function CreateStockDocModal({
             if (keypad && keypad.field === "qty" && line && lineFactor(line) && !isWholePackages(v)) {
               // A buying unit is whole packages: 1, 2, 3 KG — never 1.5.
               showAlert(tr("admin.whole_packages_title"), tr("admin.whole_packages_only", { unit: unitLabel(line) }));
+              return;
+            }
+            if (keypad && keypad.field === "reconcile" && line && lineFactor(line) && !isWholeCount(v)) {
+              // A count in a buying unit is whole packages too (0 allowed);
+              // a part-used bag is counted in the product's own unit.
+              showAlert(tr("admin.whole_packages_title"), tr("admin.whole_count_only", {
+                unit: unitLabel(line),
+                own: productById.get(line.product_id)?.unit_name || tr("admin.own_unit"),
+              }));
               return;
             }
             if (keypad) setField(keypad.idx, keypad.field, v);
