@@ -37,3 +37,13 @@ test('price follows the unit and the labels read as typed', async () => {
   assert.equal(entryText('KG', 2, 8), '2 KG (= 8)');
   assert.equal(entryText('', 2, 8, 'Piece'), '');
 });
+
+test('a count may be 0 but stays whole, and a saved unit name finds its id', async () => {
+  const { isWholeCount, unitIdByName } = await lib();
+  for (const ok of ['0', '3', '12', '3.0']) assert.equal(isWholeCount(ok), true, ok);
+  for (const bad of ['1.5', '', '.', '-1', 'abc']) assert.equal(isWholeCount(bad), false, bad);
+  assert.equal(unitIdByName(UNITS, 'KG'), 'kg');
+  assert.equal(unitIdByName(UNITS, 'Bag'), '');
+  assert.equal(unitIdByName(UNITS, ''), '');
+  assert.equal(unitIdByName(undefined, 'KG'), '');
+});

@@ -1,6 +1,9 @@
-"""Buying units on stock in: "2 KG" of Dry-Ice → 8 Piece into stock.
+"""Buying units on the stock screens: "2 KG" of Dry-Ice → 8 Piece.
 
-See ``models.ProductStockUnit``.  The conversion factor is always read from
+Stock in and stock out take a quantity (and price) per buying unit; adjust,
+check stock and the periodic stock check take a *count* in one (3 KG on the
+shelf = 12 Piece).  Whole packages only everywhere — a part-used bag is
+counted in the product's own unit.  See ``models.ProductStockUnit``.  The conversion factor is always read from
 the product here on the server, never taken from the request.
 """
 from __future__ import annotations
@@ -43,12 +46,20 @@ def _unit_label(unit_id):
     return unit.name if unit is not None else 'That unit'
 
 
-def to_base(product, unit_id, entry_qty, entry_price=None):
+def _own_unit(product):
+    return product.unit.name if product.unit_id else "the product's own unit"
+
+
+def to_base(product, unit_id, entry_qty, entry_price=None, count=False):
     """Convert ``entry_qty`` of buying unit ``unit_id`` into the product's own
     unit.  Returns ``(qty, price, snapshot)``: ``qty`` (int) and ``price``
     per own unit for the document line, and ``snapshot`` — the
     ``StockDocumentItem.entry_*`` fields.  ``unit_id`` falsy = typed in the
-    product's own unit: ``(entry_qty, entry_price, {})`` unchanged."""
+    product's own unit: ``(entry_qty, entry_price, {})`` unchanged.
+
+    ``count``: ``entry_qty`` is what is on the shelf (adjust, check stock,
+    periodic check), so 0 packages is a valid answer; a quantity moved
+    (stock in / out) is 1 or more."""
     if not unit_id:
         return entry_qty, entry_price, {}
     want = str(unit_id).strip()
@@ -57,7 +68,11 @@ def to_base(product, unit_id, entry_qty, entry_price=None):
         raise StockUnitError(f'{_unit_label(want)} is not a buying unit of {product.name}')
     unit_name = row.unit.name
     qty = _as_decimal(entry_qty)
-    if qty is None or qty < 1 or qty != qty.to_integral_value():
+    least = 0 if count else 1
+    if qty is None or qty < least or qty != qty.to_integral_value():
+        if count:
+            raise StockUnitError(f'Enter whole {unit_name} packages (0, 1, 2) — '
+                                 f'count a part-used one in {_own_unit(product)}')
         raise StockUnitError(f'Enter whole {unit_name} packages (1, 2, 3)')
     qty = int(qty)
     price = _as_decimal(entry_price)
@@ -98,14 +113,26 @@ def entry_text(entry_unit, entry_qty, qty, own_unit=''):
     return f'{_fmt(entry_qty or 0)} {entry_unit} (= {_fmt(qty or 0)}{own})'
 
 
-def item_entry_text(item):
+def item_entry_text(item, counted=False):
     """``entry_text`` for a ``StockDocumentItem``, naming the product's
-    current own unit."""
+    current own unit.  ``counted`` (adjust / check lines): the figure in the
+    own unit is the count, ``reconcile_qty``, not the line's ``qty``."""
     if not item.entry_unit:
         return ''
     product = item.product if item.product_id else None
     unit = product.unit.name if product is not None and product.unit_id else ''
-    return entry_text(item.entry_unit, item.entry_qty, item.qty, unit)
+    return entry_text(item.entry_unit, item.entry_qty,
+                      item.reconcile_qty if counted else item.qty, unit)
+
+
+def unit_id_for(product, entry_unit):
+    """The id of ``product``'s buying unit named ``entry_unit`` (a saved
+    line's snapshot), or ``""`` when it has none by that name any more —
+    for re-opening a saved count in the unit it was typed in."""
+    if not entry_unit or product is None:
+        return ''
+    row = next((r for r in _rows(product) if r.unit.name == entry_unit), None)
+    return str(row.unit_id) if row is not None else ''
 
 
 def replace(product, pairs):

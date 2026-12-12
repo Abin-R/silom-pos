@@ -2796,7 +2796,7 @@ def _stock_lines_post(request, branch, buy_units=False):
     triple per table row.  Quantities are whole numbers because on-hand is.
     Returns ``(lines, error)``, lines as ``[(product, qty, price, discount)]``.
 
-    ``buy_units`` (stock in at a ``dry_ice.enabled_for`` branch only): a
+    ``buy_units`` (stock in / out at a ``dry_ice.enabled_for`` branch): a
     parallel ``unit`` list too — "" for the product's own unit, else the id of
     one of its buying units.  Such a line's quantity and price are per that
     unit; it comes back converted to the own unit (`stock_units.to_base`) with
@@ -2887,7 +2887,7 @@ def _stock_out_post(request, branch):
     reason = (request.POST.get("reason") or "").strip()
     if reason not in {r.name for r in _stock_out_reasons(branch)}:
         return None, "Choose a type."
-    lines, error = _stock_lines_post(request, branch)
+    lines, error = _stock_lines_post(request, branch, buy_units=dry_ice.enabled_for(branch))
     if error:
         return None, error
     photos, error = _stock_doc_images_post(request)
@@ -2946,31 +2946,29 @@ def stock_out_new(request):
         "reasons": _stock_out_reasons(branch),
         "posted": request.POST if error else None,
         # Re-drawn by the page's script, so a rejected save keeps its lines.
-        "posted_lines": [
-            {"id": pid, "qty": q, "price": pr} for pid, q, pr in zip(
-                request.POST.getlist("product_id"), request.POST.getlist("qty"),
-                request.POST.getlist("price"))
-        ] if error else [],
+        "posted_lines": _posted_stock_lines(request) if error else [],
         "error": error,
-        "pickable": _stock_pickable_with_cost(branch),
+        "pickable": _stock_pickable_with_cost(branch, buy_units=dry_ice.enabled_for(branch)),
         "back_url": reverse("backoffice:stock_out"),
         "hide_dates": True,
     })
 
 
-def _stock_pickable_with_cost(branch, buy_units=False):
-    """The Add Product list, each with its cost — where the price column starts.
+def _posted_stock_lines(request):
+    """A refused stock in / out form's lines, for its script to re-draw."""
+    pids = request.POST.getlist("product_id")
+    return [
+        {"id": pid, "qty": q, "price": pr, "unit": u} for pid, q, pr, u in zip(
+            pids, request.POST.getlist("qty"), request.POST.getlist("price"),
+            request.POST.getlist("unit") or [""] * len(pids))
+    ]
 
-    ``buy_units`` (stock in at a ``dry_ice.enabled_for`` branch): each also
-    carries its own ``unit`` name and its ``buy_units``
-    (`stock_units.buy_units`), for the line's unit picker."""
-    pickable = _check_stock_pickable(branch)
+
+def _with_buy_units(pickable):
+    """Give each Add Product entry its own ``unit`` name and its
+    ``buy_units`` (`stock_units.buy_units`), for the line's unit picker —
+    only at a ``dry_ice.enabled_for`` branch.  Returns ``pickable``."""
     if pickable:
-        costs = {str(pid): cost for pid, cost in Product.objects
-                 .filter(id__in=[p["id"] for p in pickable]).values_list("id", "cost")}
-        for p in pickable:
-            p["cost"] = str(costs.get(p["id"]) or 0)
-    if pickable and buy_units:
         rows = {str(r.id): r for r in Product.objects
                 .filter(id__in=[p["id"] for p in pickable])
                 .select_related("unit").only("id", "unit__name")
@@ -2980,6 +2978,20 @@ def _stock_pickable_with_cost(branch, buy_units=False):
             p["unit"] = row.unit.name if row is not None and row.unit_id else ""
             p["buy_units"] = stock_units.buy_units(row) if row is not None else []
     return pickable
+
+
+def _stock_pickable_with_cost(branch, buy_units=False):
+    """The Add Product list, each with its cost — where the price column starts.
+
+    ``buy_units`` (stock in / out at a ``dry_ice.enabled_for`` branch): each
+    also carries its units (`_with_buy_units`)."""
+    pickable = _check_stock_pickable(branch)
+    if pickable:
+        costs = {str(pid): cost for pid, cost in Product.objects
+                 .filter(id__in=[p["id"] for p in pickable]).values_list("id", "cost")}
+        for p in pickable:
+            p["cost"] = str(costs.get(p["id"]) or 0)
+    return _with_buy_units(pickable) if buy_units else pickable
 
 
 # ─── Create stock in ────────────────────────────────────────────────────
@@ -3046,12 +3058,7 @@ def stock_in_new(request):
         "vendors": vendors,
         "reasons": StockInReason.objects.filter(branch=branch, active=True) if branch else [],
         "posted": request.POST if error else None,
-        "posted_lines": [
-            {"id": pid, "qty": q, "price": pr, "unit": u} for pid, q, pr, u in zip(
-                request.POST.getlist("product_id"), request.POST.getlist("qty"),
-                request.POST.getlist("price"),
-                request.POST.getlist("unit") or [""] * len(request.POST.getlist("product_id")))
-        ] if error else [],
+        "posted_lines": _posted_stock_lines(request) if error else [],
         "error": error,
         "pickable": _stock_pickable_with_cost(branch, buy_units=dry_ice.enabled_for(branch)),
         "importable": _stock_in_importable(branch),
@@ -3365,28 +3372,61 @@ def _check_stock_pickable(branch):
     } for p in rows]
 
 
+def _check_stock_pickable_units(branch):
+    """`_check_stock_pickable`, with each product's units at a branch that
+    counts in buying units (`_with_buy_units`)."""
+    pickable = _check_stock_pickable(branch)
+    return _with_buy_units(pickable) if dry_ice.enabled_for(branch) else pickable
+
+
 def _check_stock_post(request, branch, doc=None):
     """Save the posted name + lines onto ``doc`` (new when None).
 
     Returns ``(doc, error)``.  Lines arrive as parallel ``product_id`` /
     ``qty`` lists, one pair per table row.
+
+    At a ``dry_ice.enabled_for`` branch a parallel ``unit`` list too: ""
+    for the product's own unit, else one of its buying units — that line's
+    quantity is a count of whole packages (3 KG), saved as 12 Piece with
+    the ``entry_*`` snapshot so it re-opens in KG.
     """
     name = (request.POST.get("document_name") or "").strip()[:200]
     ids = request.POST.getlist("product_id")
     qtys = request.POST.getlist("qty")
+    units = request.POST.getlist("unit") if dry_ice.enabled_for(branch) else []
+    if units and len(units) != len(ids):
+        return doc, "The form's units did not match its lines — reload the page and try again."
+    units = units or [""] * len(ids)
+    products = {}
+    if any(u.strip() for u in units):
+        products = {str(p.id): p for p in Product.objects.filter(
+            branch=branch, id__in=[pid for pid, u in zip(ids, units) if u.strip()])
+            .select_related("unit").prefetch_related("stock_units__unit")}
 
     wanted: dict[str, Decimal] = {}
-    for pid, raw in zip(ids, qtys):
+    entries = {}
+    for pid, raw, unit_id in zip(ids, qtys, units):
         try:
             qty = Decimal(str(raw).strip() or "0")
         except InvalidOperation:
             return doc, "Quantities must be numbers."
+        if not qty.is_finite():
+            return doc, "Quantities must be numbers."
         if qty < 0:
             return doc, "Quantities can't be negative."
+        entries.pop(pid, None)
+        product = products.get(pid) if unit_id.strip() else None
+        if product is not None:
+            try:
+                qty, _price, entries[pid] = stock_units.to_base(product, unit_id, qty, count=True)
+            except stock_units.StockUnitError as exc:
+                return doc, f"{product.name}: {exc}"
+            qty = Decimal(qty)
         wanted[pid] = qty
 
     created_by = getattr(request.user, "name", "") or getattr(request.user, "username", "")
-    saved = save_check_document(branch, name, wanted, doc=doc, created_by=created_by)
+    saved = save_check_document(branch, name, wanted, doc=doc, created_by=created_by,
+                                entries=entries)
     if saved is None:
         return doc, "Add at least one product."
     return saved, None
@@ -3430,7 +3470,8 @@ def check_stock_new(request):
         "doc": None,
         "lines": [],
         "error": error,
-        "pickable": _check_stock_pickable(branch),
+        "pickable": _check_stock_pickable_units(branch),
+        "buy_units_on": dry_ice.enabled_for(branch),
         "back_url": reverse("backoffice:check_stock"),
         "hide_dates": True,
     })
@@ -3445,18 +3486,26 @@ def check_stock_document(request, doc_id):
         if error is None:
             messages.success(request, f"{doc.document_no} was saved.")
             return redirect("backoffice:check_stock_document", doc_id=doc.id)
-    lines = list(
-        doc.items.select_related("product__unit")
-        .annotate(image_len=Length("product__image_url") + Length("product__image_base64"))
-        .order_by("product_name")
-    )
+    buy_units_on = dry_ice.enabled_for(doc.branch)
+    items = (doc.items.select_related("product__unit")
+             .annotate(image_len=Length("product__image_url") + Length("product__image_base64"))
+             .order_by("product_name"))
+    if buy_units_on:
+        items = items.prefetch_related("product__stock_units__unit")
+    lines = list(items)
+    for it in lines:
+        # A count saved in a buying unit re-opens in it: "3" on KG, not "12".
+        it.entry_unit_id = (stock_units.unit_id_for(it.product, it.entry_unit)
+                            if buy_units_on and it.product_id else "")
+        it.entry_text = stock_units.item_entry_text(it, counted=True)
     return render(request, "backoffice/check_stock_form.html", {
         "active": "check_stock",
         "doc": doc,
         "branch": doc.branch,
         "lines": lines,
         "error": error,
-        "pickable": _check_stock_pickable(doc.branch),
+        "pickable": _check_stock_pickable_units(doc.branch),
+        "buy_units_on": buy_units_on,
         "back_url": reverse("backoffice:check_stock"),
         "hide_branch": True,
         "hide_dates": True,

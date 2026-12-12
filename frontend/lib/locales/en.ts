@@ -387,6 +387,7 @@ const en = {
     enter_qty_above_zero: "Enter a quantity above 0 for the highlighted products.",
     whole_packages_title: "Whole packages only",
     whole_packages_only: "Enter whole %{unit} packages (1, 2, 3).",
+    whole_count_only: "Count whole %{unit} packages (0, 1, 2). Count a part-used one in %{own}.",
     own_unit: "Unit",
     saving_customer: "Saving customer\u2026",
     updating: "Updating\u2026",

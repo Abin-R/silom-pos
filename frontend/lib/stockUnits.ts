@@ -1,8 +1,9 @@
-// Buying units on stock in (test branches, 2026-12): Dry-Ice is stocked in
-// Piece and bought in KG, 1 KG = 4 Piece.  The product list sends a product's
-// `buy_units`; a stock-in line may be typed in one of them, whole packages
-// only.  The server converts with its own factor (bravepos/stock_units.py) —
-// these helpers only drive the form.
+// Buying units on the stock screens (test branches, 2026-12): Dry-Ice is
+// stocked in Piece and bought in KG, 1 KG = 4 Piece.  The product list sends a
+// product's `buy_units`; a stock in / out line may be typed in one of them,
+// and an adjust / check count too (3 KG on the shelf = 12 Piece) — whole
+// packages only.  The server converts with its own factor
+// (bravepos/stock_units.py) — these helpers only drive the form.
 
 export type BuyUnit = { unit_id: string; unit: string; factor: number };
 
@@ -25,6 +26,18 @@ export function nextUnitId(units: BuyUnit[] | undefined, current?: string): stri
 export function isWholePackages(value: string): boolean {
   const v = String(value ?? "").trim();
   return /^\d+(\.0*)?$/.test(v) && parseFloat(v) >= 1;
+}
+
+/** A whole count of packages, 0 or more — what is on the shelf ("0", "3"). */
+export function isWholeCount(value: string): boolean {
+  return /^\d+(\.0*)?$/.test(String(value ?? "").trim());
+}
+
+/** The id of the buying unit named `name` (a saved line's `entry_unit`),
+ *  or "" when the product has none by that name any more. */
+export function unitIdByName(units: BuyUnit[] | undefined, name?: string | null): string {
+  if (!name || !units) return "";
+  return units.find((u) => u.unit === name)?.unit_id || "";
 }
 
 /** The price typed per one unit, moved to another unit: ฿50 a Piece is ฿200
