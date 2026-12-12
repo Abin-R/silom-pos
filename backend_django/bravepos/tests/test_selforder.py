@@ -471,6 +471,170 @@ class SelfOrderDiscountTests(TestCase):
         self.assertContains(res, '−฿0.25')
 
 
+class SelfOrderAutoFreeItemTests(TestCase):
+    """An "Apply automatically" free item (dry ice) ticked for self-order: the
+    menu adds it by itself for every unit, the customer can't decline it, and
+    it leaves stock with the order — at dry-ice (test) branches only."""
+
+    def setUp(self):
+        make_shop()
+        self.branch = make_branch()
+        self.branch.discount_types_enabled = True
+        self.branch.is_test = True
+        self.branch.save()
+        open_shift(self.branch)
+        self.cake = make_product(self.branch, name='Cake', price='125.00', stock=10)
+        self.latte = make_product(self.branch, name='Latte', price='90.00', stock=10)
+        self.ice = make_product(self.branch, name='Dry-Ice', price='5.00', stock=10)
+        self.auto = DiscountType.objects.create(
+            branch=self.branch, name='Dry ice', kind='free', value=0, free_product=self.ice,
+            free_qty=1, applies_to=DiscountType.APPLIES_PRODUCTS, auto_apply=True,
+            self_order=True)
+        self.auto.products.set([self.cake])
+        self.c = Client()
+
+    def _cart(self, cake=2, **extra):
+        return [{'product_id': str(self.cake.id), 'qty': cake, **extra},
+                {'product_id': str(self.latte.id), 'qty': 1}]
+
+    def _free(self, items):
+        return [it for it in items if it.get('is_free')]
+
+    def test_price_cart_adds_the_free_line_per_unit(self):
+        items, goods = selforder.price_cart(self.branch, self._cart(3))
+        free = self._free(items)
+        self.assertEqual(len(free), 1)
+        self.assertEqual(free[0]['product_id'], str(self.ice.id))
+        self.assertEqual(free[0]['name'], 'Dry-Ice')
+        self.assertEqual(free[0]['qty'], 3)
+        self.assertEqual(free[0]['free_of'], str(self.cake.id))
+        self.assertTrue(free[0]['auto'])
+        # Right after the cake that earns it; not on the bill.
+        self.assertEqual([it['name'] for it in items], ['Cake', 'Dry-Ice', 'Latte'])
+        self.assertEqual(goods, Decimal('465.00'))
+        self.assertEqual(selforder.bill_figures(items), (Decimal('465.0'), Decimal('0.0')))
+
+    def test_the_customer_cannot_pick_or_decline_it(self):
+        # Never offered as a pick; naming it on the line changes nothing.
+        preview = selforder.preview(self.branch, self._cart(2))
+        self.assertEqual(preview['lines'][0]['options'], [])
+        self.assertEqual(preview['lines'][0]['free'],
+                         [{'name': 'Dry-Ice', 'qty': 2, 'stock': 'ok'}])
+        for extra in ({'discount_type_id': str(self.auto.id)}, {'auto_off': [str(self.auto.id)]},
+                      {'is_free': True}):
+            items, _ = selforder.price_cart(self.branch, self._cart(2, **extra))
+            self.assertEqual([(f['name'], f['qty']) for f in self._free(items)],
+                             [('Dry-Ice', 2)], extra)
+            self.assertEqual(items[0]['discount_type_id'], '', extra)
+
+    def test_it_leaves_room_for_a_picked_promotion(self):
+        pct = DiscountType.objects.create(
+            branch=self.branch, name='Cake 10%', kind='percent', value=10,
+            applies_to=DiscountType.APPLIES_PRODUCTS, self_order=True)
+        pct.products.set([self.cake])
+        items, goods = selforder.price_cart(
+            self.branch, self._cart(1, discount_type_id=str(pct.id)))
+        self.assertEqual(items[0]['discount_label'], 'Cake 10%')
+        self.assertEqual([f['name'] for f in self._free(items)], ['Dry-Ice'])
+        self.assertEqual(goods, Decimal('203'))   # 125 − 12.50 + 90 = 202.50, rounded
+
+    def test_paid_order_stocks_it_out_and_keeps_it(self):
+        with StubGateway() as gw:
+            d = selforder.create_draft(self.branch, self._cart(2))
+            selforder.start_payment(d, 'qr', redirect_url='https://x/')
+        self.assertEqual(gw.created_charges[0]['amount'], Decimal('340.00'))
+        # The hold counts the free units: they leave the shelf too.
+        self.assertEqual(selforder.held_quantities(self.branch)[str(self.ice.id)], 2)
+        with StubGateway(paid=True):
+            order = selforder.promote(SelfOrder.objects.get(pk=d.pk))
+        self.assertEqual(order.total, Decimal('340.00'))
+        self.assertEqual(order.discount_amount, Decimal('0'))
+        self.assertFalse(order.items.filter(product_id=self.ice.id).exists())
+        self.ice.refresh_from_db()
+        self.assertEqual(self.ice.stock, 8)
+        self.assertEqual(StockMovement.objects.filter(
+            product=self.ice, type='out', document_no=order.order_number,
+            note__startswith='Free item').count(), 1)
+        self.assertEqual([(f['product_id'], f['name'], f['qty']) for f in order.free_items],
+                         [(str(self.ice.id), 'Dry-Ice', 2)])
+
+    def test_low_stock_never_holds_up_the_order(self):
+        """Out of dry ice, or down to the counter's units: the customer can't
+        decline it, so checkout goes ahead and the shop hands over what it has."""
+        for stock in (0, 2):
+            with self.subTest(stock=stock):
+                Product.objects.filter(pk=self.ice.pk).update(stock=stock, counter_stock=3)
+                line = selforder.preview(self.branch, self._cart(2))['lines'][0]
+                self.assertEqual(line['free'][0]['stock'], 'ok')
+                with StubGateway() as gw:
+                    d = selforder.create_draft(self.branch, self._cart(2))
+                    selforder.start_payment(d, 'qr', redirect_url='https://x/')
+                self.assertEqual(len(gw.created_charges), 1)
+                selforder.cancel_payment(d)
+
+    def test_pay_page_lists_it_as_free(self):
+        draft = selforder.create_draft(self.branch, self._cart(2))
+        res = self.c.get(f'/order/s/{draft.token}/')
+        self.assertContains(res, 'Dry-Ice × 2 <span class="muted">ฟรี · Free</span>')
+
+    def test_not_without_the_self_order_tick(self):
+        self.auto.self_order = False
+        self.auto.save()
+        items, _ = selforder.price_cart(self.branch, self._cart(2))
+        self.assertEqual(self._free(items), [])
+
+    def test_not_outside_the_dry_ice_gate(self):
+        for flags in ({'is_test': False}, {'is_cs': True}):
+            with self.subTest(**flags):
+                Branch.objects.filter(pk=self.branch.pk).update(
+                    **{'is_test': True, 'is_cs': False, **flags})
+                self.branch.refresh_from_db()
+                items, _ = selforder.price_cart(self.branch, self._cart(2))
+                self.assertEqual(self._free(items), [])
+
+    def _slip_rows(self, order):
+        from bravepos import receipt_image
+        rows, totals = [], []
+        item_row = receipt_image._Canvas.item_row
+        grand = receipt_image._Canvas.grand_total_row
+
+        def spy_item(canvas, text, amount):
+            rows.append((text, amount))
+            return item_row(canvas, text, amount)
+
+        def spy_grand(canvas, *args):
+            totals.append(args[0])
+            return grand(canvas, *args)
+
+        with patch.object(receipt_image._Canvas, 'item_row', spy_item), \
+                patch.object(receipt_image._Canvas, 'grand_total_row', spy_grand):
+            png = receipt_image.render_customer_slip(order)
+        self.assertTrue(png.startswith(b'\x89PNG'))
+        # Drawn twice: once to measure, once for real.
+        return rows[:len(rows) // 2], totals[0]
+
+    def _paid_order(self):
+        with StubGateway():
+            d = selforder.create_draft(self.branch, self._cart(2))
+            selforder.start_payment(d, 'qr', redirect_url='https://x/')
+        with StubGateway(paid=True):
+            return selforder.promote(SelfOrder.objects.get(pk=d.pk))
+
+    def test_customer_slip_prints_it_free_after_the_bought_items(self):
+        rows, count = self._slip_rows(self._paid_order())
+        self.assertEqual(rows[-1], ('2    Dry-Ice', 'ฟรี'))
+        self.assertEqual([r[0] for r in rows[:-1]], ['2    Cake', '1    Latte'])
+        self.assertEqual(count, 'จำนวน 3 ชิ้น')
+
+    def test_customer_slip_outside_the_gate_leaves_it_off(self):
+        order = self._paid_order()
+        Branch.objects.filter(pk=self.branch.pk).update(is_test=False)
+        order = Order.objects.get(pk=order.pk)
+        rows, count = self._slip_rows(order)
+        self.assertNotIn('Dry-Ice', ' '.join(r[0] for r in rows))
+        self.assertEqual(count, 'จำนวน 3 ชิ้น')
+
+
 # ─── Branch-level payment credentials ────────────────────────────────────────
 class BranchPaymentConfigTests(TestCase):
     """Every branch owns its payment config; the shop row only seeds new ones."""

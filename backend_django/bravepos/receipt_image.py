@@ -28,7 +28,7 @@ from django.conf import settings as django_settings
 from django.utils import timezone as djtz
 from PIL import Image, ImageDraw, ImageFont
 
-from . import add_ons
+from . import add_ons, dry_ice
 from .models import Settings
 
 ASSETS = Path(__file__).resolve().parent / 'assets' / 'receipt'
@@ -358,11 +358,13 @@ def _paint(canvas: _Canvas, order, items: list[dict], shop) -> int:
     tax_rate = tax_percent / 100
     before_vat = grand_total / (1 + tax_rate) if tax_rate > 0 else grand_total
     vat = grand_total - before_vat
-    items_gross = sum(it['price'] * it['qty'] for it in items)
+    items_gross = sum(it['price'] * it['qty'] for it in items if not it.get('free'))
     gross = float(order.subtotal or 0) or items_gross
     discount = float(order.discount_amount or 0) or max(0, gross - grand_total)
-    # Add-on lines are extras on an item, not items: they do not count.
-    item_count = sum(it['qty'] for it in items if not it.get('add_on'))
+    # Add-on lines are extras on an item, not items, and free items weren't
+    # bought: neither counts.
+    item_count = sum(it['qty'] for it in items
+                     if not it.get('add_on') and not it.get('free'))
 
     if order_type:
         canvas.center(order_type, 22, bold=True, top=6, single_line=True)
@@ -395,7 +397,8 @@ def _paint(canvas: _Canvas, order, items: list[dict], shop) -> int:
 
     canvas.head_row('Qty  รายละเอียด', 'Total')
     for it in items:
-        canvas.item_row(slip_line_text(it), _thb(it['price'] * it['qty']))
+        canvas.item_row(slip_line_text(it),
+                        'ฟรี' if it.get('free') else _thb(it['price'] * it['qty']))
     canvas.dash()
 
     if discount > 0:
@@ -431,6 +434,14 @@ def render_customer_slip(order) -> bytes:
          'add_on': bool(it.parent_id)}
         for it in add_ons.order_lines(order)
     ]
+    # Then the free items (dry ice), "ฟรี" in place of an amount — only where
+    # the branch prints them, as ReceiptImage.tsx does on the till.
+    if order.branch_id and dry_ice.enabled_for(order.branch):
+        items += [
+            {'name': f.get('name') or '', 'qty': int(f.get('qty') or 0), 'price': 0.0,
+             'free': True}
+            for f in (order.free_items or [])
+        ]
     # Measure on a throwaway canvas, then draw for real at the right height.
     height = _paint(_Canvas(Image.new('L', (1, 1), 255)), order, items, shop)
     image = Image.new('L', (WIDTH * SCALE, height), 255)

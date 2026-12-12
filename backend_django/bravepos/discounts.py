@@ -346,12 +346,13 @@ def preset_feed(branch, version=None, self_order=False) -> list:
     # category at the till — a v2 till can't show that picker, so it isn't
     # offered those.  v4 adds "Apply automatically" free items: an older till
     # would offer one in the line's dropdown as an ordinary free item, so it
-    # is left out of every other feed — and of self-order, which never gets
-    # an automatic promotion — and sent only where the dry-ice gate is on.
+    # is left out of every other feed, and sent only where the dry-ice gate is
+    # on.  Self-order (whatever version it asks for) gets them too, when the
+    # promotion is ticked for it: its rules add them, never offer them.
     v4 = version == '4'
     v2 = version in ('2', '3', '4')
     v3 = version in ('3', '4')
-    send_auto = v4 and not self_order and dry_ice.enabled_for(branch)
+    send_auto = (v4 or self_order) and dry_ice.enabled_for(branch)
     # Only promotions running today (shop-local date): outside its start/end
     # dates a promotion simply isn't offered.  Blank dates are open-ended.
     today = timezone.localdate()
@@ -440,6 +441,10 @@ def preset_feed(branch, version=None, self_order=False) -> list:
         }
         if v4:
             row['auto_apply'] = d.auto_apply
+        elif d.auto_apply:
+            # Self-order: only the automatic rows carry the key, so every
+            # other row is exactly what it was.
+            row['auto_apply'] = True
         if v2:
             if d.applies_to == DiscountType.APPLIES_COMBO:
                 row['conditions'] = conditions(d)

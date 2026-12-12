@@ -820,7 +820,8 @@ class PromotionHistoryTests(ComboFormTests):
 
 class AutoApplyFeedTests(TillTestCase):
     """"Apply automatically" free items (dry ice): sent only to a v4 till at a
-    dry-ice branch, never to self-order, never to an older till."""
+    dry-ice branch, never to an older till; to self-order only when ticked for
+    it."""
 
     def setUp(self):
         super().setUp()
@@ -861,11 +862,36 @@ class AutoApplyFeedTests(TillTestCase):
         self.branch.save()
         self.assertNotIn("Dry ice", {d["name"] for d in discounts.preset_feed(self.branch, "4")})
 
-    def test_self_order_never_gets_it(self):
+    def test_self_order_gets_it_only_when_ticked(self):
+        self.assertEqual(discounts.preset_feed(self.branch, "2", self_order=True), [])
         self.auto.self_order = True
         self.auto.save()
         for v in ("2", "3", "4"):
-            self.assertEqual(discounts.preset_feed(self.branch, v, self_order=True), [], v)
+            rows = discounts.preset_feed(self.branch, v, self_order=True)
+            self.assertEqual([r["name"] for r in rows], ["Dry ice"], v)
+            self.assertTrue(rows[0]["auto_apply"], v)
+            self.assertEqual(rows[0]["free_product"]["id"], str(self.ice.id), v)
+
+    def test_self_order_feed_is_unchanged_for_other_rows(self):
+        """Only the automatic row is new: every other self-order row is what
+        it was, with no ``auto_apply`` key."""
+        self.plain.self_order = True
+        self.plain.save()
+        before = discounts.preset_feed(self.branch, "2", self_order=True)
+        self.auto.self_order = True
+        self.auto.save()
+        after = discounts.preset_feed(self.branch, "2", self_order=True)
+        self.assertEqual([r for r in after if r["name"] == "Staff"], before)
+        self.assertNotIn("auto_apply", before[0])
+
+    def test_self_order_outside_the_gate_never_gets_it(self):
+        self.auto.self_order = True
+        self.auto.save()
+        for flags in ({"is_test": False}, {"is_cs": True}):
+            Branch.objects.filter(pk=self.branch.pk).update(**{"is_test": True, "is_cs": False,
+                                                               **flags})
+            self.branch.refresh_from_db()
+            self.assertEqual(discounts.preset_feed(self.branch, "2", self_order=True), [], flags)
 
     def test_free_on_slip(self):
         res = self.client.get("/api/discount-types?v=4", **self.auth).json()
@@ -921,15 +947,20 @@ class AutoApplyFormTests(ComboFormTests):
         self.assertEqual(res.status_code, 302)
         self.assertFalse(DiscountType.objects.get().auto_apply)
 
-    def test_refused_with_a_category_a_combination_or_self_order(self):
+    def test_refused_with_a_category_or_a_combination(self):
         for bad in ({"free_product": f"cat:{self.cookies.id}"},
                     {"applies_to": "combo", "cond_target": [f"p:{self.latte.id}"],
-                     "cond_qty": ["1"]},
-                    {"self_order": "on"}):
+                     "cond_qty": ["1"]}):
             res = self.post_auto(**bad)
             self.assertEqual(res.status_code, 200, bad)
             self.assertContains(res, "Apply automatically", msg_prefix=str(bad))
         self.assertFalse(DiscountType.objects.exists())
+
+    def test_saves_with_the_self_order_tick(self):
+        self.assertEqual(self.post_auto(self_order="on").status_code, 302)
+        dt = DiscountType.objects.get()
+        self.assertTrue(dt.auto_apply)
+        self.assertTrue(dt.self_order)
 
     def test_history_names_the_tick(self):
         self.post_auto(auto_apply="")

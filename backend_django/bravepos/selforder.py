@@ -228,7 +228,9 @@ def discount_presets(branch) -> list[dict]:
 
     Version "2" of the till's feed, which leaves out a free item the cashier
     picks from a category (the website has no picker for it).  "Other", the
-    hand-typed discount, is not a preset and is never in it.
+    hand-typed discount, is not a preset and is never in it.  At a dry-ice
+    branch it also carries the "Apply automatically" free items ticked for
+    self-order: never offered, ``price_cart`` adds them by itself.
     """
     if not branch.discount_types_enabled:
         return []
@@ -250,7 +252,9 @@ def price_cart(branch, raw_items: list[dict], presets: list[dict] | None = None,
 
     A picked discount is kept only if the till's dropdown would have offered it
     for that line, and its amount is computed here (``discount_rules``), never
-    read from the request.  Free items come back as ``is_free`` lines.
+    read from the request.  Free items come back as ``is_free`` lines; an
+    "Apply automatically" one (dry ice) is added with no pick, cannot be
+    declined, and is marked ``auto``.
     """
     if not raw_items:
         raise SelfOrderError('Your cart is empty.')
@@ -329,6 +333,7 @@ def price_cart(branch, raw_items: list[dict], presets: list[dict] | None = None,
                 'discount_logic': l.get('discount_logic') or '',
                 'is_free': True,
                 'free_of': l['free_of'],
+                **({'auto': True} if l.get('auto') else {}),
             })
             continue
         p = products[l['product_id']]
@@ -412,7 +417,8 @@ def preview(branch, raw_items: list[dict]) -> dict:
             'discount_type_id': it['discount_type_id'],
             'discount_label': it['discount_label'],
             'free': [{'name': f['name'], 'qty': f['qty'],
-                      'stock': free_stock.get(f['product_id'], 'ok')}
+                      'stock': ('ok' if f.get('auto')
+                                else free_stock.get(f['product_id'], 'ok'))}
                      for f in items
                      if f.get('is_free') and f['free_of'] == it['product_id']],
             'options': [option(p) for p in
@@ -434,9 +440,12 @@ def free_item_stock(branch, items: list[dict], exclude_pk=None) -> dict[str, str
     ``'ok'``; ``'counter'`` when the shelf is down to the units kept for the
     counter (the customer can still get it there); ``'sold_out'`` when there is
     none at all.  The same product on a paid line of the cart counts too, as it
-    does when the payment holds the stock.
+    does when the payment holds the stock.  An automatic free item (dry ice)
+    is left out: the customer can't decline it, so it never holds up the
+    order — it is handed over from what the shop has, as at the till.
     """
-    free_pids = {it['product_id'] for it in items if it.get('is_free')}
+    free_pids = {it['product_id'] for it in items
+                 if it.get('is_free') and not it.get('auto')}
     if not free_pids:
         return {}
     wanted = _line_quantities(items)
@@ -594,8 +603,12 @@ def _hold_stock(draft: SelfOrder) -> None:
             'This order has timed out. Please go back to the menu and order again.'
         )
 
-    wanted = _line_quantities(draft.items)
-    free_pids = {str(it.get('product_id')) for it in draft.items if it.get('is_free')}
+    # An automatic free item (dry ice) is not checked: the customer can't
+    # decline it, so it must never stop the order.  It still holds its units
+    # (``held_quantities``) and leaves stock when the order is paid.
+    checked = [it for it in draft.items if not it.get('auto')]
+    wanted = _line_quantities(checked)
+    free_pids = {str(it.get('product_id')) for it in checked if it.get('is_free')}
     with transaction.atomic():
         locked = SelfOrder.objects.select_for_update().get(pk=draft.pk)
         if locked.status != 'pending':

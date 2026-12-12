@@ -5280,16 +5280,14 @@ def _apply_discount_form(dt, post, branch):
         dt.max_discount = None
         # The till adds an automatic free item with no cashier there to pick
         # from a category, and on no particular line a combination could
-        # name; self-order never gets one at all.
+        # name.  With "Also offer it on self-order" ticked, self-order adds it
+        # by itself too.
         if dt.auto_apply:
             if dt.free_category is not None:
                 errors.append("“Apply automatically” needs one fixed free product, not a category "
                               "the cashier picks from.")
             if dt.applies_to == DiscountType.APPLIES_COMBO:
                 errors.append("“Apply automatically” can't be used with a combination.")
-            if dt.self_order:
-                errors.append("“Apply automatically” works on the till only — untick “Also offer "
-                              "it on self-order”.")
     else:
         # Only a free item is added automatically; the tick hides with it.
         dt.auto_apply = False

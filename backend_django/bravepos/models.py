@@ -2033,7 +2033,8 @@ class DiscountType(models.Model):
     # qualifying product is in the cart, without taking that line's discount
     # slot — so a shop promotion or a CRM reward can still go on the bill
     # (dry ice with frozen cakes).  Free items with a fixed product only; sent
-    # only to tills at ``dry_ice.enabled_for`` branches.
+    # only to tills at ``dry_ice.enabled_for`` branches.  Ticked for
+    # self-order too, the menu adds it the same way, with no question.
     auto_apply = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
