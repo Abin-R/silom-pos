@@ -62,6 +62,7 @@ import {
   freeProductFor,
   isCombo,
   isFree,
+  isAuto,
   isFreeLine,
   freeQtyFor,
   picksFree,
@@ -4487,7 +4488,7 @@ function CartItemModal({
   const bill = billBeforeDiscounts(cartNow);
   const offered = (presets || []).filter((p) => {
     // Applied by the till on its own (dry ice): never the cashier's pick.
-    if ((p as DiscountPreset & { auto_apply?: boolean }).auto_apply) return false;
+    if (isAuto(p)) return false;
     // Not offered until the bill (before discounts) reaches the minimum.
     if (!meetsPromoMinimum(p, bill)) return false;
     if (isCombo(p)) {
