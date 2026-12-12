@@ -3,7 +3,7 @@ existing frontend already sends and expects."""
 from django.db import transaction
 from rest_framework import serializers
 
-from . import add_ons, images, inventory_history, loyalty
+from . import add_ons, dry_ice, images, inventory_history, loyalty
 from .customers import to_e164
 from .models import (
     Branch, Category, Product, StockMovement, Customer,
@@ -382,9 +382,18 @@ class OrderSerializer(serializers.ModelSerializer):
     # True once the bill is too old to be voided or refunded; the till hides
     # both buttons.  Worked out here because a tablet's clock can be wrong.
     cancel_closed = serializers.SerializerMethodField()
+    # The free items given with the bill (Order.free_items), for the reprint
+    # to print beside the bought ones.  Dry-ice branches only for now: other
+    # tills get [] and print the slip as before.
+    free_items = serializers.SerializerMethodField()
 
     def get_cancel_closed(self, obj):
         return inventory_history.order_is_closed(obj)
+
+    def get_free_items(self, obj):
+        if not obj.branch_id or not dry_ice.enabled_for(obj.branch):
+            return []
+        return obj.free_items or []
 
     def to_representation(self, instance):
         # Each add-on line right under the line it was added to.
@@ -422,7 +431,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'delivery_provider', 'delivery_status',
             'created_at', 'created_time', 'staff',
             'voided_by', 'voided_at', 'cancel_type', 'beam_refund_id', 'beam_refund_error',
-            'cancel_closed',
+            'cancel_closed', 'free_items',
             # Buyer details captured when a full tax invoice is issued for this
             # bill.  Exposed read-only so Transactions can tell which bills
             # already have one and prefill the form on a re-issue; writes go

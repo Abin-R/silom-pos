@@ -26,7 +26,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from . import audit, crm, discounts, gateways, images, loyalty, permissions, sale_windows, selforder
-from . import add_ons, inventory_history, till_devices
+from . import add_ons, dry_ice, inventory_history, till_devices
 from . import payment_types as payment_type_rules
 from .customers import phone_search_digits
 from .orders import create_order_from_items, retake_bill_stock, return_bill_stock
@@ -859,14 +859,20 @@ def discount_types(request):
     Combination and free-item discounts are sent only to a till that asks with
     ``?v=2``.  An older till reads every row as "percent, else baht off", so it
     would offer a free item as ฿0 off and a combination as a one-product
-    discount — leaving them out is what keeps it correct.
+    discount — leaving them out is what keeps it correct.  "Apply
+    automatically" free items go only to ``?v=4`` (see ``preset_feed``).
+
+    ``free_on_slip``: print the bill's free items on the slip — dry-ice
+    branches only, and False with discount types off, like everything else
+    this answers.
     """
     branch = request.session_obj.branch
     if branch is None or not branch.discount_types_enabled:
-        return Response({'enabled': False, 'discount_types': []})
+        return Response({'enabled': False, 'discount_types': [], 'free_on_slip': False})
     return Response({
         'enabled': True,
         'discount_types': discounts.preset_feed(branch, request.query_params.get('v')),
+        'free_on_slip': dry_ice.enabled_for(branch),
     })
 
 

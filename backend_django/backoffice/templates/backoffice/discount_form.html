@@ -347,6 +347,17 @@
           with 1 piece free earn 3. It is not added to the bill —
           only taken out of stock when the bill is paid (shown as “Free item” in stock history).</span>
       </div>
+      {% if auto_apply_allowed %}
+      <div class="field wide" id="autoApplyField">
+        <label class="check">
+          <input type="checkbox" name="auto_apply" {% if dt.auto_apply %}checked{% endif %}>
+          Apply automatically on the till
+        </label>
+        <span class="hint">The till adds the free item by itself for every unit of a qualifying
+          product — no cashier picks it. It still leaves room for one shop promotion on the same
+          line, or a CRM reward on the bill. Needs a fixed free product; till only, not self-order.</span>
+      </div>
+      {% endif %}
     </div>
 
     {% if dt.pk %}
@@ -636,6 +647,8 @@ function enhancePick(sel) {
     value.required = !free;
     show('freeProductField', free);
     show('freeQtyField', free);
+    // Only on the form at dry-ice branches.
+    if ($('autoApplyField')) show('autoApplyField', free);
 
     if (k === 'fixed') {
       hint.textContent = combo ? 'Baht off the combination as a whole.' : 'Baht off each line it is applied to.';

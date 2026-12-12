@@ -16,7 +16,7 @@ from decimal import Decimal
 from django.db.models import Q
 from django.utils import timezone
 
-from . import seatalk
+from . import dry_ice, seatalk
 
 OTHER_LABEL = "Other"
 
@@ -237,7 +237,8 @@ def _cheapest(target, rows, match="all"):
 
 COPIED_FIELDS = ("name", "kind", "value", "applies_to", "free_qty",
                  "start_date", "end_date", "active", "code",
-                 "combo_match", "min_order_amount", "max_discount", "self_order")
+                 "combo_match", "min_order_amount", "max_discount", "self_order",
+                 "auto_apply")
 
 
 def sync_promotion(dt, targets):
@@ -343,9 +344,14 @@ def preset_feed(branch, version=None, self_order=False) -> list:
 
     # v2: combinations and free items.  v3 adds a free item picked from a
     # category at the till — a v2 till can't show that picker, so it isn't
-    # offered those.
-    v2 = version in ('2', '3')
-    v3 = version == '3'
+    # offered those.  v4 adds "Apply automatically" free items: an older till
+    # would offer one in the line's dropdown as an ordinary free item, so it
+    # is left out of every other feed — and of self-order, which never gets
+    # an automatic promotion — and sent only where the dry-ice gate is on.
+    v4 = version == '4'
+    v2 = version in ('2', '3', '4')
+    v3 = version in ('3', '4')
+    send_auto = v4 and not self_order and dry_ice.enabled_for(branch)
     # Only promotions running today (shop-local date): outside its start/end
     # dates a promotion simply isn't offered.  Blank dates are open-ended.
     today = timezone.localdate()
@@ -358,6 +364,8 @@ def preset_feed(branch, version=None, self_order=False) -> list:
     if not v2:
         qs = (qs.exclude(applies_to=DiscountType.APPLIES_COMBO)
                 .exclude(kind=DiscountType.KIND_FREE))
+    if not send_auto:
+        qs = qs.exclude(auto_apply=True)
     rows = list(qs.select_related('free_product', 'free_category')
                   .prefetch_related('products', 'categories', 'conditions__product',
                                     'conditions__category'))
@@ -430,6 +438,8 @@ def preset_feed(branch, version=None, self_order=False) -> list:
             'max_discount': float(d.max_discount) if d.max_discount else None,
             'match': d.combo_match,
         }
+        if v4:
+            row['auto_apply'] = d.auto_apply
         if v2:
             if d.applies_to == DiscountType.APPLIES_COMBO:
                 row['conditions'] = conditions(d)
