@@ -2487,8 +2487,9 @@ class StockDocumentItem(models.Model):
     # "2" of "KG" at "฿200" with "4" pieces per KG.  ``qty`` and ``price``
     # above stay in the product's own unit (8 pcs at ฿50) so every report,
     # export and stock count reads them unchanged.  Blank = typed in the
-    # product's own unit.
-    entry_unit = models.CharField(max_length=64, blank=True, default="")
+    # product's own unit.  Nullable as well as blank: data migrations replayed
+    # on older model states (tests of 0104) insert rows without it.
+    entry_unit = models.CharField(max_length=64, null=True, blank=True, default="")
     entry_qty = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     entry_factor = models.PositiveIntegerField(null=True, blank=True)
     entry_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
