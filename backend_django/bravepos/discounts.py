@@ -4,7 +4,8 @@ With ``Branch.discount_types_enabled`` on, a cashier discounts a line by
 picking a :class:`~bravepos.models.DiscountType` from a dropdown.  The last
 entry, "Other", is the old free ฿/% box, and the till will not apply it
 without a written reason.  When a sale carrying one goes through, the reason
-is posted to a SeaTalk group so someone sees it the same day.
+is posted to a SeaTalk group so someone sees it the same day, with the
+branch's area manager tagged.
 
 Alerts go out once per *order*, not per line, and only after the order is
 saved: a discount on a cart that was never paid for cost nothing.
@@ -33,12 +34,35 @@ def other_discount_lines(order) -> list:
     ]
 
 
+def current_manager(branch):
+    """The branch's area manager today, from the branch register (Branches →
+    a branch → Managers); None if no assignment covers today.  Overlapping
+    assignments: the latest to start, as the Branches list shows it."""
+    from .models import BranchManager
+    if branch is None:
+        return None
+    return (BranchManager.objects.current().filter(branch=branch)
+            .exclude(manager_name="").order_by("-start_date", "-created_at").first())
+
+
+def manager_line(branch) -> str:
+    """"Area manager: @them" — a SeaTalk tag, so they get notified.  A test
+    branch's alert goes to Bot Testing, so there the name is written plainly
+    and nobody is pinged by a test sale."""
+    manager = current_manager(branch)
+    if manager is None:
+        return "Area manager: not set in the branch register"
+    tag = "" if branch.is_test else seatalk.mention_tag(manager.manager_email)
+    return f"Area manager: {tag or manager.manager_name}"
+
+
 def build_alert(order, lines) -> str:
     branch = order.branch.name if order.branch else "—"
     when = timezone.localtime(order.created_at).strftime("%d %b %Y %H:%M")
     out = [
         "BravePOS: Other discount applied at the till",
         f"Branch: {branch}",
+        manager_line(order.branch),
         f"Order: {order.order_number}",
         f"Staff: {order.staff or '—'}",
         f"Time: {when}",

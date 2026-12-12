@@ -14,15 +14,17 @@ SeaTalk is mocked throughout — these tests make no network calls.
 """
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 from unittest import mock
 
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from bravepos import discounts, seatalk
 from bravepos.models import (
-    Branch, BranchSession, Category, DiscountCondition, DiscountType, Order, OrderItem,
+    Branch, BranchManager, BranchSession, Category, DiscountCondition, DiscountType, Order, OrderItem,
     Product, Staff, StockDocument, StockMovement,
 )
 from bravepos.tests.factories import make_branch, make_product, make_shop, open_shift
@@ -150,6 +152,58 @@ class AlertTests(TillTestCase):
         with mock.patch.dict("os.environ", {"SEATALK_DISCOUNT_GROUP_ID": "grp"}):
             self.sell({"discount_label": "Other", "discount_reason": "x"})
         self.assertEqual(send.call_args[0][0], seatalk.BOT_TESTING_GROUP_ID)
+
+    def alert_text(self, **env):
+        with mock.patch.dict("os.environ", {"SEATALK_DISCOUNT_GROUP_ID": "grp", **env}):
+            self.sell({"discount_label": "Other", "discount_reason": "x"})
+        return self.send_mock.call_args[0][1]
+
+    def test_tags_the_branchs_current_area_manager(self, send):
+        self.send_mock = send
+        today = timezone.localdate()
+        BranchManager.objects.create(branch=self.branch, manager_name="Old",
+                                     manager_email="old@x.com", start_date=today - timedelta(days=90),
+                                     end_date=today - timedelta(days=31))
+        BranchManager.objects.create(branch=self.branch, manager_name="Kai",
+                                     manager_email=" Kai@X.com ", start_date=today - timedelta(days=30))
+        BranchManager.objects.create(branch=make_branch(name="Elsewhere"), manager_name="Ploy",
+                                     manager_email="ploy@x.com")
+        text = self.alert_text()
+        self.assertIn('Area manager: <mention-tag target="seatalk://user?email=kai@x.com"/>', text)
+        self.assertNotIn("old@x.com", text)
+        self.assertNotIn("ploy@x.com", text)
+        # Right under the branch, where it is seen first.
+        self.assertEqual(text.splitlines()[2].split(":")[0], "Area manager")
+
+    def test_tags_by_employee_code_when_one_is_set_for_the_email(self, send):
+        self.send_mock = send
+        BranchManager.objects.create(branch=self.branch, manager_name="Kai", manager_email="kai@x.com")
+        text = self.alert_text(SEATALK_MENTION_CODES="other@x.com=111, KAI@x.com = 9235 ")
+        self.assertIn('Area manager: <mention-tag target="seatalk://user?id=9235"/>', text)
+
+    def test_manager_without_email_is_named_not_tagged(self, send):
+        self.send_mock = send
+        BranchManager.objects.create(branch=self.branch, manager_name="Kai")
+        text = self.alert_text()
+        self.assertIn("Area manager: Kai", text)
+        self.assertNotIn("mention-tag", text)
+
+    def test_says_so_when_no_manager_is_set(self, send):
+        self.send_mock = send
+        BranchManager.objects.create(branch=self.branch, manager_name="Gone", manager_email="g@x.com",
+                                     end_date=timezone.localdate() - timedelta(days=1))
+        text = self.alert_text()
+        self.assertIn("Area manager: not set in the branch register", text)
+        self.assertNotIn("mention-tag", text)
+
+    def test_a_test_branch_names_the_manager_without_pinging_them(self, send):
+        self.send_mock = send
+        self.branch.is_test = True
+        self.branch.save()
+        BranchManager.objects.create(branch=self.branch, manager_name="Kai", manager_email="kai@x.com")
+        text = self.alert_text()
+        self.assertIn("Area manager: Kai", text)
+        self.assertNotIn("mention-tag", text)
 
     def test_no_alert_when_branch_switched_off(self, send):
         self.branch.discount_types_enabled = False
