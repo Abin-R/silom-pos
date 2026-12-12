@@ -140,6 +140,10 @@ type CartItem = {
   // Stored on the bill for audit (lib/discountRules): a promotion's free
   // item, and how the promotion applied to this line in words.
   is_free?: boolean;
+  // A free line the till put on by itself (a preset with "Apply
+  // automatically", e.g. dry ice): it uses no line's discount slot, and the
+  // cashier can neither change its quantity nor take it off.
+  auto?: boolean;
   discount_logic?: string;
   // On a line earning a category free item: the product the cashier picked.
   free_pick?: string;
@@ -328,6 +332,9 @@ export default function POS() {
   useEffect(() => {
     presetsRef.current = discountPresets;
   }, [discountPresets]);
+  // Whether the customer slip lists the bill's free items (at ฿0, "ฟรี").
+  // Off unless the discount feed says so, so other branches print as before.
+  const [freeOnSlip, setFreeOnSlip] = useState(false);
   // Every cart change goes through here so combinations and free items are
   // recomputed from what is actually in the cart (lib/discountRules).
   const commitCart = useCallback((fn: (c: CartItem[]) => CartItem[]) => {
@@ -467,14 +474,18 @@ export default function POS() {
       // v=2: this build understands combinations and free items; an older
       // till asks without it and is never sent either.
       // v3: also free items the cashier picks from a category.
-      const res = await apiFetch(`${API}/discount-types?v=3`);
-      if (!res.ok) { setDiscountPresets(null); return; }
+      // v4: also free items the till adds by itself (auto_apply), and
+      // free_on_slip.
+      const res = await apiFetch(`${API}/discount-types?v=4`);
+      if (!res.ok) { setDiscountPresets(null); setFreeOnSlip(false); return; }
       const body = await safeJson<any>(res, null);
       setDiscountPresets(
         body?.enabled && Array.isArray(body.discount_types) ? body.discount_types : null,
       );
+      setFreeOnSlip(body?.free_on_slip === true);
     } catch {
       setDiscountPresets(null);
+      setFreeOnSlip(false);
     }
   }, []);
   // Re-read whenever a line is opened, so a preset added in the backoffice
@@ -590,9 +601,10 @@ export default function POS() {
   const discountAmount = lineDiscountAmount + crmDiscount;
   // One promotion per bill: a shop promotion (any line discount, including a
   // hand-typed one, or a promotion's free item) and a CRM reward never share a
-  // bill. Checked where either is chosen.
+  // bill. Checked where either is chosen. A free item the till adds by itself
+  // (dry ice) is not a promotion the customer chose, so it doesn't count.
   const shopPromotionOn = cart.some(
-    (i) => isFreeLine(i) || (i.discount || 0) > 0 || !!i.discount_type_id,
+    (i) => !i.auto && (isFreeLine(i) || (i.discount || 0) > 0 || !!i.discount_type_id),
   );
   // Rounding lives on the bill, not on the discount. Folding it into the
   // discount changed a typed ฿10.50 into ฿10.00 and would have distorted
@@ -702,16 +714,19 @@ export default function POS() {
   const updateQty = (pid: string, delta: number) => {
     commitCart((c) =>
       c
-        .map((i) => (i.product_id === pid ? { ...i, qty: i.qty + delta } : i))
+        .map((i) => (i.product_id === pid && !i.auto ? { ...i, qty: i.qty + delta } : i))
         .filter((i) => i.qty > 0)
     );
   };
 
   // Removing a free item also takes the free-item discount off the line that
   // earned it — otherwise the next reconcile would put the free line back.
+  // A free line the till added by itself can't be taken off: it follows the
+  // lines that earn it, and reconcile would only put it back.
   const removeItem = (pid: string) =>
     commitCart((c) => {
       const gone = c.find((i) => i.product_id === pid);
+      if (gone?.auto) return c;
       return c
         .filter((i) => i.product_id !== pid)
         .map((i) =>
@@ -773,6 +788,8 @@ export default function POS() {
   // twice. A ref rather than state: both touches in one frame would read the
   // same stale state value and sail past a state-based guard.
   const payingRef = useRef(false);
+  // The free-item prompt at checkout is open (startPayment).
+  const autoPromptRef = useRef(false);
 
   /**
    * Open the payment screen, unless a ticked reward has been left stranded.
@@ -784,7 +801,37 @@ export default function POS() {
    * without a word, so letting this through means the reward is handed across
    * the counter with nothing recording it.
    */
-  const startPayment = (afterClose?: () => void) => {
+  const startPayment = async (afterClose?: () => void) => {
+    // A free item the till added by itself (dry ice) has to go in the bag, and
+    // nobody chose it: say so before payment, every time. Cancel stays in the
+    // cart. First, so the phone's cart sheet is still open on a Cancel.
+    const autoLines = cart.filter((i) => i.auto);
+    if (autoLines.length) {
+      // A second tap while the prompt is up must not raise a second one.
+      if (autoPromptRef.current) return;
+      autoPromptRef.current = true;
+      let proceed = false;
+      try {
+        const lines = autoLines.map((l) => {
+          const earnedBy = cart.find((c) => c.product_id === l.free_of);
+          return tr("pos.auto_free_line", {
+            name: l.name,
+            qty: l.qty,
+            product: earnedBy?.name ?? "",
+            product_qty: earnedBy?.qty ?? 0,
+          });
+        });
+        proceed = await confirmDialog(
+          tr("pos.auto_free_title"),
+          `${lines.join("\n")}\n\n${tr("pos.auto_free_pack")}`,
+          tr("pos.auto_free_proceed"),
+          false,
+        );
+      } finally {
+        autoPromptRef.current = false;
+      }
+      if (!proceed) return;
+    }
     // A free-item reward is not on the bill until the cashier says which
     // product the customer is taking.
     if (loyalty.reward?.kind === "free" && !loyalty.freePick) {
@@ -937,11 +984,24 @@ export default function POS() {
           // the cashier's actually-selected branch.  Override with the
           // active branch so receipts carry the correct location.
           if (activeBranchName) shop.branch = activeBranchName;
-          // A line, then its add-ons indented under it (lib/addOns).
+          // A line, then its add-ons indented under it (lib/addOns). A free
+          // line prints "ฟรี" where its amount would be.
           const slipLines = (c: (typeof cart)[number]) => [
-            { name: c.name, qty: c.qty, price: isFreeLine(c) ? 0 : c.price },
+            {
+              name: c.name,
+              qty: c.qty,
+              price: isFreeLine(c) ? 0 : c.price,
+              ...(isFreeLine(c) ? { free: true } : {}),
+            },
             ...addOnSlipLines(c),
           ];
+          // The bill's free items — promotions' (dry ice included) and a CRM
+          // reward's. On the customer slip only where the feed says
+          // free_on_slip; otherwise it prints exactly as before.
+          const crmFreeSlip = crmFree.map((f) => ({ name: f.name, qty: f.qty, price: 0, free: true }));
+          const freeSlip = freeOnSlip
+            ? [...cart.filter(isFreeLine).flatMap(slipLines), ...crmFreeSlip]
+            : [];
           const receipt = {
             order_number: order.order_number,
             // Server-assigned, per branch per day.  Previously the receipt
@@ -952,7 +1012,7 @@ export default function POS() {
             source: order.receipt_order_type,
             // This branch's RD machine number; blank omits the POS ID line.
             branch_pos_id: order.branch_pos_id || "",
-            items: cart.filter((c) => !isFreeLine(c)).flatMap(slipLines),
+            items: [...cart.filter((c) => !isFreeLine(c)).flatMap(slipLines), ...freeSlip],
             subtotal,
             discount_amount: discountAmount,
             vat_amount: Number(order.vat_amount) || 0,
@@ -967,8 +1027,8 @@ export default function POS() {
           };
           const results = [await printReceipt(cfg, receipt, shop)];
           // High-volume branches get the packer's copy as well, the same as a
-          // self-order.  It lists the free items the customer slip leaves off,
-          // because they still have to go in the bag.
+          // self-order.  It always lists the free items (the customer slip
+          // does only with free_on_slip), because they have to go in the bag.
           if (highVolumeBranch) {
             const packerCfg = await loadPackerPrinterConfig();
             results.push(await printReceipt(
@@ -976,10 +1036,7 @@ export default function POS() {
               {
                 ...receipt,
                 doc_type: "packer" as const,
-                items: [
-                  ...cart.flatMap(slipLines),
-                  ...crmFree.map((f) => ({ name: f.name, qty: f.qty, price: 0 })),
-                ],
+                items: [...cart.flatMap(slipLines), ...crmFreeSlip],
               },
               shop,
             ));
@@ -2764,6 +2821,13 @@ function CartSidebar({
             </TouchableOpacity>
 
             <View style={stacked ? styles.crowControls : styles.crowControlsInline}>
+            {/* A free line the till added by itself follows the lines that
+                earn it: its quantity shows, but there is nothing to press. */}
+            {item.auto ? (
+            <View style={styles.qtyAuto} testID={`qty-auto-${item.product_id}`}>
+              <Money style={[styles.qtyText, styles.qtyTextAuto]}>{item.qty}</Money>
+            </View>
+            ) : (
             <View style={styles.qty}>
               <TouchableOpacity
                 style={styles.qtyBtn}
@@ -2781,6 +2845,7 @@ function CartSidebar({
                 <Ionicons name="add" size={17} color={C.ink2} />
               </TouchableOpacity>
             </View>
+            )}
 
             {stacked && <View style={{ flex: 1 }} />}
 
@@ -2790,6 +2855,10 @@ function CartSidebar({
                 : THB(lineGross(item) - (item.discount || 0))}
             </Money>
 
+            {item.auto ? (
+              // Holds the remove button's column so the totals stay aligned.
+              <View style={styles.crowRm} />
+            ) : (
             <TouchableOpacity
               onPress={() => onRemove(item.product_id)}
               style={styles.crowRm}
@@ -2798,6 +2867,7 @@ function CartSidebar({
             >
               <Ionicons name="close" size={17} color={C.ink3} />
             </TouchableOpacity>
+            )}
             </View>
           </View>
         )}
@@ -4377,9 +4447,15 @@ function CartItemModal({
               <Text style={styles.modalTitle} numberOfLines={1}>
                 {item.name}
               </Text>
+              {/* A free line the till added by itself is read-only: it can't
+                  be taken off, only looked at. */}
+              {item.auto ? (
+                <View style={{ width: 22 }} />
+              ) : (
               <TouchableOpacity onPress={() => onRemove(item.product_id)} testID="item-modal-remove">
                 <Ionicons name="trash-outline" size={22} color={C.danger} />
               </TouchableOpacity>
+              )}
             </View>
             <View style={styles.discReasonWrap}>
               <Text style={styles.itemRowLabel}>
@@ -4389,7 +4465,11 @@ function CartItemModal({
                   product: earnedBy?.name || "",
                 })}
               </Text>
-              <Text style={styles.discOptionDetail}>{tr("pos.discount_free_line_remove")}</Text>
+              <Text style={styles.discOptionDetail} testID={item.auto ? "item-modal-auto-note" : undefined}>
+                {item.auto
+                  ? tr("pos.auto_free_by", { discount: item.discount_label || "" })
+                  : tr("pos.discount_free_line_remove")}
+              </Text>
             </View>
             <TouchableOpacity style={styles.doneBtn} onPress={onClose} testID="item-modal-save">
               <Text style={styles.doneBtnText}>{tr("admin.close")}</Text>
@@ -4406,6 +4486,8 @@ function CartItemModal({
   const cartNow = cart.map((c) => (c.product_id === item.product_id ? { ...c, qty } : c));
   const bill = billBeforeDiscounts(cartNow);
   const offered = (presets || []).filter((p) => {
+    // Applied by the till on its own (dry ice): never the cashier's pick.
+    if ((p as DiscountPreset & { auto_apply?: boolean }).auto_apply) return false;
     // Not offered until the bill (before discounts) reaches the minimum.
     if (!meetsPromoMinimum(p, bill)) return false;
     if (isCombo(p)) {
@@ -5818,6 +5900,10 @@ const styles = StyleSheet.create({
     color: C.ink,
   },
   crowRm: { width: 22, alignItems: "center" },
+  // An automatic free line's quantity: as wide as the −/+ pill (buttons
+  // 32 + 44 + 32, plus its border) so the column lines up, with no buttons.
+  qtyAuto: { width: 110, alignItems: "center" },
+  qtyTextAuto: { borderLeftWidth: 0, borderRightWidth: 0 },
 
   totals: {
     paddingHorizontal: 24,

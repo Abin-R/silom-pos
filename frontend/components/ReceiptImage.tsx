@@ -201,16 +201,17 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
   // (gross item subtotal − net total) if the caller forgot to pass
   // discount_amount.  This keeps old call sites working.
   const itemsGross = order.items.reduce(
-    (sum, it) => sum + (Number(it.price) || 0) * (Number(it.qty) || 0),
+    (sum, it) => (it.free ? sum : sum + (Number(it.price) || 0) * (Number(it.qty) || 0)),
     0,
   );
   const grossSubtotal = Number(order.subtotal) || itemsGross;
   const discountAmount =
     Number(order.discount_amount) || Math.max(0, grossSubtotal - grandTotal);
   const hasDiscount = discountAmount > 0;
-  // Add-ons are extras on an item, not items.
+  // Add-ons are extras on an item, not items; free items weren't bought, so
+  // "จำนวน N ชิ้น" counts what the customer paid for.
   const itemCount = order.items.reduce(
-    (sum, it) => sum + (it.addon ? 0 : Number(it.qty) || 0),
+    (sum, it) => sum + (it.addon || it.free ? 0 : Number(it.qty) || 0),
     0,
   );
   const paid = Number(order.paid_amount ?? order.total) || 0;
@@ -417,7 +418,9 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
         return (
           <View key={i} style={s.row}>
             <Text style={[s.line, s.itemName]}>{slipLineText(it)}</Text>
-            <Text style={[s.line, s.amount]} numberOfLines={1}>{thb(lineTotal)}</Text>
+            <Text style={[s.line, s.amount]} numberOfLines={1}>
+              {it.free ? lbl("ฟรี", "Free") : thb(lineTotal)}
+            </Text>
           </View>
         );
       })}
