@@ -5,12 +5,42 @@ the product here on the server, never taken from the request.
 """
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+CENT = Decimal('0.01')
 
 
 class StockUnitError(ValueError):
     """A buying-unit entry that cannot be taken (unknown unit, not a whole
     number of packages).  ``str()`` is shown to staff."""
+
+
+def _as_decimal(value):
+    if value is None or value == '':
+        return None
+    if isinstance(value, Decimal):
+        return value
+    try:
+        out = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        raise StockUnitError(f'"{value}" is not a number')
+    if not out.is_finite():
+        raise StockUnitError(f'"{value}" is not a number')
+    return out
+
+
+def _rows(product):
+    """The product's buying-unit rows (uses the prefetch cache when there)."""
+    return list(product.stock_units.all())
+
+
+def _unit_label(unit_id):
+    from .models import Unit
+    try:
+        unit = Unit.objects.filter(pk=unit_id).first()
+    except Exception:  # not a UUID — the query is never run
+        unit = None
+    return unit.name if unit is not None else 'That unit'
 
 
 def to_base(product, unit_id, entry_qty, entry_price=None):
@@ -19,4 +49,86 @@ def to_base(product, unit_id, entry_qty, entry_price=None):
     per own unit for the document line, and ``snapshot`` — the
     ``StockDocumentItem.entry_*`` fields.  ``unit_id`` falsy = typed in the
     product's own unit: ``(entry_qty, entry_price, {})`` unchanged."""
-    raise NotImplementedError  # filled in by the stock-units work
+    if not unit_id:
+        return entry_qty, entry_price, {}
+    want = str(unit_id).strip()
+    row = next((r for r in _rows(product) if str(r.unit_id) == want), None)
+    if row is None:
+        raise StockUnitError(f'{_unit_label(want)} is not a buying unit of {product.name}')
+    unit_name = row.unit.name
+    qty = _as_decimal(entry_qty)
+    if qty is None or qty < 1 or qty != qty.to_integral_value():
+        raise StockUnitError(f'Enter whole {unit_name} packages (1, 2, 3)')
+    qty = int(qty)
+    price = _as_decimal(entry_price)
+    own_price = None
+    if price is not None:
+        own_price = (price / row.factor).quantize(CENT, rounding=ROUND_HALF_UP)
+    snapshot = {
+        'entry_unit': unit_name,
+        'entry_qty': Decimal(qty),
+        'entry_factor': row.factor,
+        'entry_price': price,
+    }
+    return qty * row.factor, own_price, snapshot
+
+
+def buy_units(product):
+    """``[{unit_id, unit, factor}]`` — what a stock-in form offers besides the
+    product's own unit, smallest package first."""
+    return [
+        {'unit_id': str(r.unit_id), 'unit': r.unit.name, 'factor': r.factor}
+        for r in sorted(_rows(product), key=lambda r: (r.factor, r.unit.name))
+    ]
+
+
+def _fmt(value):
+    d = Decimal(str(value))
+    if d == d.to_integral_value():
+        return str(int(d))
+    return f'{d.normalize():f}'
+
+
+def entry_text(entry_unit, entry_qty, qty, own_unit=''):
+    """``"2 KG (= 8 Piece)"`` for a line entered in a buying unit; ``""`` for
+    a line typed in the product's own unit (no ``entry_unit``)."""
+    if not entry_unit:
+        return ''
+    own = f' {own_unit}' if own_unit else ''
+    return f'{_fmt(entry_qty or 0)} {entry_unit} (= {_fmt(qty or 0)}{own})'
+
+
+def item_entry_text(item):
+    """``entry_text`` for a ``StockDocumentItem``, naming the product's
+    current own unit."""
+    if not item.entry_unit:
+        return ''
+    product = item.product if item.product_id else None
+    unit = product.unit.name if product is not None and product.unit_id else ''
+    return entry_text(item.entry_unit, item.entry_qty, item.qty, unit)
+
+
+def replace(product, pairs):
+    """Make ``product``'s buying units exactly ``pairs`` — ``[(unit, factor)]``,
+    already validated.  Row by row rather than delete-and-recreate, so the
+    audit log shows what actually changed.  Returns True if anything did."""
+    from .models import ProductStockUnit
+    want = {}
+    for unit, factor in pairs:
+        want[unit.pk] = (unit, int(factor))
+    changed = False
+    for row in list(ProductStockUnit.objects.filter(product=product)):
+        hit = want.pop(row.unit_id, None)
+        if hit is None:
+            row.delete()
+            changed = True
+        elif row.factor != hit[1]:
+            row.factor = hit[1]
+            row.save(update_fields=['factor', 'updated_at'])
+            changed = True
+    for unit, factor in want.values():
+        ProductStockUnit.objects.create(product=product, unit=unit, factor=factor)
+        changed = True
+    if changed and hasattr(product, '_prefetched_objects_cache'):
+        product._prefetched_objects_cache.pop('stock_units', None)
+    return changed

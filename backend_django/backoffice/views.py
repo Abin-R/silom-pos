@@ -73,6 +73,7 @@ from bravepos import (
 )
 from bravepos import branch_sync as sync_sections
 from bravepos import payment_types as payment_type_rules
+from bravepos import dry_ice, stock_units
 from bravepos.gateways import BEAM_APP_METHODS, seed_branch_payment
 from bravepos.production_policy import lock_settings, update_cutoff
 from bravepos.staff_provisioning import DEFAULT_ADMIN_PIN, DEFAULT_CASHIER_PIN
@@ -2711,6 +2712,9 @@ def _stock_document(request, kind, doc_id, editing=False):
         .annotate(image_len=Length("product__image_url") + Length("product__image_base64"))
         .order_by("id")
     )
+    for it in items:
+        # "2 KG (= 8 Piece)" for a line received in a buying unit.
+        it.entry_text = stock_units.item_entry_text(it)
     return render(request, "backoffice/stock_document.html", {
         "active": conf["active"],
         "kind": kind,
@@ -2785,19 +2789,33 @@ def _stock_out_reasons(branch):
     return list(StockOutReason.objects.filter(branch=branch, active=True))
 
 
-def _stock_lines_post(request, branch):
+def _stock_lines_post(request, branch, buy_units=False):
     """The posted product lines of a stock in / out form.
 
     Lines arrive as parallel ``product_id`` / ``qty`` / ``price`` lists, one
     triple per table row.  Quantities are whole numbers because on-hand is.
     Returns ``(lines, error)``, lines as ``[(product, qty, price, discount)]``.
+
+    ``buy_units`` (stock in at a ``dry_ice.enabled_for`` branch only): a
+    parallel ``unit`` list too — "" for the product's own unit, else the id of
+    one of its buying units.  Such a line's quantity and price are per that
+    unit; it comes back converted to the own unit (`stock_units.to_base`) with
+    a fifth element, the ``entry_*`` snapshot for the document line.
     """
-    products = {str(p.id): p for p in Product.objects.filter(
-        branch=branch, id__in=request.POST.getlist("product_id"))}
+    pids = request.POST.getlist("product_id")
+    rows = Product.objects.filter(branch=branch, id__in=pids)
+    if buy_units:
+        rows = rows.prefetch_related("stock_units__unit")
+    products = {str(p.id): p for p in rows}
+    units = request.POST.getlist("unit") if buy_units else []
+    if units and len(units) != len(pids):
+        return None, "The form's units did not match its lines — reload the page and try again."
+    units = units or [""] * len(pids)
     lines, seen = [], set()
-    for pid, raw_qty, raw_price in zip(request.POST.getlist("product_id"),
-                                       request.POST.getlist("qty"),
-                                       request.POST.getlist("price")):
+    for pid, raw_qty, raw_price, unit_id in zip(pids,
+                                                request.POST.getlist("qty"),
+                                                request.POST.getlist("price"),
+                                                units):
         p = products.get(pid)
         if p is None or pid in seen:
             continue
@@ -2807,11 +2825,22 @@ def _stock_lines_post(request, branch):
             price = Decimal(str(raw_price).strip() or "0")
         except InvalidOperation:
             return None, "Quantities and prices must be numbers."
-        if qty <= 0 or qty != qty.to_integral_value():
+        if not qty.is_finite() or not price.is_finite():
+            return None, "Quantities and prices must be numbers."
+        entry = None
+        if (unit_id or "").strip():
+            try:
+                own_qty, own_price, entry = stock_units.to_base(p, unit_id, qty, price)
+            except stock_units.StockUnitError as exc:
+                return None, f"{p.name}: {exc}"
+        elif qty <= 0 or qty != qty.to_integral_value():
             return None, f"{p.name}: quantity must be a whole number above 0."
         if price < 0:
             return None, f"{p.name}: price can't be negative."
-        lines.append((p, qty, price, Decimal(0)))
+        if entry is not None:
+            lines.append((p, Decimal(own_qty), own_price, Decimal(0), entry))
+        else:
+            lines.append((p, qty, price, Decimal(0)))
     if not lines:
         return None, "Add at least one product."
     return lines, None
@@ -2848,7 +2877,7 @@ def _repeat_of_recent_stock_doc(branch, doc_type, arrived, created_by, header, l
     lock_branch_stock_documents(branch)
     return find_duplicate_stock_document(
         branch, doc_type, arrived, created_by, header,
-        [(p.id, p.name, qty) for p, qty, _price, _discount in lines],
+        [(line[0].id, line[0].name, line[1]) for line in lines],
     )
 
 
@@ -2929,14 +2958,27 @@ def stock_out_new(request):
     })
 
 
-def _stock_pickable_with_cost(branch):
-    """The Add Product list, each with its cost — where the price column starts."""
+def _stock_pickable_with_cost(branch, buy_units=False):
+    """The Add Product list, each with its cost — where the price column starts.
+
+    ``buy_units`` (stock in at a ``dry_ice.enabled_for`` branch): each also
+    carries its own ``unit`` name and its ``buy_units``
+    (`stock_units.buy_units`), for the line's unit picker."""
     pickable = _check_stock_pickable(branch)
     if pickable:
         costs = {str(pid): cost for pid, cost in Product.objects
                  .filter(id__in=[p["id"] for p in pickable]).values_list("id", "cost")}
         for p in pickable:
             p["cost"] = str(costs.get(p["id"]) or 0)
+    if pickable and buy_units:
+        rows = {str(r.id): r for r in Product.objects
+                .filter(id__in=[p["id"] for p in pickable])
+                .select_related("unit").only("id", "unit__name")
+                .prefetch_related("stock_units__unit")}
+        for p in pickable:
+            row = rows.get(p["id"])
+            p["unit"] = row.unit.name if row is not None and row.unit_id else ""
+            p["buy_units"] = stock_units.buy_units(row) if row is not None else []
     return pickable
 
 
@@ -2974,7 +3016,8 @@ def stock_in_new(request):
         if not StockInReason.objects.filter(branch=branch, active=True, name=reason).exists():
             error = "Choose a type."
         else:
-            lines, error = _stock_lines_post(request, branch)
+            lines, error = _stock_lines_post(
+                request, branch, buy_units=dry_ice.enabled_for(branch))
         if error is None:
             header = {
                 "reason": reason,
@@ -3004,12 +3047,13 @@ def stock_in_new(request):
         "reasons": StockInReason.objects.filter(branch=branch, active=True) if branch else [],
         "posted": request.POST if error else None,
         "posted_lines": [
-            {"id": pid, "qty": q, "price": pr} for pid, q, pr in zip(
+            {"id": pid, "qty": q, "price": pr, "unit": u} for pid, q, pr, u in zip(
                 request.POST.getlist("product_id"), request.POST.getlist("qty"),
-                request.POST.getlist("price"))
+                request.POST.getlist("price"),
+                request.POST.getlist("unit") or [""] * len(request.POST.getlist("product_id")))
         ] if error else [],
         "error": error,
-        "pickable": _stock_pickable_with_cost(branch),
+        "pickable": _stock_pickable_with_cost(branch, buy_units=dry_ice.enabled_for(branch)),
         "importable": _stock_in_importable(branch),
         "back_url": reverse("backoffice:stock_in"),
         "hide_dates": True,
@@ -3793,6 +3837,84 @@ def _apply_product_form(product, post, branch, errors):
     return product
 
 
+def _buy_unit_rows(product):
+    """The Buying units block's rows for a saved product, as strings."""
+    if product.pk is None or product._state.adding:
+        return []
+    return [{"unit_id": str(r.unit_id), "factor": str(r.factor)}
+            for r in product.stock_units.select_related("unit").order_by("factor")]
+
+
+def _buy_unit_choices(units, rows):
+    """The Buying units dropdown: the form's units, plus any unit a row
+    already uses that is no longer on that list (made inactive since)."""
+    have = {str(u.pk) for u in units}
+    extra = [r["unit_id"] for r in rows
+             if r["unit_id"] not in have and _uuid_or_none(r["unit_id"])]
+    out = [{"id": str(u.pk), "name": u.name} for u in units]
+    out += [{"id": str(u.pk), "name": u.name} for u in Unit.objects.filter(pk__in=extra)]
+    return out
+
+
+def _buy_units_from_post(post, product, branch, errors):
+    """The Buying units block, as ``(rows, pairs)`` — or ``(rows, None)`` when
+    the form did not send it (a branch without buying units, or any other
+    form), which leaves the product's rows alone.
+
+    Posted as parallel ``buy_unit`` / ``buy_factor`` lists; a row with both
+    left empty is dropped.  ``rows`` is what was typed, for a refused save;
+    ``pairs`` is ``[(Unit, factor)]`` for `stock_units.replace`.  Checked
+    after `_apply_product_form`, so ``product.unit_id`` is the unit picked on
+    this same form.
+    """
+    if not post.get("buy_units_posted") or not dry_ice.enabled_for(branch):
+        return [], None
+    ids = post.getlist("buy_unit")
+    factors = post.getlist("buy_factor")
+    rows = []
+    for i in range(max(len(ids), len(factors))):
+        uid = (ids[i] if i < len(ids) else "").strip()
+        raw = (factors[i] if i < len(factors) else "").strip()
+        if uid or raw:
+            rows.append({"unit_id": uid, "factor": raw})
+    if not rows:
+        return rows, []
+    known = {
+        str(u.pk): u for u in Unit.objects.filter(
+            Q(branch=branch) | Q(branch__isnull=True),
+            pk__in=[r["unit_id"] for r in rows if _uuid_or_none(r["unit_id"])])
+    }
+    own = str(product.unit_id) if product.unit_id else ""
+    if not own:
+        errors.append("Choose the product's own unit before adding buying units — "
+                      "a buying unit is counted in it.")
+    pairs, seen, bad = [], set(), False
+    for r in rows:
+        unit = known.get(r["unit_id"])
+        if unit is None:
+            errors.append("Choose a unit for every buying unit row.")
+            bad = True
+            continue
+        try:
+            factor = int(r["factor"])
+        except ValueError:
+            factor = 0
+        if factor < 2 or factor > _PRODUCT_INT_MAX:
+            errors.append(f"1 {unit.name} must hold a whole number of 2 or more "
+                          f"of the product's unit.")
+            bad = True
+        if own and str(unit.pk) == own:
+            errors.append(f"{unit.name} is the product's own unit — it can't also "
+                          f"be a buying unit.")
+            bad = True
+        if unit.pk in seen:
+            errors.append(f"{unit.name} is listed twice under buying units.")
+            bad = True
+        seen.add(unit.pk)
+        pairs.append((unit, factor))
+    return rows, (None if bad or not own else pairs)
+
+
 def _sale_windows_from_post(post, errors):
     """The form's launch/discontinue rows, as ``(rows, windows)``.
 
@@ -4051,10 +4173,16 @@ def product_detail(request, product_id):
     previous_name = product.name
 
     window_rows = _sale_window_rows(product)
+    buy_rows = (_buy_unit_rows(product)
+                if dry_ice.enabled_for(product.branch or branch) else [])
+    buy_pairs = None
     if request.method == "POST":
         _apply_product_form(product, request.POST, product.branch or branch,
                             form_errors)
         window_rows, windows = _sale_windows_from_post(request.POST, form_errors)
+        if request.POST.get("buy_units_posted"):
+            buy_rows, buy_pairs = _buy_units_from_post(
+                request.POST, product, product.branch or branch, form_errors)
         form_errors += product_errors(product)
         name_holder = product_name_holder(product)
         if not form_errors and name_holder is None:
@@ -4067,6 +4195,8 @@ def product_detail(request, product_id):
                     # stop matching this one.
                     renamed = catalog.fanout_rename(product, previous_name)
                     sale_windows.replace(product, windows)
+                    if buy_pairs is not None:
+                        stock_units.replace(product, buy_pairs)
                     add_ons.save_product_tab(product, request.POST)
                     fanout = (
                         catalog.fanout_product(product, previous_name=previous_name)
@@ -4094,6 +4224,10 @@ def product_detail(request, product_id):
         "units": _product_form_units(product.branch or branch),
         "mode": "edit",
         "window_rows": window_rows,
+        "buy_units_on": dry_ice.enabled_for(product.branch or branch),
+        "buy_rows": buy_rows,
+        "buy_unit_choices": _buy_unit_choices(
+            _product_form_units(product.branch or branch), buy_rows),
         "addon_tab": _product_addon_tab(product, product.branch or branch, request),
         "channel_tab": _product_channel_tab(product),
         "schedule": sale_windows.status(product.sale_windows.all()),
@@ -4206,10 +4340,11 @@ def product_new(request):
     # away; the rest get it under Removed.  See `_on_sale_choice`.
     on_sale, on_sale_at = _on_sale_choice(request.POST)
 
-    window_rows = []
+    window_rows, buy_rows, buy_pairs = [], [], None
     if request.method == "POST":
         _apply_product_form(product, request.POST, branch, form_errors)
         window_rows, windows = _sale_windows_from_post(request.POST, form_errors)
+        buy_rows, buy_pairs = _buy_units_from_post(request.POST, product, branch, form_errors)
         form_errors += product_errors(product)
         name_holder = product_name_holder(product)
         if not form_errors and name_holder is None:
@@ -4217,6 +4352,8 @@ def product_new(request):
                 with transaction.atomic():
                     product.save()
                     sale_windows.replace(product, windows)
+                    if buy_pairs:
+                        stock_units.replace(product, buy_pairs)
                     add_ons.save_product_tab(product, request.POST)
                     change = sale_windows.apply(product)
                     fanout = catalog.fanout_new_product(
@@ -4239,6 +4376,9 @@ def product_new(request):
         "units": _product_form_units(branch),
         "mode": "new",
         "window_rows": window_rows,
+        "buy_units_on": dry_ice.enabled_for(branch),
+        "buy_rows": buy_rows,
+        "buy_unit_choices": _buy_unit_choices(_product_form_units(branch), buy_rows),
         "addon_tab": _product_addon_tab(product, branch, request),
         "form_errors": form_errors,
         "name_holder": name_holder,
@@ -7345,7 +7485,7 @@ def change_password(request):
 
 # ─── Audit log ──────────────────────────────────────────────────────────
 AUDIT_MODEL_CHOICES = [
-    "Staff", "Branch", "Settings", "Product", "Category", "Unit",
+    "Staff", "Branch", "Settings", "Product", "ProductStockUnit", "Category", "Unit",
     "DrawerCategory", "StockOutReason", "StockInReason", "Order", "OrderItem", "SelfOrder",
     "StockDocument", "StockDocumentItem", "StockMovement", "Shift",
     "ShiftMovement", "Customer", "DiscountType", "CsOrder", "Driver",

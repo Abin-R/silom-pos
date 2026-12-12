@@ -202,6 +202,48 @@
           </div>
 
           {% comment %}
+            Buying units — test branches only (bravepos.dry_ice).  A unit the
+            product is bought in and how many of its own unit one holds:
+            Dry-Ice is counted in Piece and bought in KG, 1 KG = 4 Piece.  Stock
+            in offers these beside the product's own unit; stock itself stays
+            in the own unit.  Posted as parallel buy_unit / buy_factor lists;
+            buy_units_posted says the block was on the page, so a form without
+            it never clears them.  See bravepos.stock_units.
+          {% endcomment %}
+          {% if buy_units_on %}
+          <div class="field wide">
+            <input type="hidden" name="buy_units_posted" value="1">
+            <label>Buying units</label>
+            <div id="buyRows" style="display:flex;flex-direction:column;gap:8px">
+              {% for r in buy_rows %}
+              <div class="buy-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <span style="color:var(--mut)">1</span>
+                <select name="buy_unit" aria-label="Buying unit" style="min-width:120px">
+                  <option value="">Unit…</option>
+                  {% for u in buy_unit_choices %}
+                  <option value="{{ u.id }}" {% if r.unit_id == u.id %}selected{% endif %}>{{ u.name }}</option>
+                  {% endfor %}
+                </select>
+                <span style="color:var(--mut)">=</span>
+                <input type="number" name="buy_factor" min="2" step="1" value="{{ r.factor }}"
+                       aria-label="How many of the product's unit" style="width:90px">
+                <span class="buy-own" style="color:var(--mut)"></span>
+                <button type="button" class="btn btn-sm buy-del" title="Remove this buying unit">✕</button>
+              </div>
+              {% endfor %}
+            </div>
+            <div><button type="button" class="btn btn-sm" id="addBuyBtn" style="margin-top:4px">
+              <svg><use href="#i-plus"/></svg> Add buying unit</button></div>
+            <span class="hint">Units this product is bought in, for Stock in: e.g. 1 KG = 4 Piece, so
+              receiving 2 KG adds 8 to stock. Stock is always kept in the product's own unit, which
+              must be set. Whole packages only (1, 2, 3).</span>
+            <select id="buyUnitChoices" hidden aria-hidden="true" tabindex="-1" disabled>
+              {% for u in buy_unit_choices %}<option value="{{ u.id }}">{{ u.name }}</option>{% endfor %}
+            </select>
+          </div>
+          {% endif %}
+
+          {% comment %}
             Sale dates — optional, and as many periods as needed (1–15 Jan,
             then 25–30 Jan). Outside every period the product is off sale:
             it moves to Removed, and comes back by itself on its next launch
@@ -554,6 +596,58 @@
 
 {% block extra_scripts %}
 <script>
+  // Buying units (test branches): add / remove rows, and name the product's
+  // own unit beside each factor ("= 4 × Piece").
+  (function () {
+    const rows = document.getElementById('buyRows');
+    const add = document.getElementById('addBuyBtn');
+    const own = document.getElementById('f-unit');
+    if (!rows || !add) return;
+    function ownName() {
+      const opt = own && own.selectedOptions[0];
+      return opt && opt.value && opt.value !== '__new__' ? '× ' + opt.textContent.trim()
+        : '× (set the product\'s unit first)';
+    }
+    function label() {
+      rows.querySelectorAll('.buy-own').forEach(function (s) { s.textContent = ownName(); });
+    }
+    function options(sel) {
+      const seen = {};
+      sel.querySelectorAll('option').forEach(function (o) { seen[o.value] = true; });
+      // Units added with "Add new unit…" since the page loaded, too.
+      const src = [].slice.call(document.getElementById('buyUnitChoices').options)
+        .concat(own ? [].slice.call(own.options) : []);
+      src.forEach(function (o) {
+        if (!o.value || o.value === '__new__' || seen[o.value]) return;
+        seen[o.value] = true;
+        const opt = document.createElement('option');
+        opt.value = o.value; opt.textContent = o.textContent;
+        sel.appendChild(opt);
+      });
+    }
+    add.addEventListener('click', function () {
+      const row = document.createElement('div');
+      row.className = 'buy-row';
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+      row.innerHTML = '<span style="color:var(--mut)">1</span>'
+        + '<select name="buy_unit" aria-label="Buying unit" style="min-width:120px"><option value="">Unit…</option></select>'
+        + '<span style="color:var(--mut)">=</span>'
+        + '<input type="number" name="buy_factor" min="2" step="1" aria-label="How many of the product\'s unit" style="width:90px">'
+        + '<span class="buy-own" style="color:var(--mut)"></span>'
+        + '<button type="button" class="btn btn-sm buy-del" title="Remove this buying unit">✕</button>';
+      options(row.querySelector('select'));
+      rows.appendChild(row);
+      label();
+      row.querySelector('select').focus();
+    });
+    rows.addEventListener('click', function (e) {
+      const del = e.target.closest('.buy-del');
+      if (del) del.closest('.buy-row').remove();
+    });
+    if (own) own.addEventListener('change', label);
+    label();
+  })();
+
   // Sale dates: add another launch → discontinue row, or drop one. The last
   // row is emptied rather than removed, so there is always one to type into.
   (function () {

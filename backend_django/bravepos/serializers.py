@@ -3,7 +3,7 @@ existing frontend already sends and expects."""
 from django.db import transaction
 from rest_framework import serializers
 
-from . import add_ons, images, inventory_history, loyalty
+from . import add_ons, dry_ice, images, inventory_history, loyalty, stock_units
 from .customers import to_e164
 from .models import (
     Branch, Category, Product, StockMovement, Customer,
@@ -105,6 +105,11 @@ class CategorySerializer(serializers.ModelSerializer):
 class ProductSerializer(serializers.ModelSerializer):
     id = serializers.UUIDField(read_only=False, required=False)
     category_id = serializers.UUIDField(required=False, allow_null=True)
+    # Read-only, for the till's stock in: the product's own unit, and the
+    # units it is bought in (``stock_units.buy_units``) — ``[]`` unless its
+    # branch has buying units (``dry_ice.enabled_for``).
+    unit_name = serializers.SerializerMethodField()
+    buy_units = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -114,7 +119,19 @@ class ProductSerializer(serializers.ModelSerializer):
             'image_url', 'image_base64',
             'is_favorite', 'tax_type',
             'active', 'sort_order',
+            'unit_name', 'buy_units',
         ]
+
+    def get_unit_name(self, obj):
+        return obj.unit.name if obj.unit_id else ''
+
+    def get_buy_units(self, obj):
+        # ProductViewSet decides once for the whole list (its branch); a
+        # caller that does not ask per product.
+        enabled = self.context.get('buy_units_enabled')
+        if enabled is None:
+            enabled = dry_ice.enabled_for(obj.branch) if obj.branch_id else False
+        return stock_units.buy_units(obj) if enabled else []
 
     # Both image fields are unbounded TextFields holding base64 ``data:`` URIs.
     # The app resizes before sending, but that is the *client's* promise —
@@ -503,8 +520,9 @@ class StockDocumentItemSerializer(serializers.ModelSerializer):
             'id', 'product_id', 'barcode', 'product_name',
             'qty', 'price', 'discount', 'total',
             'before_qty', 'reconcile_qty',
+            'entry_unit', 'entry_qty', 'entry_factor', 'entry_price',
         ]
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'entry_unit', 'entry_qty', 'entry_factor', 'entry_price']
 
 
 class StockDocumentSerializer(serializers.ModelSerializer):

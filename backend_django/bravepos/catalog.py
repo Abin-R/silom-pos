@@ -41,7 +41,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from . import sale_windows
+from . import dry_ice, sale_windows, stock_units
 from .models import Branch, Category, ParentCategory, Product, StockMovement, Unit
 
 # Copied verbatim from source to target.  Everything absent from this list is
@@ -128,7 +128,8 @@ def source_catalogue(branch):
     cats = list(branch.categories.select_related("parent_category"))
     prods = list(
         branch.products.filter(active=True)
-        .select_related("category", "unit").prefetch_related("sale_windows")
+        .select_related("category", "unit")
+        .prefetch_related("sale_windows", "stock_units__unit")
     )
     return cats, prods
 
@@ -199,7 +200,7 @@ class TargetProducts:
         self.branch = branch
         self.rows = list(
             branch.products.select_related("category", "unit")
-            .prefetch_related("sale_windows")
+            .prefetch_related("sale_windows", "stock_units__unit")
         )
 
     def find(self, names=(), on_sale_only=False):
@@ -314,6 +315,40 @@ def unit_for(target, unit):
     return dest
 
 
+# ── Buying units (dry-ice, test branches only) ──────────────────────────────
+def _buy_units_travel(product, target):
+    """Buying units (``ProductStockUnit``) go along only between branches that
+    use them (``dry_ice.enabled_for``); anywhere else a copy's rows are left
+    exactly as they are."""
+    return dry_ice.enabled_for(product.branch) and dry_ice.enabled_for(target)
+
+
+def _buy_unit_pairs(product):
+    return sorted(((r.unit.name or "").strip().lower(), r.factor)
+                  for r in product.stock_units.all())
+
+
+def _buy_unit_label(product):
+    return ", ".join(f"{r.unit.name} ×{r.factor}" for r in sorted(
+        product.stock_units.all(), key=lambda r: (r.factor, r.unit.name)))
+
+
+def copy_buy_units(target, product, dest):
+    """Give ``dest`` (``target``'s copy) ``product``'s buying units, each unit
+    resolved under ``target`` the way the product's own unit is
+    (`unit_for`).  One that would be the copy's own unit is left out."""
+    if not _buy_units_travel(product, target):
+        return False
+    pairs, seen = [], set()
+    for row in product.stock_units.all():
+        unit = unit_for(target, row.unit)
+        if unit is None or unit.pk == dest.unit_id or unit.pk in seen:
+            continue
+        seen.add(unit.pk)
+        pairs.append((unit, row.factor))
+    return stock_units.replace(dest, pairs)
+
+
 def _copy_movement(product, type_, qty, was=None):
     """The stock a catalogue copy set, on record.  A copy that moves stock
     without a movement leaves a change nothing else can see."""
@@ -338,6 +373,7 @@ def upsert_product(target, prod, category, *, update_existing, copy_stock=False)
         dest.save()
         if dest.stock:
             _copy_movement(dest, "in" if dest.stock > 0 else "adjust", dest.stock)
+        copy_buy_units(target, prod, dest)
         return dest, "created", []
 
     if not update_existing:
@@ -367,6 +403,9 @@ def upsert_product(target, prod, category, *, update_existing, copy_stock=False)
         dest.save(update_fields=changed)
         if "stock" in changed:
             _copy_movement(dest, "adjust", dest.stock, was=stock_before)
+    if copy_buy_units(target, prod, dest):
+        changed.append("stock_units")
+    if changed:
         return dest, "updated", changed
     return dest, "skipped", []
 
@@ -573,7 +612,7 @@ FIELD_LABELS = {
     "name_th": "description", "sku": "SKU", "tax_type": "tax",
     "is_favorite": "favourite", "image_url": "photo", "image_base64": "photo",
     "shelf_life": "shelf life", "category": "category", "unit": "unit",
-    "sale_windows": "sale dates",
+    "sale_windows": "sale dates", "stock_units": "buying units",
 }
 _QUIET_FIELDS = {"image_url", "image_base64", "sale_windows"}
 
@@ -618,6 +657,8 @@ def plan_product(target, product, *, previous_name=None, rows=None):
             changes.append((attr, before, after))
     if _windows(dest) != _windows(product):
         changes.append(("sale_windows", "", ""))
+    if _buy_units_travel(product, target) and _buy_unit_pairs(dest) != _buy_unit_pairs(product):
+        changes.append(("stock_units", _buy_unit_label(dest), _buy_unit_label(product)))
 
     taken = rows.barcode_taken if rows is not None else (
         lambda code, exclude_pk: barcode_taken(target, code, exclude_pk=exclude_pk))
@@ -694,6 +735,7 @@ def push_product(target, product, *, previous_name=None):
         # update_fields, so this cannot clobber a column it was not asked to
         # touch — stock above all, which a cashier may be moving now.
         dest.save(update_fields=fields)
+    copy_buy_units(target, product, dest)
     sale_windows.replace(dest, windows)
     sale_windows.apply(dest)
     return action, changes
@@ -904,6 +946,7 @@ def _create_copy(target, product, *, on_sale, windows):
     dest.active = on_sale
     dest.removed_by_schedule = False
     dest.save()
+    copy_buy_units(target, product, dest)
     _file_copy(dest, product, target, create_category=on_sale)
     sale_windows.replace(dest, windows)
     if on_sale:
