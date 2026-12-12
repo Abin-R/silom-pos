@@ -118,8 +118,10 @@ export type ReceiptOrder = {
   // tells orders apart on a shared queue.  Blank prints no line.
   source?: string;
   // ``addon``: an add-on chosen on the line above it (lib/addOns).  Printed
-  // indented under it and not counted as an item.
-  items: Array<{ name: string; qty: number; price: number; addon?: boolean }>;
+  // indented under it and not counted as an item.  ``free``: a free item
+  // (a promotion's or a CRM reward's, price 0) — "ฟรี" in place of the
+  // amount, and not counted as an item either.
+  items: Array<{ name: string; qty: number; price: number; addon?: boolean; free?: boolean }>;
   // ``subtotal`` is the gross sum of items BEFORE any discount.  ``total``
   // is the net the customer pays AFTER discount.  ``discount_amount`` is
   // the difference — rendered as its own line on the receipt so the
