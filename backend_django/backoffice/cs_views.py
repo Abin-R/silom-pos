@@ -24,6 +24,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from django.utils.html import escape
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_POST
 
@@ -376,10 +377,7 @@ def orders_page(request):
     across all dates.  Status changes happen on the order itself; the only
     thing done to several at once is giving them a driver."""
     today = timezone.localdate()
-    dfrom = _date_param(request.GET.get("from"), today)
-    dto = _date_param(request.GET.get("to"), today + datetime.timedelta(days=LIST_DEFAULT_DAYS - 1))
-    if dto < dfrom:
-        dfrom, dto = dto, dfrom
+    dfrom, dto, _kind, _driver = _list_params(request.GET)
     query = (request.GET.get("q") or "").strip()
     status = request.GET.get("status") or "open"
     if status not in {key for key, _, _ in LIST_STATUSES}:
@@ -388,6 +386,19 @@ def orders_page(request):
     driver_param = request.GET.get("driver") or ""
 
     qs = CsOrder.objects.select_related("order", "pickup_branch", "driver")
+    qs = _filter_list(qs, dfrom, dto, kind, driver_param, query)
+    counts = qs.aggregate(**{key: Count("id", filter=Q(status__in=wanted)) if wanted else Count("id")
+                             for key, _, wanted in LIST_STATUSES})
+    wanted = dict((key, w) for key, _, w in LIST_STATUSES)[status]
+    if wanted:
+        qs = qs.filter(status__in=wanted)
+    qs = qs.order_by(F("delivery_at").asc(nulls_first=True), "reference")
+    return _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param)
+
+
+def _filter_list(qs, dfrom, dto, kind, driver_param, query=""):
+    """The orders list's filters: a search across every date, else the dates;
+    then delivery/pickup and the driver."""
     if query:
         # Phones are stored as +66…: "0812345678" is found as "812345678".
         digits = "".join(ch for ch in query if ch.isdigit()).lstrip("0")
@@ -411,14 +422,44 @@ def orders_page(request):
         qs = qs.filter(is_delivery=True, driver__isnull=True)
     elif driver_param:
         qs = qs.filter(driver_id=driver_param) if _is_uuid(driver_param) else qs.none()
+    return qs
 
-    counts = qs.aggregate(**{key: Count("id", filter=Q(status__in=wanted)) if wanted else Count("id")
-                             for key, _, wanted in LIST_STATUSES})
-    wanted = dict((key, w) for key, _, w in LIST_STATUSES)[status]
-    if wanted:
-        qs = qs.filter(status__in=wanted)
-    qs = qs.order_by(F("delivery_at").asc(nulls_first=True), "reference")
 
+def _list_params(params):
+    today = timezone.localdate()
+    dfrom = _date_param(params.get("from"), today)
+    dto = _date_param(params.get("to"), today + datetime.timedelta(days=LIST_DEFAULT_DAYS - 1))
+    if dto < dfrom:
+        dfrom, dto = dto, dfrom
+    return dfrom, dto, params.get("kind") or "", params.get("driver") or ""
+
+
+@login_required
+@require_POST
+def orders_export_sheet(request):
+    """The logistics sheet: what the list shows (dates, delivery/pickup,
+    driver), placed and fulfilled orders only as the calendar had them, as a
+    new tab of the logistics spreadsheet (bravepos.logistics_sheet).  Opened
+    in its own browser tab, which goes straight to the new sheet."""
+    from bravepos import logistics_sheet
+    dfrom, dto, kind, driver_param = _list_params(request.POST)
+    qs = _filter_list(CsOrder.objects.select_related("order", "pickup_branch", "driver"),
+                      dfrom, dto, kind, driver_param)
+    qs = qs.filter(status__in=("placed", "fulfilled"), delivery_at__isnull=False).order_by("delivery_at", "reference")
+    label = ""
+    if driver_param == "none":
+        label = "No driver"
+    elif driver_param and _is_uuid(driver_param):
+        label = getattr(Driver.objects.filter(pk=driver_param).first(), "name", "")
+    try:
+        url, _name, _count = logistics_sheet.export(list(qs), dfrom, dto, label)
+    except logistics_sheet.SheetError as exc:
+        return HttpResponse(f"<p style='font:16px sans-serif;padding:24px'>The sheet was not made: {escape(str(exc))}</p>",
+                            status=502)
+    return redirect(url)
+
+
+def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param):
     page_obj = Paginator(qs, LIST_PAGE_SIZE).get_page(request.GET.get("page"))
     rows = [{"cs": cs, "items_line": _items_line(cs.items),
              "day": timezone.localtime(cs.delivery_at).date() if cs.delivery_at else None,
