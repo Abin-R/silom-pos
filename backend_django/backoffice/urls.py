@@ -62,6 +62,8 @@ urlpatterns = [
     path("cs/api/orders/<uuid:order_id>/slips", cs_views.order_slip_upload, name="cs_order_slip_upload"),
     path("cs/api/orders/<uuid:order_id>/references/<uuid:slip_id>/remove", cs_views.order_reference_remove,
          name="cs_order_reference_remove"),
+    path("cs/api/orders/<uuid:order_id>/logistics-summary", cs_views.order_logistics_summary,
+         name="cs_order_logistics_summary"),
     path("cs/api/orders/<uuid:order_id>/slips/<uuid:slip_id>.jpg", cs_views.order_slip_image,
          name="cs_order_slip_image"),
     path("payment-types/<uuid:type_id>/edit", views.payment_type_edit, name="payment_type_edit"),

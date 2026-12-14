@@ -252,6 +252,15 @@ def order_reference_remove(request, order_id, slip_id):
 
 @login_required
 @require_GET
+def order_logistics_summary(request, order_id):
+    """The order as Shopster's Google Calendar event showed it, for the
+    orders list's "View summary" (cs_orders.logistics_summary)."""
+    cs = get_object_or_404(CsOrder.objects.select_related("order", "pickup_branch", "driver"), pk=order_id)
+    return JsonResponse(cs_orders.logistics_summary(cs))
+
+
+@login_required
+@require_GET
 def order_slip_image(request, order_id, slip_id):
     slip = CsSlip.objects.filter(pk=slip_id, cs_order_id=order_id).first()
     if slip is None:

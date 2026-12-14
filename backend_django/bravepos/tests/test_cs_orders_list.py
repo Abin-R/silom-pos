@@ -176,3 +176,54 @@ class PagesTests(CsOrderTestCase):
     def test_signed_out_is_sent_to_login(self):
         for name in ("cs_orders", "cs_drivers", "cs_driver_new"):
             self.assertEqual(Client().get(reverse(f"backoffice:{name}")).status_code, 302)
+
+
+class LogisticsSummaryTests(CsOrderTestCase):
+    """What Shopster's Google Calendar event showed logistics, on the orders
+    list's "View summary" (owner, 2026-12-14)."""
+
+    def test_a_delivery_reads_like_the_calendar_event(self):
+        from decimal import Decimal
+        from bravepos.gateways import get_shop_settings
+        shop = get_shop_settings(); shop.tax_percent = Decimal("7"); shop.save()
+        navee = Driver.objects.create(name="Navee Car")
+        cs = cs_orders.place(self.draft(
+            tags=["corporate"], source="corporate", chat_url="", vehicle="car", recipient_name="Nok",
+            recipient_phone="0899999999", address_info="Floor 3", customer_note="Happy birthday",
+            internal_note="Call first", driver_id=str(navee.id), payment_method="cash",
+            tax_invoice={"name": "ACME Co", "tax_id": "0105560000000"}), self.agent)
+        CsOrder.objects.filter(pk=cs.pk).update(channel_order_id="582731")
+        cs.refresh_from_db()
+        summary = cs_orders.logistics_summary(cs)
+        self.assertEqual(summary["title"], f"(Corporate Order) (Car) (Corporate) Nok #{cs.reference}")
+        text = summary["text"]
+        for expected in ("Address: 1 Silom Rd", f"Bill {cs.order.order_number}", "order number: #582731",
+                         "Name: Khun Ploy", "Tax ID: 0105560000000", "Recipient Name: Nok Tel: 0899999999",
+                         "• 1x - Forest Fairy Cake", "    + Congrats sign", "TOTAL PRODUCTS: 3",
+                         "Address Info: Floor 3", "Map: https://www.google.com/maps/search/?api=1&query=13.720000,100.530000",
+                         "Driver: Navee Car", "Comments:\nHappy birthday", "Internal note:\nCall first",
+                         "Products Cost: ฿ 1,440", "Shipping Cost: ฿ 120", "Pre-VAT Total: ฿ 1,457.94",
+                         "VAT: ฿ 102.06", "Total Cost: ฿ 1,560", "Payment: Cash, paid ฿ 1,560",
+                         f"/backoffice/cs/take-order/{cs.id}"):
+            self.assertIn(expected, text)
+
+    def test_a_pickup_names_the_branch_and_no_driver(self):
+        cs = self.draft(is_delivery=False, pickup_branch_id=str(self.bio.id))
+        summary = cs_orders.logistics_summary(cs)
+        self.assertTrue(summary["title"].endswith(f"Khun Ploy -- Pick up from BIO HOUSE #{cs.reference}"))
+        self.assertNotIn("Driver:", summary["text"])
+        self.assertNotIn("(Bike)", summary["title"])
+
+    def test_cs_and_logistics_logins_can_open_it(self):
+        from bravepos.tests.test_user_management_and_audit import make_user
+        cs = self.draft()
+        url = reverse("backoffice:cs_order_logistics_summary", args=[cs.id])
+        for role in ("cs", "logistic"):
+            client = Client()
+            sign_in(client, make_user(username=f"u-{role}", email=f"{role}@example.com", role=role))
+            response = client.get(url)
+            self.assertEqual(response.status_code, 200, role)
+            self.assertIn(cs.reference, response.json()["title"])
+        page = Client()
+        sign_in(page, self.agent)
+        self.assertContains(page.get(reverse("backoffice:cs_orders"), {"to": "2099-01-01"}), "View summary")
