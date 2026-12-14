@@ -31,7 +31,7 @@ from decimal import Decimal, InvalidOperation
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from . import customers
+from . import customers, distance
 from .gateways import BEAM_CARD_METHOD, BEAM_QR_METHOD, compute_order_charges, get_shop_settings
 from .models import AddOn, AddOnCategory, Branch, CsOrder, CsSlip, Customer, Order, Product, Staff
 from .orders import create_order_from_items, return_bill_stock
@@ -409,7 +409,9 @@ def save_draft(data, staff, cs=None):
             raise CsOrderError("Only a draft is saved this way; a paid order is edited.")
         else:
             cs = CsOrder.objects.select_for_update().get(pk=cs.pk)
+        pin_before = (cs.lat, cs.lng, cs.vehicle) if cs.pk else None
         _apply(cs, data)
+        distance.refresh(cs, pin_before)
         _link_customer(cs)
         price(cs)
         cs.updated_by_name = name
@@ -681,7 +683,9 @@ def edit_placed(cs, data, staff):
             raise CsOrderError(f"Only a placed order is edited; {cs.reference} is "
                                f"{cs.get_status_display().lower()}.")
         before, kitchen_before = _sale_snapshot(cs), _kitchen_snapshot(cs)
+        pin_before = (cs.lat, cs.lng, cs.vehicle)
         _apply(cs, data)
+        distance.refresh(cs, pin_before)
         if cs.delivery_at is None:
             cs.delivery_at = timezone.now()
         # Only what the kitchen slip shows prints it again (Shopster's rule).
@@ -1131,8 +1135,8 @@ def logistics_summary(cs):
     numbers, buyer, tax ID, recipient, items, address info, comments and
     prices — plus what the event's colour and "View in Shopster" link stood
     for: the driver, a map link to the pin, payment, and a link to the order.
-    Shopster's "Shipping distance" has no equivalent (BravePOS keeps no
-    distance); the map link stands in for it.  Returns ``{"title", "text"}``."""
+    The shipping distance and duration are Shopster's (bravepos.distance).
+    Returns ``{"title", "text"}``."""
     from django.conf import settings as dj_settings
     tags = [TAGS.get(t, t) for t in cs.tags or []]
     source = SOURCES.get(cs.source, (cs.source or "",))[0]
@@ -1184,6 +1188,10 @@ def logistics_summary(cs):
     if cs.is_delivery:
         if cs.address_info:
             out.append(f"Address Info: {cs.address_info}")
+        if cs.shipping_distance is not None:
+            out.append(f"Shipping distance: {cs.shipping_distance / 1000:g}km")
+        if cs.shipping_duration is not None:
+            out.append(f"Shipping duration: {cs.shipping_duration} min (driving + buffer)")
         if cs.lat is not None and cs.lng is not None:
             out.append(f"Map: https://www.google.com/maps/search/?api=1&query={cs.lat},{cs.lng}")
         out.append(f"Driver: {cs.driver.name if cs.driver else 'not given yet'}")

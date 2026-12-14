@@ -102,6 +102,7 @@ def read_open_orders(since):
                o.note_internal, o.shipping_price, o.total_price, o.additional_charges,
                o.additional_charges_reason, o.printed, o.tiktok_shop_order_number, o.created_at,
                o.transaction_datetime, o.cart_chat, o.peak_response, o.reggu_response,
+               o.shipping_distance, o.shipping_duration,
                d.name AS driver, l.name AS location,
                sl.full_name AS agent, o.staff_username,
                ARRAY(SELECT ordertag_id FROM instamator_app_order_tags t WHERE t.order_id = o.id) AS tag_ids
@@ -520,6 +521,9 @@ def _open_order(cs, row, lines, pickup_default, customisations=()):
         recipient_name=(row.get("shipping_name") or "").strip()[:200],
         recipient_phone=customers.to_e164(row.get("shipping_phone") or "") or "",
         vehicle="car" if row.get("transport") == "car" else "bike",
+        # Shopster measured these when the order was taken (bravepos.distance).
+        shipping_distance=row.get("shipping_distance") if row.get("is_delivery") else None,
+        shipping_duration=row.get("shipping_duration") if row.get("is_delivery") else None,
         delivery_fee=fee,
         driver=Driver.objects.filter(name__iexact=(row.get("driver") or "").strip()).first() if row.get("driver") else None,
         extra_charge=charge + max(-discount, ZERO),
