@@ -1123,6 +1123,101 @@ def summary(cs, lang="th"):
     return "\n".join(out)
 
 
+# ── The logistics summary (what the Google Calendar event showed) ────────────
+def logistics_summary(cs):
+    """Everything logistics used to read in Shopster's Google Calendar event,
+    now that the calendar is not used (owner, 2026-12-14): its title line,
+    time slot and address, then the description — order and marketplace
+    numbers, buyer, tax ID, recipient, items, address info, comments and
+    prices — plus what the event's colour and "View in Shopster" link stood
+    for: the driver, a map link to the pin, payment, and a link to the order.
+    Shopster's "Shipping distance" has no equivalent (BravePOS keeps no
+    distance); the map link stands in for it.  Returns ``{"title", "text"}``."""
+    from django.conf import settings as dj_settings
+    tags = [TAGS.get(t, t) for t in cs.tags or []]
+    source = SOURCES.get(cs.source, (cs.source or "",))[0]
+    head = []
+    if source:
+        head.append(f"({source}{' ' + cs.source_name if cs.source_name else ''})")
+    if cs.is_delivery:
+        head.append(f"({cs.get_vehicle_display()})")
+    head += [f"({t})" for t in tags]
+    who = cs.recipient_name if cs.is_delivery and cs.recipient_name else cs.customer_name
+    title = " ".join(head + [who or "-"])
+    if not cs.is_delivery and cs.pickup_branch:
+        title += f" -- Pick up from {cs.pickup_branch.name}"
+    title += f" #{cs.reference}"
+
+    out = []
+    if cs.delivery_at:
+        start = timezone.localtime(cs.delivery_at)
+        end = start + timezone.timedelta(hours=1)
+        out.append(f"When: {DAYS['en'][start.weekday()]} {start:%d/%m/%Y %H:%M} - {end:%H:%M}")
+    else:
+        out.append("When: no time set")
+    if cs.is_delivery:
+        out.append(f"Address: {cs.address or '-'}")
+    out.append("")
+    numbers = [f"#{cs.reference}"]
+    if cs.order_id and cs.order:
+        numbers.append(f"Bill {cs.order.order_number}")
+    if cs.shopster_order_id:
+        numbers.append(f"Shopster #{cs.shopster_order_id}")
+    out.append(" · ".join(numbers))
+    if cs.channel_order_id:
+        out.append(f"{source or 'Marketplace'} order number: #{cs.channel_order_id}")
+    out.append(f"Name: {cs.customer_name or '-'}")
+    out.append(f"Tel: {cs.phone or '-'}")
+    tax_id = (cs.tax_invoice or {}).get("tax_id") if isinstance(cs.tax_invoice, dict) else ""
+    if tax_id:
+        out.append(f"Tax ID: {tax_id}")
+    if cs.is_delivery and (cs.recipient_name or cs.recipient_phone):
+        out.append(f"Recipient Name: {cs.recipient_name or '-'} Tel: {cs.recipient_phone or '-'}")
+    out.append("")
+    count = 0
+    for it in cs.items or []:
+        out.append(f"\u2022 {it['qty']}x - {it['name']}")
+        for a in it.get("add_ons") or []:
+            out.append(f"    + {a['name']}")
+        count += it["qty"]
+    out += ["", f"TOTAL PRODUCTS: {count}", ""]
+    if cs.is_delivery:
+        if cs.address_info:
+            out.append(f"Address Info: {cs.address_info}")
+        if cs.lat is not None and cs.lng is not None:
+            out.append(f"Map: https://www.google.com/maps/search/?api=1&query={cs.lat},{cs.lng}")
+        out.append(f"Driver: {cs.driver.name if cs.driver else 'not given yet'}")
+    if cs.customer_note:
+        out += ["Comments:", cs.customer_note]
+    if cs.internal_note:
+        out += ["Internal note:", cs.internal_note]
+    references = cs.slips.filter(kind="reference").count() if cs.pk else 0
+    if references:
+        out.append(f"Reference photos: {references} (open the order)")
+    out.append("")
+    out.append(f"Products Cost: {_baht(items_subtotal(cs.items or []))}")
+    out.append(f"Shipping Cost: {_baht(cs.delivery_fee or 0)}")
+    out.append(f"Discount: - {_baht((cs.extra_discount or 0) + (cs.reward_discount or 0))}")
+    if cs.extra_charge:
+        out.append(f"{cs.extra_charge_reason or 'Additional Charges'}: {_baht(cs.extra_charge)}")
+    tax = Decimal(str(get_shop_settings().tax_percent or 0))
+    total = Decimal(cs.total or 0)
+    if tax:
+        pre_vat = (total / (1 + tax / 100)).quantize(Decimal("0.01"))
+        out.append(f"Pre-VAT Total: {_baht(pre_vat)}")
+        out.append(f"VAT: {_baht(total - pre_vat)}")
+    if cs.total != cs.goods_total:
+        out.append(f"Processing Fee: {_baht(cs.total - cs.goods_total)}")
+    out.append(f"Total Cost: {_baht(total)}")
+    paid = f"paid {_baht(cs.paid_amount)}" if cs.paid_amount else "not paid yet"
+    out.append(f"Payment: {cs.get_payment_method_display()}, {paid}"
+               + (f", {_baht(cs.outstanding)} still owed" if cs.status == "placed" and cs.outstanding else ""))
+    out.append(f"Status: {cs.get_status_display()}" + (f" · taken by {cs.created_by_name}" if cs.created_by_name else ""))
+    base = dj_settings.BRAVEPOS.get("PUBLIC_BASE_URL", "https://pos.rollingpinn.com")
+    out += ["", f"Open the order: {base}/backoffice/cs/take-order/{cs.id}"]
+    return {"title": title, "text": "\n".join(out)}
+
+
 # ── Kitchen slips ───────────────────────────────────────────────────────────
 # A CS order's slip prints on the till app signed in to the CS branch, the way
 # self-order receipts do (bravepos.views.self_orders_pending): the tablet polls,
