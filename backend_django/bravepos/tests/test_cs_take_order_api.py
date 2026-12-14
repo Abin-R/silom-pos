@@ -128,6 +128,41 @@ class BeamLinkTests(CsOrderTestCase):
         cs = cs_orders.sync_beam_links(cs)
         self.assertEqual(cs.paid_amount, cs.total)
 
+    def test_a_paid_link_posts_shopsters_payment_card_once(self, create, get, disable):
+        from bravepos import seatalk
+        cs = self.draft(payment_method="beam_qr")
+        create.return_value = made("lk_1", cs.total)
+        cs_orders.create_beam_link(cs, self.agent)
+        get.return_value = state("successful", cs.total)
+        with mock.patch.object(seatalk, "send_group_message_async") as send, \
+                self.captureOnCommitCallbacks(execute=True):
+            cs = cs_orders.sync_beam_links(cs)
+        send.assert_called_once()
+        group, message = send.call_args.args
+        self.assertEqual(group, seatalk.CS_PAYMENT_GROUP_ID)
+        elements = message["interactive_message"]["elements"]
+        self.assertEqual(elements[0]["title"]["text"], f"Payment made by Rolling Pinn order {cs.reference}")
+        self.assertIn("Amount: THB 1,560.00", elements[1]["description"]["text"])
+        self.assertEqual([e["button"]["text"] for e in elements if e["element_type"] == "button"],
+                         ["Open payment link"])       # no merchant id in the test: no Lighthouse button
+        with mock.patch.object(seatalk, "send_group_message_async") as send, \
+                self.captureOnCommitCallbacks(execute=True):
+            cs_orders.sync_beam_links(cs)               # checking again posts nothing
+        send.assert_not_called()
+
+    def test_a_test_branchs_payment_card_goes_to_bot_testing(self, create, get, disable):
+        from bravepos import seatalk
+        self.cs.is_test = True
+        self.cs.save()
+        cs = self.draft(payment_method="beam_qr")
+        create.return_value = made("lk_1", cs.total)
+        cs_orders.create_beam_link(cs, self.agent)
+        get.return_value = state("successful", cs.total)
+        with mock.patch.object(seatalk, "send_group_message_async") as send, \
+                self.captureOnCommitCallbacks(execute=True):
+            cs_orders.sync_beam_links(cs)
+        self.assertEqual(send.call_args.args[0], seatalk.BOT_TESTING_GROUP_ID)
+
     def test_a_placed_order_gets_a_top_up_for_what_an_edit_added(self, create, get, disable):
         cs = self.draft(payment_method="beam_qr")
         cs = cs_orders.record_beam_payment(cs, cs.total)

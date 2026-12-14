@@ -31,7 +31,7 @@ from decimal import Decimal, InvalidOperation
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from . import customers, distance
+from . import customers, distance, seatalk
 from .gateways import BEAM_CARD_METHOD, BEAM_QR_METHOD, compute_order_charges, get_shop_settings
 from .models import AddOn, AddOnCategory, Branch, CsOrder, CsSlip, Customer, Order, Product, Staff
 from .orders import create_order_from_items, return_bill_stock
@@ -925,7 +925,29 @@ def sync_beam_links(cs, staff=None):
         for link in paid:
             cs = record_beam_payment(cs, Decimal(link["paid_amount"]), charge_id=link["charge_id"],
                                      link_id=link["id"], staff=staff)
+            transaction.on_commit(lambda pk=cs.pk, paid_link=dict(link): beam_payment_card(pk, paid_link))
     return CsOrder.objects.get(pk=cs.pk)
+
+
+def beam_payment_card(cs_id, link):
+    """Shopster's "Payment made by …" SeaTalk card for a CS order's paid Beam
+    link (owner, 2026-12-15): title, amount, and buttons to the payment in
+    Beam Lighthouse and to the link itself.  Sent once per link — the link is
+    recorded paid in the same step — and never in the way of the payment."""
+    from .gateways import resolve_payment_config
+    cs = CsOrder.objects.select_related("branch").filter(pk=cs_id).first()
+    if cs is None:
+        return None
+    merchant = resolve_payment_config(cs.branch).beam_merchant_id
+    lighthouse = (f"https://lighthouse.beamcheckout.com/merchant/{merchant}/single-links/{link['id']}/overview"
+                  if merchant and link.get("id") else "")
+    description = (f"Amount: THB {Decimal(str(link.get('paid_amount') or link.get('amount') or 0)):,.2f}\n"
+                   f"Order: {cs.reference} · {cs.customer_name or '-'}"
+                   + (f" · {cs.phone}" if cs.phone else "")
+                   + f"\nMethod: {'Beam card' if link.get('method') == 'beam_card' else 'Beam QR'}")
+    message = seatalk.card(f"Payment made by Rolling Pinn order {cs.reference}", description,
+                           [("Open in Beam Lighthouse", lighthouse), ("Open payment link", link.get("url") or "")])
+    return seatalk.send_group_message_async(seatalk.group_for(cs.branch, seatalk.cs_payment_group_id()), message)
 
 
 # ── The transfer QR the customer opens ──────────────────────────────────────
