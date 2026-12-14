@@ -65,6 +65,12 @@ class LayoutTests(SheetTestCase):
         self.assertEqual((r["LOCATION"], r["order id"], r["tiktok ID"]),
                          ("Pick up from BIO HOUSE", cs.reference, "582731"))
         self.assertIn("Shopster #329586", r["NOTES"])
+        self.assertEqual(r["ที่อยู่"], "")
+
+    def test_delivery_info_only_never_the_address_twice(self):
+        cs = cs_orders.place(self.draft(delivery_at=at(1, 10), payment_method="cash"), self.agent)
+        r = dict(zip(logistics_sheet.COLUMNS, logistics_sheet.row(cs, "https://pos.test")))
+        self.assertEqual((r["LOCATION"], r["ที่อยู่"]), ("1 Silom Rd", ""))
 
 
 def fake_google(existing=("TESTING DO NOT DELETE",)):

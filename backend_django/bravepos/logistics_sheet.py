@@ -53,12 +53,13 @@ def row(cs, base_url):
         f"{it['qty']}x {it['name']}" + (f" ({', '.join(a['name'] for a in it.get('add_ons') or [])})"
                                         if it.get("add_ons") else "")
         for it in cs.items or [])
+    # ที่อยู่ is the delivery info (Shopster's Address Info: floor, gate, who
+    # to call), as the add-on wrote it; LOCATION is the address itself.
     if cs.is_delivery:
-        location, address = cs.address or "", cs.address_info or cs.address or ""
+        location, address = cs.address or "", cs.address_info or ""
     else:
-        place = cs.pickup_branch
-        location = f"Pick up from {place.name}" if place else "Pick up"
-        address = (place.address or place.name) if place else ""
+        location = f"Pick up from {cs.pickup_branch.name}" if cs.pickup_branch else "Pick up"
+        address = ""
     return [
         start.strftime("%d/%m/%Y %H:%M:%S"),
         (start + datetime.timedelta(hours=1)).strftime("%d/%m/%Y %H:%M:%S"),
