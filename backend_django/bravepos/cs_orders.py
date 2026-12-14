@@ -324,6 +324,9 @@ TAG_SOURCES = (
 )
 # Internal orders nobody pays for at a counter: recorded as cash, as in Shopster.
 CASH_TAGS = {"marketing", "hr"}
+# The same departments chosen as the source, with or without the tag: they are
+# paid by the department, never by Beam or transfer (owner, 2026-12-14).
+CASH_SOURCES = {"marketing", "hr"}
 # Shopster's "Staff Only" discounts, offered as presets with that tag: a share
 # off the products, filled in as the extra discount with this reason.
 STAFF_DISCOUNTS = (("Staff discount 25%", 25), ("QC fail 50%", 50))
@@ -339,7 +342,7 @@ def apply_tag_rules(cs):
     forced = tag_source(cs.tags)
     if forced:
         cs.source = forced
-    if set(cs.tags or ()) & CASH_TAGS:
+    if set(cs.tags or ()) & CASH_TAGS or cs.source in CASH_SOURCES:
         cs.payment_method = "cash"
 
 
