@@ -273,5 +273,11 @@ class TagRuleTests(CsOrderTestCase):
         cs = self.draft(tags=["hr"], payment_method="transfer")
         self.assertEqual((cs.source, cs.payment_method), ("hr", "cash"))
 
+    def test_a_marketing_or_hr_source_is_cash_without_the_tag(self):
+        for source in ("marketing", "hr"):
+            cs = self.draft(tags=[], source=source, payment_method="beam_qr", chat_url="")
+            self.assertEqual(cs.payment_method, "cash", source)
+        self.assertEqual(self.draft(tags=[], source="line", payment_method="beam_qr").payment_method, "beam_qr")
+
     def test_no_deciding_tag_leaves_the_source_alone(self):
         self.assertEqual(self.draft(tags=[], source="instagram").source, "instagram")

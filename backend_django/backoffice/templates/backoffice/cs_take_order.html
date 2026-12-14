@@ -608,7 +608,8 @@
       src.disabled = false;
       $('f-source-lock').textContent = '';
     }
-    const cash = tags.some((t) => opts.cash_tags.includes(t));
+    // Marketing and HR are cash, by tag or by source (cs_orders.CASH_TAGS / CASH_SOURCES).
+    const cash = tags.some((t) => opts.cash_tags.includes(t)) || (opts.cash_sources || []).includes(src.value);
     if (cash && payMethod !== 'cash' && !keep) { if (!('pay' in tagHeld)) tagHeld.pay = payMethod; setPay('cash'); }
     if (!cash && 'pay' in tagHeld) { setPay(tagHeld.pay); delete tagHeld.pay; }
     $('toPay').classList.toggle('locked', cash);
@@ -1093,6 +1094,7 @@
   $('f-source').addEventListener('change', () => {
     const s = opts.sources.find((x) => x.code === $('f-source').value);
     $('toChatReq').textContent = s && s.needs_chat_link ? '(required)' : '';
+    applyTags();   // a Marketing / HR source sets cash too
   });
   document.addEventListener('input', (ev) => {
     if (!ev.target.closest('.panel') || ev.target.closest('.to-pick')) return;

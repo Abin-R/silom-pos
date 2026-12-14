@@ -308,6 +308,7 @@ def options(request):
         # (cs_orders.TAG_SOURCES / CASH_TAGS / STAFF_DISCOUNTS).
         "tag_sources": [list(pair) for pair in cs_orders.TAG_SOURCES],
         "cash_tags": sorted(cs_orders.CASH_TAGS),
+        "cash_sources": sorted(cs_orders.CASH_SOURCES),
         "staff_discounts": [{"label": l, "percent": p} for l, p in cs_orders.STAFF_DISCOUNTS],
         "branch": {"id": str(branch.id), "name": branch.name},
         "sources": [{"code": c, "label": l, "needs_chat_link": n} for c, (l, n) in cs_orders.SOURCES.items()],
