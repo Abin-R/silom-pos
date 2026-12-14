@@ -26,7 +26,7 @@ from .gateways import get_shop_settings
 
 COLUMNS = ["START", "END", "DESCRIPTION", "DURATION", "NOTES", "LOCATION", "tiktok ID", "order id",
            "ชื่อ", "เบอร์โทร", "จำนวน", "products", "ที่อยู่", "ราคา", "ค่าส่ง", "vat", "ยอดชำระ",
-           "tracking_url", "internal_url"]
+           "internal_url"]   # no tracking_url: BravePOS has no tracking page (owner, 2026-12-14)
 CALENDAR = "BravePOS CS"
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 API = "https://sheets.googleapis.com/v4/spreadsheets"
@@ -71,7 +71,7 @@ def row(cs, base_url):
         cs.customer_name or "", cs.phone or "",
         sum(int(it.get("qty") or 0) for it in cs.items or []), products, address,
         _money(cs_orders.items_subtotal(cs.items or [])), _money(cs.delivery_fee), _money(vat), _money(total),
-        "", f"{base_url}/backoffice/cs/take-order/{cs.id}",
+        f"{base_url}/backoffice/cs/take-order/{cs.id}",
     ]
 
 
