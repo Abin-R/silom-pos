@@ -38,8 +38,9 @@ class Staff(models.Model):
     # PIN picker and refused by both till login endpoints. "packer" is the
     # same kind of backoffice-only login, limited to the dashboard and the
     # Check stock documents (which it may create, edit and delete).
-    # "logistic" is another backoffice-only login that opens just the Ninja
-    # delivery windows page. "stock_supervisor" is a backoffice-only login
+    # "logistic" is another backoffice-only login that opens the Ninja
+    # delivery windows and Delivery dates pages, plus the same Customer orders
+    # pages as "cs". "stock_supervisor" is a backoffice-only login
     # that asks the central kitchen for stock — the Request production page
     # and its history, nothing else. "cs" is a customer-service agent: a
     # backoffice-only login to the Customer orders pages (take order, orders,

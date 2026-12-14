@@ -158,16 +158,6 @@ PACKER_WRITE_URL_NAMES = frozenset({
     "production_packing",
 })
 
-# What a "logistic" account may open: the Ninja delivery windows page, which
-# it may also save. No dashboard — "home" and "dashboard" send it to the page.
-LOGISTIC_URL_NAMES = frozenset({
-    "login", "logout", "app_css", "favicon", "apple_touch_icon",
-    "ninja_windows",
-    # Which days the kitchen delivers to each branch, and lead times.
-    "production_delivery_dates",
-})
-LOGISTIC_WRITE_URL_NAMES = frozenset({"logout", "ninja_windows", "production_delivery_dates"})
-
 # What a "stock_supervisor" account may open: the production request form,
 # which it may save, and the history of its branches' requests. No dashboard —
 # "home" and "dashboard" send it to the form.
@@ -194,6 +184,20 @@ CS_URL_NAMES = CS_WRITE_URL_NAMES | frozenset({
     "cs_order_tax_invoice",
 })
 
+# What a "logistic" account may open: the Ninja delivery windows page and
+# Delivery dates, which it may also save, plus every Customer orders page the
+# CS team has, with the same rights. No dashboard — "home" and "dashboard" send
+# it to Ninja windows.
+LOGISTIC_URL_NAMES = CS_URL_NAMES | frozenset({
+    "login", "logout", "app_css", "favicon", "apple_touch_icon",
+    "ninja_windows",
+    # Which days the kitchen delivers to each branch, and lead times.
+    "production_delivery_dates",
+})
+LOGISTIC_WRITE_URL_NAMES = CS_WRITE_URL_NAMES | frozenset({
+    "logout", "ninja_windows", "production_delivery_dates",
+})
+
 # role -> (pages it may open, pages it may also POST to)
 LIMITED_ROLES = {
     "viewer": (VIEWER_URL_NAMES, frozenset({"logout"})),
@@ -216,7 +220,8 @@ LANDING_URL_NAMES = {"logistic": "ninja_windows", "stock_supervisor": "productio
 class ViewerAccessMiddleware:
     """Keeps a ``role == "viewer"`` account to read-only reports, a
     ``role == "packer"`` account to the dashboard, Check stock and Packing, a
-    ``role == "logistic"`` account to the Ninja delivery windows page, and a
+    ``role == "logistic"`` account to Ninja windows, Delivery dates and the
+    Customer orders pages, a ``role == "cs"`` account to Customer orders, and a
     ``role == "stock_supervisor"`` account to Request production.
 
     Enforced here rather than per view because the backoffice has ~70 views

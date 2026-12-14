@@ -43,7 +43,7 @@
           {# Offered only to keep a viewer a viewer — saving would otherwise make them a cashier. #}
           {% if member.role == 'viewer' %}<option value="viewer" selected>Viewer (backoffice reports only)</option>{% endif %}
           {% if member.role == 'packer' %}<option value="packer" selected>Packer (backoffice check stock only)</option>{% endif %}
-          {% if member.role == 'logistic' %}<option value="logistic" selected>Logistic (backoffice Ninja windows and Delivery dates only)</option>{% endif %}
+          {% if member.role == 'logistic' %}<option value="logistic" selected>Logistic (backoffice Ninja windows, Delivery dates and Customer orders only)</option>{% endif %}
           {% if member.role == 'stock_supervisor' %}<option value="stock_supervisor" selected>Stock supervisor (backoffice Request production only)</option>{% endif %}
           {% if member.role == 'cs' %}<option value="cs" selected>Customer service (backoffice Customer orders only)</option>{% endif %}
         </select>
