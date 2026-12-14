@@ -1,0 +1,43 @@
+{% extends "backoffice/base.html" %}
+{% comment %}
+  Opened from the "Click here to create PEAK receipt" link in a Grab or SilomPOS
+  calendar event (shopify_django_app writes it). Replaces Shopster's page of the
+  same name — see backoffice/calendar_peak_views.py.
+{% endcomment %}
+
+{% block title %}PEAK receipt {{ title }}{% endblock %}
+{% block page_title %}Create PEAK receipt{% endblock %}
+{% block page_sub %}
+  <div class="tb-sub">{{ platform|default:"—"|upper }} order {{ title }}</div>
+{% endblock %}
+
+{% block content %}
+{% if error %}
+<div class="banner b-red" role="alert">
+  <svg><use href="#i-alert"/></svg>
+  <span><b>Nothing was sent.</b> {{ error }}</span>
+</div>
+{% endif %}
+
+{% if platform %}
+<form method="post">
+  {% csrf_token %}
+  <div class="panel" style="max-width:720px">
+    <div class="panel-h">Buyer on the tax invoice</div>
+    <div class="form-grid">
+      {% for name, label, max_len, value in fields %}
+      <div class="field{% if name == 'name' or name == 'registered_address' %} wide{% endif %}">
+        <label for="f-{{ name }}">{{ label }}{% if name == "name" %} *{% endif %}</label>
+        <input id="f-{{ name }}" type="text" name="{{ name }}" maxlength="{{ max_len }}"
+               value="{{ value }}"{% if name == "name" %} required{% endif %}
+               {% if name == "tax_id" %}inputmode="numeric" pattern="[0-9]{13}"{% endif %}>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  <div style="margin-top:14px">
+    <button type="submit" class="btn btn-blue">Create PEAK receipt</button>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

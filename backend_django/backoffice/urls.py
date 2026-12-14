@@ -1,7 +1,7 @@
 from django.contrib.auth import views as auth_views
 from django.urls import path
 
-from . import addon_views, cs_views, periodic_check_views, production_views, views
+from . import addon_views, calendar_peak_views, cs_views, periodic_check_views, production_views, views
 
 app_name = "backoffice"
 
@@ -39,6 +39,9 @@ urlpatterns = [
     path("dashboard", views.dashboard, name="dashboard"),
     # Custom Pay options on the till
     path("payment-types", views.payment_types, name="payment_types"),
+    # The PEAK receipt link in Grab / SilomPOS calendar events (shopify_django_app).
+    path("peak/create-receipt/<str:title>/", calendar_peak_views.calendar_peak_receipt,
+         name="calendar_peak_receipt"),
     # Customer-service orders: the take-order page's JSON API (cs_views).
     path("cs/take-order", cs_views.take_order_page, name="cs_take_order"),
     path("cs/take-order/<uuid:order_id>", cs_views.take_order_page, name="cs_take_order_edit"),

@@ -208,8 +208,10 @@ LIMITED_ROLES = {
 }
 
 # Pages every signed-in role may open and post to, whatever its allowlist:
-# looking after your own sign-in is not a page any role should be kept from.
-EVERY_ROLE_URL_NAMES = frozenset({"change_password"})
+# looking after your own sign-in is not a page any role should be kept from,
+# and the PEAK receipt link in Grab / SilomPOS calendar events is for anyone
+# with backoffice access (as it was for anyone with Shopster access).
+EVERY_ROLE_URL_NAMES = frozenset({"change_password", "calendar_peak_receipt"})
 
 # role -> where signing in (or opening the dashboard) lands, for a role that
 # may not see the dashboard.
