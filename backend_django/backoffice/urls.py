@@ -43,6 +43,7 @@ urlpatterns = [
     path("cs/take-order", cs_views.take_order_page, name="cs_take_order"),
     path("cs/take-order/<uuid:order_id>", cs_views.take_order_page, name="cs_take_order_edit"),
     path("cs/orders", cs_views.orders_page, name="cs_orders"),
+    path("cs/orders/export-sheet", cs_views.orders_export_sheet, name="cs_orders_export_sheet"),
     path("cs/orders/assign-driver", cs_views.orders_assign_driver, name="cs_orders_assign_driver"),
     path("cs/drivers", cs_views.drivers_page, name="cs_drivers"),
     path("cs/drivers/new", cs_views.driver_new, name="cs_driver_new"),

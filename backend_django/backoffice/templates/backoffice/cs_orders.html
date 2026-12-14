@@ -27,6 +27,19 @@
 {% endblock %}
 
 {% block topbar_end %}
+  {% comment %}
+    The logistics sheet: what the list shows (dates, delivery/pickup, driver)
+    as a new tab of "Schedule Delivery Man", in the layout the calendar add-on
+    made (bravepos.logistics_sheet).  Opens the new sheet in its own tab.
+  {% endcomment %}
+  <form method="post" action="{% url 'backoffice:cs_orders_export_sheet' %}" target="_blank" style="display:inline">
+    {% csrf_token %}
+    <input type="hidden" name="from" value="{{ date_from }}">
+    <input type="hidden" name="to" value="{{ date_to }}">
+    {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+    {% if driver_param %}<input type="hidden" name="driver" value="{{ driver_param }}">{% endif %}
+    <button type="submit" class="btn" title="Placed and fulfilled orders for these dates and this driver">Export to Google Sheet</button>
+  </form>
   <a class="btn" href="{% url 'backoffice:cs_drivers' %}"><svg><use href="#i-truck"/></svg> Drivers</a>
   <a class="btn btn-blue" href="{% url 'backoffice:cs_take_order' %}"><svg><use href="#i-plus"/></svg> Take order</a>
 {% endblock %}

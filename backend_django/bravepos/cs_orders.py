@@ -1144,7 +1144,8 @@ def logistics_summary(cs):
     if source:
         head.append(f"({source}{' ' + cs.source_name if cs.source_name else ''})")
     if cs.is_delivery:
-        head.append(f"({cs.get_vehicle_display()})")
+        # As Shopster's get_transport: the driver once given, else the vehicle.
+        head.append(f"({cs.driver.name if cs.driver else cs.get_vehicle_display()})")
     head += [f"({t})" for t in tags]
     who = cs.recipient_name if cs.is_delivery and cs.recipient_name else cs.customer_name
     title = " ".join(head + [who or "-"])

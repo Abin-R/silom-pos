@@ -341,6 +341,13 @@ CS_BANK_ACCOUNT_NUMBER = '070-8-50990-6'
 # The browser key for the take-order page's address search and map pin.
 GOOGLE_MAPS_BROWSER_KEY = os.environ.get('GOOGLE_MAPS_BROWSER_KEY', '')
 
+# The logistics sheet (bravepos.logistics_sheet): a new tab of "Schedule
+# Delivery Man" from the Customer orders page, written as GOOGLE_SHEETS_USER
+# through the service account whose JSON key is GOOGLE_SERVICE_ACCOUNT_FILE.
+GOOGLE_SERVICE_ACCOUNT_FILE = os.environ.get('GOOGLE_SERVICE_ACCOUNT_FILE', '')
+GOOGLE_SHEETS_USER = os.environ.get('GOOGLE_SHEETS_USER', 'tech@therollingpinn.com')
+LOGISTICS_SHEET_ID = os.environ.get('LOGISTICS_SHEET_ID', '1g2WRKc8v1uGkLSfFisZzfHJpTejon_GIc7rCef_-xGE')
+
 # Creating products on Grab and TikTok Shop from the product form
 # (bravepos.channels).  Grab goes through its merchant portal with the session
 # shopify_django_app keeps fresh in ``home_grabtoken`` (shared DB), so it needs

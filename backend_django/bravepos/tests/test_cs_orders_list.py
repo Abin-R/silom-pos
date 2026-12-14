@@ -195,7 +195,7 @@ class LogisticsSummaryTests(CsOrderTestCase):
         CsOrder.objects.filter(pk=cs.pk).update(channel_order_id="582731")
         cs.refresh_from_db()
         summary = cs_orders.logistics_summary(cs)
-        self.assertEqual(summary["title"], f"(Corporate Order) (Car) (Corporate) Nok #{cs.reference}")
+        self.assertEqual(summary["title"], f"(Corporate Order) (Navee Car) (Corporate) Nok #{cs.reference}")
         text = summary["text"]
         for expected in ("Address: 1 Silom Rd", f"Bill {cs.order.order_number}", "order number: #582731",
                          "Name: Khun Ploy", "Tax ID: 0105560000000", "Recipient Name: Nok Tel: 0899999999",
