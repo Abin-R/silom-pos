@@ -28,6 +28,7 @@ COLUMNS = ["START", "END", "DESCRIPTION", "DURATION", "NOTES", "LOCATION", "tikt
            "ชื่อ", "เบอร์โทร", "จำนวน", "products", "ที่อยู่", "ราคา", "ค่าส่ง", "vat", "ยอดชำระ",
            "internal_url"]   # no tracking_url: BravePOS has no tracking page (owner, 2026-12-14)
 CALENDAR = "BravePOS CS"
+ROW_PIXELS = 21   # one line, as the add-on's rows (its NOTES were one line of <br>s)
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 API = "https://sheets.googleapis.com/v4/spreadsheets"
 
@@ -128,6 +129,22 @@ def export(orders, date_from, date_to, driver_label=""):
         wrote = session.put(f"{API}/{sheet_id}/values/'{quoted}'!A1", params={"valueInputOption": "RAW"},
                             json={"values": values}, timeout=30)
         wrote.raise_for_status()
+        # Our NOTES have real line breaks, which make Sheets grow every row to
+        # the whole summary; the add-on's were one line.  Clip NOTES and keep
+        # the order rows one line high, as logistics are used to (owner,
+        # 2026-12-14).  The full text is still in the cell.
+        rows = len(values) - 4
+        if rows:
+            notes = COLUMNS.index("NOTES")
+            shaped = session.post(f"{API}/{sheet_id}:batchUpdate", timeout=20, json={"requests": [
+                {"repeatCell": {"range": {"sheetId": gid, "startRowIndex": 4, "endRowIndex": 4 + rows,
+                                          "startColumnIndex": notes, "endColumnIndex": notes + 1},
+                                "cell": {"userEnteredFormat": {"wrapStrategy": "CLIP"}},
+                                "fields": "userEnteredFormat.wrapStrategy"}},
+                {"updateDimensionProperties": {"range": {"sheetId": gid, "dimension": "ROWS",
+                                                         "startIndex": 4, "endIndex": 4 + rows},
+                                               "properties": {"pixelSize": ROW_PIXELS}, "fields": "pixelSize"}}]})
+            shaped.raise_for_status()
     except SheetError:
         raise
     except Exception as exc:  # noqa: BLE001 — Google's answer, shown to whoever pressed the button
