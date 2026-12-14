@@ -18,10 +18,8 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { StatusBar } from "expo-status-bar";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
-import PhoneInput from "../components/PhoneInput";
 import Modal from "../components/Modal";
 import { redactProps } from "../lib/logrocket";
-import { phoneMatchKey } from "../lib/phone";
 import { usePrinter } from "../lib/printerHost";
 import { setBusy } from "../lib/otaAutoUpdate";
 import { holdLock } from "../lib/appLock";
@@ -42,11 +40,12 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Sentry from "@sentry/react-native";
 import qrcode from "qrcode-generator";
 import { C, MONO, R } from "../lib/theme";
-import { showAlert, confirmDialog, showToast, isDialogOpen } from "../lib/dialog";
+import { showAlert, showToast, isDialogOpen } from "../lib/dialog";
 import { Btn, Empty, Money, SearchField, Tag } from "../lib/ui";
 import { FALLBACK_CUSTOM_TYPES, customTypeNames, methodLabel } from "../lib/payments";
 import {
   useLoyalty,
+  freeItemCategoryId,
   meetsMinimum,
   rewardDiscount,
   rewardsBelowMinimum,
@@ -2525,14 +2524,19 @@ function FreeItemPicker({
     const used = new Set(products.map((p) => p.category_id));
     return [...categories].filter((c) => used.has(c.id)).sort((a, b) => a.order - b.order);
   }, [categories, products]);
+  // A reward titled after a category ("Free Small Cookie") opens on that
+  // category alone, with no chips: the customer is choosing a flavour, not a
+  // product line. A title naming no category offers them all, as before.
+  const locked = useMemo(() => freeItemCategoryId(title, cats), [title, cats]);
+  const shownCat = locked ?? cat;
   const list = useMemo(() => {
     const s = q.trim().toLowerCase();
     return products.filter(
       (p) =>
-        (cat === "all" || p.category_id === cat) &&
+        (shownCat === "all" || p.category_id === shownCat) &&
         (!s || p.name.toLowerCase().includes(s) || !!p.name_th?.includes(q.trim())),
     );
-  }, [products, q, cat]);
+  }, [products, q, shownCat]);
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
       <View style={styles.overlay}>
@@ -2555,7 +2559,7 @@ function FreeItemPicker({
               testID="free-item-search"
             />
           </View>
-          {cats.length > 1 && (
+          {!locked && cats.length > 1 && (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -5031,11 +5035,32 @@ function CartItemModal({
 }
 
 // ---------- Customer Modal ----------
-// How many customers the picker pulls at a time. The book is shop-wide, so
-// "all of them" is no longer a sane request: the list shows a screenful and
-// the search box reaches the rest through the server.
+// How many customers the picker pulls at a time from the till's own book (the
+// fallback below). The book is shop-wide, so "all of them" is not a sane
+// request: the list shows a screenful and the search box reaches the rest.
 const CUSTOMER_PAGE = 200;
 
+/** One CRM member as /api/crm/members lists them. */
+type CrmMemberRow = {
+  id: number | null;
+  phone: string;
+  name: string;
+  tier?: string | null;
+  points_balance?: string | null;
+  last_visit_at?: string | null;
+};
+
+/**
+ * The sales page's customer picker (2026-12): it lists the CRM's members, and
+ * a cashier cannot create a customer here any more — a customer joins through
+ * the CRM's own app. Picking a member asks the server for the customer row
+ * they are rung up under (found or made on their phone number), so the bill,
+ * receipt and points work exactly as before. Tax-invoice buyers are still
+ * created from Orders → Receipt / Tax Invoice.
+ *
+ * A branch outside the loyalty rollout gets `enabled: false` and the picker
+ * falls back to the till's own customer book, read-only.
+ */
 function CustomerModal({
   visible,
   onClose,
@@ -5046,23 +5071,22 @@ function CustomerModal({
   onSelect: (c: Customer) => void;
 }) {
   useT(); // re-render this screen when the language changes
+  // "crm" lists members; "book" is the read-only fallback; null = not known yet.
+  const [mode, setMode] = useState<"crm" | "book" | null>(null);
+  const [members, setMembers] = useState<CrmMemberRow[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
-  // The query the page on screen was fetched for, so the local filter below
-  // knows when the server has already done the filtering.
-  const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [q, setQ] = useState("");
-  const [showAdd, setShowAdd] = useState(false);
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [phoneValid, setPhoneValid] = useState(true);  // true when empty or well-formed
-  // Why the number was rejected, straight from PhoneInput. Kept so the save
-  // button can answer "why won't this work?" instead of just refusing.
-  const [phoneReason, setPhoneReason] = useState<string | undefined>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+  // One pick at a time: a second tap while the first is still on its way
+  // would put whichever answer lands last on the bill.
+  const [picking, setPicking] = useState<string | null>(null);
 
   useEffect(() => {
     if (visible) {
-      setShowAdd(false);
       setQ("");
+      setError(null);
     }
   }, [visible]);
 
@@ -5070,156 +5094,70 @@ function CustomerModal({
     if (!visible) return;
     let live = true;
     const needle = q.trim();
-    // Debounced: a cashier types a phone number a digit at a time, and every
-    // keystroke would otherwise be its own round trip. Opening the picker is
-    // not debounced — the first list should be there when the modal is.
+    // Debounced: a cashier types a phone number a digit at a time. Opening
+    // the picker is not — the first list should be there with the modal.
     const timer = setTimeout(async () => {
-      const search = needle ? `&q=${encodeURIComponent(needle)}` : "";
-      const res = await apiFetch(`${API}/customers?limit=${CUSTOMER_PAGE}${search}`);
-      // `null` means the body was missing or unparseable. Keep what is on
-      // screen: a picker that empties itself on one bad response mid-sale is
-      // worse than one showing a slightly stale list.
-      const page = await safeJson<Customer[] | null>(res, null);
-      if (live && page) {
-        setCustomers(page);
-        setLoadedFor(needle);
+      setLoading(true);
+      try {
+        const res = await apiFetch(`${API}/crm/members?q=${encodeURIComponent(needle)}`);
+        const body = await safeJson<any>(res, null);
+        if (!live) return;
+        if (body && body.enabled === false) {
+          // Loyalty is off here: the till's own book, to pick from only.
+          const r = await apiFetch(
+            `${API}/customers?limit=${CUSTOMER_PAGE}${needle ? `&q=${encodeURIComponent(needle)}` : ""}`,
+          );
+          const page = await safeJson<Customer[] | null>(r, null);
+          if (!live) return;
+          setMode("book");
+          if (page) setCustomers(page);
+          setError(null);
+        } else if (res.ok && body && Array.isArray(body.members)) {
+          setMode("crm");
+          setMembers(body.members);
+          setError(null);
+        } else {
+          setMode("crm");
+          setError(body?.error || tr("pos.crm_unreachable"));
+        }
+      } catch {
+        if (live) setError(tr("pos.crm_unreachable"));
+      } finally {
+        if (live) setLoading(false);
       }
-    }, needle ? 250 : 0);
+    }, needle ? 300 : 0);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [visible, q]);
+  }, [visible, q, retryTick]);
 
-  const filtered = useMemo(() => {
-    const needle = q.trim();
-    // The page on screen was fetched for exactly this query, so the server has
-    // already filtered it — on more than this side can see, since the till's
-    // Customer type carries no last_name. Filtering again would drop rows the
-    // server just went and found.
-    if (!needle || loadedFor === needle) return customers;
-    // Otherwise a request is still in flight, and this keeps the list moving
-    // under the cashier's fingers. Phones are compared on `phoneMatchKey` so a
-    // number typed as 0644184887 still finds one stored as +66644184887.
-    const lower = needle.toLowerCase();
-    const digits = phoneMatchKey(needle);
-    return customers.filter((c) => {
-      if (c.name.toLowerCase().includes(lower)) return true;
-      if (!c.phone) return false;
-      return (
-        c.phone.toLowerCase().includes(lower) ||
-        (!!digits && phoneMatchKey(c.phone).includes(digits))
-      );
-    });
-  }, [customers, q, loadedFor]);
-
-  const canSaveCustomer = !!name.trim() && phoneValid;
-  // Nothing stopped a second tap from firing a second POST, and each one makes
-  // its own customer row. Two rows on one phone number is now two customers
-  // fighting over one loyalty account, so the repeated press this exists to
-  // absorb is exactly the one that used to cause the damage. A ref, not state:
-  // two taps in a frame would both read the same stale state value.
-  const savingRef = useRef(false);
-
-  const addCustomer = async () => {
-    if (savingRef.current) return;
-    // Claimed here rather than just before the POST: the duplicate check below
-    // is a round trip now, and a second tap landing inside it would run its own
-    // check, see no clash yet, and post a second row on the same number — the
-    // exact thing this guard exists to stop.
-    savingRef.current = true;
+  const pickMember = async (m: CrmMemberRow) => {
+    if (picking) return;
+    setPicking(m.phone);
     try {
-      await saveCustomer();
-    } finally {
-      savingRef.current = false;
-    }
-  };
-
-  const saveCustomer = async () => {
-    if (!name.trim()) {
-      showAlert(tr("pos.cant_save_customer"), tr("pos.customer_needs_a_name"));
-      return;
-    }
-    if (!phoneValid) {
-      // `phoneReason` is PhoneInput's own wording — "Too long (max 9 digits)",
-      // "Invalid Thailand mobile number". Nearly always the country picker
-      // still sitting on Thailand under a foreign number, so say that too.
-      showAlert(
-        tr("pos.cant_save_customer"),
-        `${phoneReason ?? tr("pos.check_the_phone_number")}\n\n${tr("pos.check_country_code")}`,
-      );
-      return;
-    }
-
-    // The same number on two customer rows used to be harmless — the phone was
-    // a note on a card. It decides who earns the points now: the CRM keys a
-    // membership on the number and never renames an existing one, so a second
-    // row quietly rings up against the first row's member, under the first
-    // row's name. The database holds one customer to a number now, so this is
-    // the courteous half of a refusal rather than a warning: it names who has
-    // the number and offers them, which is nearly always the customer the
-    // cashier was about to register a second time.
-    //
-    // Asked of the server, not of the list on screen: that list is one page of
-    // a shop-wide book, so the row already holding this number usually is not
-    // in it. Compared on `phoneMatchKey` rather than as a string, because the
-    // same number is stored both as E.164 and in the local form.
-    const key = phoneMatchKey(phone.trim());
-    let clash: Customer | undefined;
-    if (key) {
-      const hits = await apiFetch(
-        `${API}/customers?limit=20&q=${encodeURIComponent(phone.trim())}`,
-      ).then((r) => safeJson<Customer[]>(r, []));
-      clash = hits.find((x) => x.phone && phoneMatchKey(x.phone) === key);
-    }
-    if (clash) {
-      const use = await confirmDialog(
-        tr("pos.number_already_used"),
-        tr("pos.number_already_used_body", { name: clash.name }),
-        tr("pos.use_this_customer", { name: clash.name }),
-        false,
-      );
-      // No second row either way. Cancel leaves the form as it was, so a
-      // mistyped digit — the other reason to land here — can be corrected.
-      if (use) {
-        setName("");
-        setPhone("");
-        setPhoneReason(undefined);
-        setShowAdd(false);
-        onSelect(clash);
-      }
-      return;
-    }
-
-    let c: Customer | null = null;
-    try {
-      const res = await apiFetch(`${API}/customers`, {
+      const res = await apiFetch(`${API}/crm/members/pick`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), phone: phone.trim() || null }),
+        body: JSON.stringify({ phone: m.phone }),
       });
-      // The sentence, not the JSON around it: the refusal that lands here
-      // ("Somchai already uses this number") is one the cashier can act on,
-      // but only if they can read it.
       if (!res.ok) throw new Error(await apiErrorMessage(res));
-      c = await res.json();
+      const c = await safeJson<Customer | null>(res, null);
+      // Never select an object the cart can't render (it reads customer.name[0]).
+      if (!c || !c.id || !c.name) throw new Error(tr("common.unexpected_response_from_server"));
+      onSelect(c);
     } catch (e: any) {
-      showAlert(tr("common.couldnt_save_customer"), e?.message || tr("pos.please_try_again"));
-      return;
+      showAlert(tr("pos.crm_unreachable"), e?.message || tr("pos.please_try_again"));
+    } finally {
+      setPicking(null);
     }
-    // Guard against a success response missing the required field — never select
-    // an object the cart can't render (it reads customer.name[0]).
-    if (!c || !c.name) {
-      showAlert(tr("common.couldnt_save_customer"), tr("common.unexpected_response_from_server"));
-      return;
-    }
-    setCustomers((list) => [c!, ...list]);
-    setName("");
-    setPhone("");
-    setPhoneReason(undefined);
-    setShowAdd(false);
-    onSelect(c);
   };
+
+  const avatar = (name: string, color?: string) => (
+    <View style={[styles.custAvatar, { backgroundColor: color || "#94A3B8" }]}>
+      <Text style={styles.custAvatarText}>{name[0]?.toUpperCase() || "?"}</Text>
+    </View>
+  );
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -5230,100 +5168,99 @@ function CustomerModal({
               <Text style={styles.cancelText}>{tr("pos.cancel")}</Text>
             </TouchableOpacity>
             <Text style={styles.modalTitle}>
-              {showAdd ? tr("pos.new_customer") : tr("pos.search_customer")}
+              {mode === "book" ? tr("pos.search_customer") : tr("pos.crm_members")}
             </Text>
-            <TouchableOpacity onPress={() => setShowAdd((s) => !s)} testID="toggle-add-customer">
-              <Ionicons
-                name={showAdd ? "close" : "create-outline"}
-                size={22}
-                color={C.brand}
-              />
-            </TouchableOpacity>
+            <View style={{ width: 22, alignItems: "flex-end" }}>
+              {loading && <ActivityIndicator size="small" color={C.brand} />}
+            </View>
           </View>
 
-          {showAdd ? (
-            <View style={{ padding: 20, gap: 14 }}>
-              <TextInput
-                placeholder={tr("common.name")}
-                placeholderTextColor={C.ink3}
-                style={styles.textInput}
-                value={name}
-                onChangeText={setName}
-                testID="new-cust-name"
-              />
-              <PhoneInput
-                value={phone}
-                onChange={(e164, valid, reason) => {
-                  setPhone(e164);
-                  setPhoneValid(valid);
-                  setPhoneReason(reason);
-                }}
-                placeholder={tr("common.phone_optional")}
-                defaultCountryCode="TH"
-                testID="new-cust-phone"
-              />
-              <TouchableOpacity
-                // Deliberately NOT `disabled`. A dimmed button that swallows
-                // taps is how a cashier ends up pressing Save half a dozen
-                // times at a counter and concluding the till is broken — the
-                // reason it won't save is on screen, but never where they are
-                // looking. It stays dimmed to signal it won't go through, and
-                // says why when pressed.
-                style={[styles.saveCustBtn, !canSaveCustomer && { opacity: 0.4 }]}
-                onPress={addCustomer}
-                testID="save-customer"
-              >
-                <Text style={styles.saveCustText}>{tr("pos.save_and_select")}</Text>
+          <View style={styles.searchBox}>
+            <Ionicons name="search" size={18} color={C.ink3} />
+            <TextInput
+              placeholder={tr("pos.crm_member_search_hint")}
+              placeholderTextColor={C.ink3}
+              style={styles.searchInput2}
+              value={q}
+              onChangeText={setQ}
+              testID="cust-search"
+            />
+          </View>
+
+          {error ? (
+            <View style={styles.empty}>
+              <Text style={styles.emptyText}>{error}</Text>
+              <TouchableOpacity onPress={() => setRetryTick((t) => t + 1)} testID="cust-retry">
+                <Text style={[styles.cancelText, { marginTop: 10 }]}>{tr("pos.loyalty_retry")}</Text>
               </TouchableOpacity>
             </View>
-          ) : (
-            <>
-              <View style={styles.searchBox}>
-                <Ionicons name="search" size={18} color={C.ink3} />
-                <TextInput
-                  placeholder={tr("common.search")}
-                  placeholderTextColor={C.ink3}
-                  style={styles.searchInput2}
-                  value={q}
-                  onChangeText={setQ}
-                  testID="cust-search"
-                />
-              </View>
-              <FlatList
-                data={filtered}
-                keyExtractor={(i) => i.id}
-                ItemSeparatorComponent={() => <View style={styles.sep} />}
-                renderItem={({ item }) => (
-                  <TouchableOpacity
-                    style={styles.custRow}
-                    onPress={() => onSelect(item)}
-                    testID={`cust-${item.id}`}
-                  >
-                    <View style={[styles.custAvatar, { backgroundColor: item.color }]}>
-                      <Text style={styles.custAvatarText}>
-                        {item.name[0]?.toUpperCase() || "?"}
+          ) : mode === "book" ? (
+            <FlatList
+              data={customers}
+              keyExtractor={(i) => i.id}
+              ItemSeparatorComponent={() => <View style={styles.sep} />}
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={styles.custRow}
+                  onPress={() => onSelect(item)}
+                  testID={`cust-${item.id}`}
+                >
+                  {avatar(item.name, item.color)}
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.custRowName} numberOfLines={1}>{item.name}</Text>
+                    {item.phone && <Text style={styles.custRowPhone}>{item.phone}</Text>}
+                    {item.last_visit && (
+                      <Text style={styles.custRowLast}>
+                        {tr("pos.last_visit")} {item.last_visit}
                       </Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.custRowName} numberOfLines={1}>
-                        {item.name}
-                      </Text>
-                      {item.phone && <Text style={styles.custRowPhone}>{item.phone}</Text>}
-                      {item.last_visit && (
-                        <Text style={styles.custRowLast}>
-                          {tr("pos.last_visit")} {item.last_visit}
-                        </Text>
-                      )}
-                    </View>
-                  </TouchableOpacity>
-                )}
-                ListEmptyComponent={
-                  <View style={styles.empty}>
-                    <Text style={styles.emptyText}>{tr("common.no_customers")}</Text>
+                    )}
                   </View>
-                }
-              />
-            </>
+                </TouchableOpacity>
+              )}
+              ListEmptyComponent={
+                <View style={styles.empty}>
+                  <Text style={styles.emptyText}>{tr("common.no_customers")}</Text>
+                </View>
+              }
+            />
+          ) : (
+            <FlatList
+              data={members}
+              keyExtractor={(m) => m.phone}
+              keyboardShouldPersistTaps="handled"
+              ItemSeparatorComponent={() => <View style={styles.sep} />}
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={[styles.custRow, !!picking && picking !== item.phone && { opacity: 0.5 }]}
+                  onPress={() => pickMember(item)}
+                  disabled={!!picking}
+                  testID={`crm-member-${item.phone}`}
+                >
+                  {avatar(item.name || item.phone)}
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.custRowName} numberOfLines={1}>
+                      {item.name || item.phone}
+                    </Text>
+                    <Text style={styles.custRowPhone}>{item.phone}</Text>
+                    {(!!item.tier || !!item.points_balance) && (
+                      <Text style={styles.custRowLast}>
+                        {[item.tier, item.points_balance != null
+                          ? tr("pos.crm_points", { points: Math.floor(Number(item.points_balance) || 0) })
+                          : null].filter(Boolean).join(" · ")}
+                      </Text>
+                    )}
+                  </View>
+                  {picking === item.phone && <ActivityIndicator size="small" color={C.brand} />}
+                </TouchableOpacity>
+              )}
+              ListEmptyComponent={
+                mode === "crm" && !loading ? (
+                  <View style={styles.empty}>
+                    <Text style={styles.emptyText}>{tr("pos.no_members_found")}</Text>
+                  </View>
+                ) : undefined
+              }
+            />
           )}
         </View>
       </View>
@@ -7628,13 +7565,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: C.ink,
   },
-  saveCustBtn: {
-    backgroundColor: C.brand,
-    padding: 14,
-    borderRadius: 10,
-    alignItems: "center",
-  },
-  saveCustText: { color: C.surface, fontSize: 15, fontWeight: "700" },
 
   // Order Hub
   orderHub: {

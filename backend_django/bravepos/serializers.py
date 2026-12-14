@@ -288,8 +288,10 @@ class CustomerSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'name', 'phone', 'last_visit', 'color',
             'last_name', 'gender', 'birth_date', 'group',
-            'tax_id', 'tax_branch', 'address', 'email',
+            'tax_id', 'tax_branch', 'address', 'email', 'crm_member_id',
         ]
+        # Set only by picking a CRM member (loyalty.customer_for_member).
+        read_only_fields = ['crm_member_id']
 
     def validate_birth_date(self, value):
         return value or None
