@@ -1,11 +1,10 @@
 """Saving a product tells you what went wrong instead of 500ing.
 
-Nothing on ``Product`` is unique, so a resubmitted create form is
-indistinguishable from a genuinely new product.  On 2026-08-26 that is exactly
-what happened: ``POST /backoffice/products/new`` twice, eleven seconds apart,
-from one form — two rows in the catalogue, and ten minutes afterwards spent
-editing both.  The admin had seen a browser error, gone back and tried again,
-with no way to tell that the first save had landed.
+On 2026-08-26 one create form was POSTed twice, eleven seconds apart — two
+rows in the catalogue, and ten minutes afterwards spent editing both.  That
+was answered with a warning that a second Save let through.  Since a
+product's name became what matches it at every branch, a branch has one
+product per name (Removed ones included) and the second save is refused.
 
 The other half is the fields themselves.  Every one of them went straight from
 ``request.POST`` to the column: ``Decimal("ten")`` raises, ``Decimal("NaN")``
@@ -75,60 +74,73 @@ class ProductFormTestCase(TestCase):
         return self.client.post(
             f"{url}?branch={branch.id}", self.form(**overrides), follow=follow)
 
+    def here(self, branch=None):
+        """Products at ``branch`` (this one by default).  A new product is
+        created at every branch now, so counting all rows counts copies."""
+        return Product.objects.filter(branch=branch or self.branch)
+
     def assertNotSaved(self, response, *, count=0):
         """The form came back rather than redirecting, and nothing was written."""
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(Product.objects.count(), count)
+        self.assertEqual(self.here().count(), count)
 
 
 class DuplicateProductTests(ProductFormTestCase):
-    """A second save of the same name warns once, then goes through."""
+    """A branch has one product per name: a second save of it is refused."""
 
     def test_first_save_creates_the_product(self):
         response = self.post_new()
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(Product.objects.count(), 1)
+        self.assertEqual(self.here().count(), 1)
 
     def test_resubmitting_the_same_form_does_not_create_a_second(self):
         self.post_new()
         response = self.post_new()
         self.assertNotSaved(response, count=1)
-        self.assertContains(response, "may already exist")
+        self.assertContains(response, "this name is taken")
 
-    def test_the_warning_names_the_product_already_there(self):
+    def test_the_refusal_names_the_product_already_there(self):
         self.post_new()
         response = self.post_new()
-        existing = Product.objects.get()
+        existing = self.here().get()
         self.assertContains(response, str(existing.id))
         self.assertContains(response, "Ari")
 
-    def test_confirming_creates_the_second_one(self):
-        self.post_new()
+    def test_the_old_confirm_no_longer_lets_a_second_through(self):
         self.post_new()
         response = self.post_new(confirm_duplicate="1")
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(Product.objects.count(), 2)
+        self.assertNotSaved(response, count=1)
 
     def test_the_match_ignores_case_and_surrounding_space(self):
         self.post_new()
         response = self.post_new(name="  cherry mousse pop  ")
         self.assertNotSaved(response, count=1)
 
-    def test_another_branch_may_hold_the_same_name(self):
+    def test_a_removed_product_holds_its_name_and_is_offered_back(self):
         self.post_new()
+        self.here().update(active=False)
+        response = self.post_new()
+        self.assertNotSaved(response, count=1)
+        self.assertContains(response, "under Removed")
+        self.assertContains(response, "Restore")
+
+    def test_another_branch_already_has_it_as_a_copy(self):
+        self.post_new()
+        # Created there too, so adding it there again is the same refusal.
+        self.assertEqual(self.here(self.other).count(), 1)
         response = self.post_new(branch=self.other)
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(Product.objects.count(), 2)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "this name is taken")
 
     def test_a_different_name_saves_straight_away(self):
         self.post_new()
         response = self.post_new(name="Cherry Mousse Pop Large")
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(Product.objects.count(), 2)
+        self.assertEqual(self.here().count(), 2)
 
     def test_a_product_is_not_a_duplicate_of_itself(self):
         self.post_new()
-        product = Product.objects.get()
+        product = self.here().get()
         response = self.client.post(
             reverse("backoffice:product_detail", args=[product.id]),
             self.form(price="130.00"))
@@ -136,14 +148,14 @@ class DuplicateProductTests(ProductFormTestCase):
         product.refresh_from_db()
         self.assertEqual(product.price, Decimal("130.00"))
 
-    def test_renaming_onto_a_name_already_taken_warns(self):
+    def test_renaming_onto_a_name_already_taken_is_refused(self):
         self.post_new()
         self.post_new(name="Cherry Mousse Pop Large")
-        large = Product.objects.get(name="Cherry Mousse Pop Large")
+        large = self.here().get(name="Cherry Mousse Pop Large")
         response = self.client.post(
             reverse("backoffice:product_detail", args=[large.id]), self.form())
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "may already exist")
+        self.assertContains(response, "this name is taken")
         large.refresh_from_db()
         self.assertEqual(large.name, "Cherry Mousse Pop Large")
 
@@ -219,17 +231,17 @@ class ProductNumberFieldTests(ProductFormTestCase):
     def test_a_price_at_the_limit_saves(self):
         response = self.post_new(price="99999999.99")
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(Product.objects.get().price, Decimal("99999999.99"))
+        self.assertEqual(self.here().get().price, Decimal("99999999.99"))
 
     def test_a_posted_stock_count_is_ignored(self):
         response = self.post_new(stock="50")
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(Product.objects.get().stock, 0)
+        self.assertEqual(self.here().get().stock, 0)
 
     def test_blank_numbers_stay_at_zero(self):
         response = self.post_new(price="", cost="", stock="", par_level="")
         self.assertEqual(response.status_code, 302)
-        product = Product.objects.get()
+        product = self.here().get()
         self.assertEqual(product.price, Decimal("0"))
         self.assertEqual(product.stock, 0)
 
@@ -247,7 +259,7 @@ class RefusedSaveKeepsTheTypingTests(ProductFormTestCase):
 
     def test_a_refused_edit_leaves_the_stored_product_alone(self):
         self.post_new()
-        product = Product.objects.get()
+        product = self.here().get()
         response = self.client.post(
             reverse("backoffice:product_detail", args=[product.id]),
             self.form(name="Renamed", price="ten baht"))
@@ -258,7 +270,7 @@ class RefusedSaveKeepsTheTypingTests(ProductFormTestCase):
 
     def test_a_refused_edit_shows_the_attempted_values(self):
         self.post_new()
-        product = Product.objects.get()
+        product = self.here().get()
         response = self.client.post(
             reverse("backoffice:product_detail", args=[product.id]),
             self.form(name="Renamed", price="ten baht"))
@@ -273,8 +285,8 @@ class SavedProductSaysSoTests(ProductFormTestCase):
     that says the write happened.  The admin's only way to check was to open
     the catalogue and look, and the alternative they actually took was to
     press Save again: that is how one product got created twice on 26 August
-    (see `DuplicateProductTests`).  The duplicate warning catches the second
-    press; this catches the doubt that causes it.
+    (see `DuplicateProductTests`).  The name rule refuses the second press;
+    this catches the doubt that causes it.
     """
 
     def test_creating_a_product_confirms_it(self):
@@ -284,7 +296,7 @@ class SavedProductSaysSoTests(ProductFormTestCase):
 
     def test_saving_an_edit_confirms_it(self):
         self.post_new(follow=True)
-        product = Product.objects.get()
+        product = self.here().get()
         response = self.client.post(
             reverse("backoffice:product_detail", args=[product.id]),
             self.form(price="130.00"), follow=True)
@@ -297,8 +309,8 @@ class SavedProductSaysSoTests(ProductFormTestCase):
         self.assertNotSaved(response)
         self.assertNotContains(response, "added to the catalogue")
 
-    def test_the_duplicate_warning_is_not_a_confirmation(self):
+    def test_the_name_refusal_is_not_a_confirmation(self):
         self.post_new(follow=True)
         response = self.post_new()
-        self.assertEqual(Product.objects.count(), 1)
+        self.assertEqual(self.here().count(), 1)
         self.assertNotContains(response, "added to the catalogue")

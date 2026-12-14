@@ -73,6 +73,7 @@
         </td>
         <td>
           {% if d.kind == 'free' %}Free: {% if d.free_category %}any {{ d.free_category.name }}{% else %}{{ d.free_product.name|default:"—" }}{% endif %} × {{ d.free_qty }} each
+            {% if d.auto_apply %}<span class="tag t-info" title="Added on the till by itself">Auto</span>{% endif %}
           {% elif d.kind == 'percent' %}<span class="money">{{ d.value|floatformat:"-2" }}%</span>
           {% else %}<span class="money">฿{{ d.value|floatformat:2 }}</span>{% endif %}
           {% if d.applies_to == 'combo' and d.kind != 'free' %}<div class="sub">off the set</div>{% endif %}

@@ -319,7 +319,7 @@ class HostileFormTests(HostileDataMixin, TestCase):
              "unit": str(self.unit.id), "tax_type": "V",
              "sku": "CK-999", "barcode": "39991", "name_th": "", "image_url": ""},
         )
-        created = Product.objects.get(name="New Cookie")
+        created = Product.objects.get(name="New Cookie", branch=self.branch)
         self.assertEqual(created.par_level, 20, "par level was not saved")
         self.assertEqual(created.counter_stock, 3, "a new product keeps 3 for the counter")
 
@@ -840,9 +840,12 @@ class PaymentIsAdminOnlyTests(HostileDataMixin, TestCase):
             reverse("backoffice:branch_detail", args=[self.branch.id]), {
                 "name": self.branch.name, "code": self.branch.code,
                 "tax_id": "", "pos_id": "", "address": "9 New Road",
-                "phone": "021112222", "logo_url": "", "open_time": "06:30",
+                "logo_url": "", "open_time": "06:30",
                 "close_time": "21:00", "peak_account_code": "BSV003",
                 "active": "on",
+                "phone__id": [""], "phone__phone_number": ["021112222"],
+                "phone__phone_type": ["Shop"], "phone__start_date": [""],
+                "phone__end_date": [""],
             })
         self.branch.refresh_from_db()
         self.assertEqual(self.branch.open_time, "06:30")

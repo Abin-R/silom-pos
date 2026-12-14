@@ -160,11 +160,11 @@ def fanout_add_on(add_on, *, previous_name=None, branches=None):
 
 
 def _target_products(target, products):
-    """``target``'s own copies of ``products``: by Shopster ID, then name."""
+    """``target``'s own copies of ``products``, matched by name."""
     qs = target.products.filter(active=True)
     found = []
     for p in products:
-        dest = find_product(qs, barcodes=[p.barcode] if p.barcode else [], names=[p.name])
+        dest = find_product(qs, names=[p.name])
         if dest is not None:
             found.append(dest)
     return found

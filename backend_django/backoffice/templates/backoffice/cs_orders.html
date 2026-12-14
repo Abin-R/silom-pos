@@ -1,0 +1,237 @@
+{% extends "backoffice/base.html" %}
+{% load humanize backoffice_ui %}
+{% comment %}
+  CS orders by when they go out, soonest first, a day at a time.
+
+  The date range is the delivery date (default: today and the six days after).
+  A search ignores it and looks across every date.  Nothing here changes an
+  order's status: that is done on the order, one at a time.  The one thing
+  done to several orders at once is giving them a driver.
+{% endcomment %}
+
+{% block title %}Customer orders{% endblock %}
+{% block page_title %}Customer orders{% endblock %}
+{% block page_sub %}
+  <div class="tb-sub">
+    {% if query %}Searching every date for “{{ query }}”{% else %}By delivery or pickup time{% endif %}
+    · {{ paginator.count|intcomma }} order{{ paginator.count|pluralize }}
+  </div>
+{% endblock %}
+
+{% block topbar %}
+  <div class="ctl ctl-search">
+    <svg><use href="#i-search"/></svg>
+    <input type="search" name="q" value="{{ query }}" form="filterForm"
+           placeholder="Reference, phone, name, address or bill no.">
+  </div>
+{% endblock %}
+
+{% block topbar_end %}
+  {% comment %}
+    The logistics sheet: what the list shows (dates, delivery/pickup, driver)
+    as a new tab of "Schedule Delivery Man", in the layout the calendar add-on
+    made (bravepos.logistics_sheet).  Opens the new sheet in its own tab.
+  {% endcomment %}
+  <form method="post" action="{% url 'backoffice:cs_orders_export_sheet' %}" target="_blank" style="display:inline">
+    {% csrf_token %}
+    <input type="hidden" name="from" value="{{ date_from }}">
+    <input type="hidden" name="to" value="{{ date_to }}">
+    {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+    {% if driver_param %}<input type="hidden" name="driver" value="{{ driver_param }}">{% endif %}
+    <button type="submit" class="btn" title="Placed and fulfilled orders for these dates and this driver">Export to Google Sheet</button>
+  </form>
+  <a class="btn" href="{% url 'backoffice:cs_drivers' %}"><svg><use href="#i-truck"/></svg> Drivers</a>
+  <a class="btn btn-blue" href="{% url 'backoffice:cs_take_order' %}"><svg><use href="#i-plus"/></svg> Take order</a>
+{% endblock %}
+
+{% block filter_extra %}
+  <input type="hidden" name="status" value="{{ status }}">
+  {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="row tight" style="flex-wrap:wrap;gap:10px;margin-bottom:12px">
+  <div class="seg" id="statusSeg">
+    {% for key, label, count in statuses %}
+      <a class="{% if status == key %}on{% endif %}" href="?{% qs_replace request status=key page=None %}">
+        {{ label }}&nbsp;<span style="color:var(--mut)">{{ count }}</span></a>
+    {% endfor %}
+  </div>
+  <div class="seg" id="kindSeg">
+    <a class="{% if not kind %}on{% endif %}" href="?{% qs_replace request kind=None page=None %}">All</a>
+    <a class="{% if kind == 'delivery' %}on{% endif %}" href="?{% qs_replace request kind='delivery' page=None %}">Delivery</a>
+    <a class="{% if kind == 'pickup' %}on{% endif %}" href="?{% qs_replace request kind='pickup' page=None %}">Pickup</a>
+  </div>
+  <div class="ctl">
+    <svg><use href="#i-truck"/></svg>
+    <select name="driver" form="filterForm" aria-label="Driver" onchange="this.form.submit()" id="driverFilter">
+      <option value="">Any driver</option>
+      <option value="none" {% if driver_param == 'none' %}selected{% endif %}>No driver yet</option>
+      {% for d in all_drivers %}
+        <option value="{{ d.id }}" {% if driver_param == d.id|stringformat:'s' %}selected{% endif %}>{{ d.name }}{% if not d.active %} (off){% endif %}</option>
+      {% endfor %}
+    </select>
+  </div>
+</div>
+
+<form method="post" action="{% url 'backoffice:cs_orders_assign_driver' %}" id="assignForm">
+  {% csrf_token %}
+  <input type="hidden" name="back" value="{{ back }}">
+  <div class="panel">
+    <div class="panel-h" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span id="tickCount">Tick delivery orders to give them a driver</span>
+      <div class="spacer" style="flex:1"></div>
+      <div class="ctl">
+        <svg><use href="#i-truck"/></svg>
+        <select name="driver" id="assignDriver" aria-label="Driver to give">
+          <option value="">No driver</option>
+          {% for d in drivers %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn btn-blue" id="assignBtn" disabled>
+        <svg><use href="#i-truck"/></svg> Give driver</button>
+    </div>
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th style="width:34px"><input type="checkbox" id="tickAll" aria-label="Tick all"></th>
+          <th style="width:70px">Time</th>
+          <th style="width:120px">Order</th>
+          <th>Customer</th>
+          <th>Items</th>
+          <th>Where</th>
+          <th style="width:120px">Driver</th>
+          <th class="r" style="width:110px">Total</th>
+          <th style="width:100px">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+          {% with cs=r.cs %}
+          {% ifchanged r.day %}
+          <tr class="day-row"><td colspan="9" style="background:var(--sunk);font-weight:620;color:var(--txt2)">
+            {% if r.day %}{% if r.day == today %}Today · {% endif %}{{ r.day|date:"l j M Y" }}{% else %}No time yet{% endif %}
+          </td></tr>
+          {% endifchanged %}
+          <tr data-ref="{{ cs.reference }}">
+            <td>
+              {% if cs.is_delivery and cs.status != 'cancelled' %}
+                <input type="checkbox" name="order" value="{{ cs.id }}" class="tick" aria-label="Tick {{ cs.reference }}">
+              {% endif %}
+            </td>
+            <td class="money">{% if cs.delivery_at %}{{ cs.delivery_at|date:"H:i" }}{% else %}—{% endif %}</td>
+            <td>
+              <a href="{% url 'backoffice:cs_take_order_edit' order_id=cs.id %}"><b style="font-weight:620;color:var(--txt)">{{ cs.reference }}</b></a>
+              {% if cs.order %}<div style="font-size:12px;color:var(--mut)">Bill {{ cs.order.order_number }}</div>{% endif %}
+              <a href="#" class="view-summary" style="font-size:12px" data-url="{% url 'backoffice:cs_order_logistics_summary' order_id=cs.id %}">View summary</a>
+            </td>
+            <td>
+              {{ cs.customer_name|default:"—" }}
+              <div style="font-size:12px;color:var(--mut)">{{ cs.phone }}{% if r.source_label %} · {{ r.source_label }}{% endif %}</div>
+            </td>
+            <td style="max-width:260px">{{ r.items_line|truncatechars:90 }}</td>
+            <td style="max-width:260px">
+              {% if cs.is_delivery %}
+                <span class="tag t-info">Delivery</span> {{ cs.address|truncatechars:60 }}
+                {% if cs.recipient_name %}<div style="font-size:12px;color:var(--mut)">To {{ cs.recipient_name }} {{ cs.recipient_phone }}</div>{% endif %}
+              {% else %}
+                <span class="tag t-purple">Pickup</span> {{ cs.pickup_branch.name|default:"" }}
+              {% endif %}
+            </td>
+            <td>{% if cs.is_delivery %}{{ cs.driver.name|default:"—" }}{% endif %}</td>
+            <td class="r money">
+              ฿{{ cs.total|floatformat:2|intcomma }}
+              {% if cs.status == 'placed' and cs.outstanding > 0 %}
+                <div style="font-size:12px;color:var(--amber)">฿{{ cs.outstanding|floatformat:2|intcomma }} owed</div>
+              {% endif %}
+              <div style="font-size:12px;color:var(--mut)">{{ cs.get_payment_method_display }}</div>
+            </td>
+            <td>
+              <span class="tag {% if cs.status == 'placed' %}t-ok{% elif cs.status == 'fulfilled' %}t-purple{% elif cs.status == 'cancelled' %}t-out{% else %}t-low{% endif %}">{{ cs.get_status_display }}</span>
+              {% if cs.needs_reprint %}<div style="font-size:12px;color:var(--amber)">Reprint slip</div>{% endif %}
+            </td>
+          </tr>
+          {% endwith %}
+        {% empty %}
+          <tr><td colspan="9" class="empty">
+            <svg><use href="#i-inbox"/></svg>
+            {% if query %}No order matches “{{ query }}”.{% else %}No orders for these dates.{% endif %}
+          </td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% include "backoffice/_pagination.html" %}
+  </div>
+</form>
+
+{% comment %}
+  What Shopster's Google Calendar event showed logistics, now that the
+  calendar is not used (cs_orders.logistics_summary).
+{% endcomment %}
+<dialog id="summaryDlg" style="max-width:640px;width:92vw;border:1px solid var(--line);border-radius:12px;padding:0">
+  <div style="padding:14px 18px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:flex-start">
+    <b id="summaryTitle" style="flex:1;font-weight:620"></b>
+    <button type="button" class="btn btn-sm" id="summaryCopy">Copy</button>
+    <button type="button" class="btn btn-sm" id="summaryClose">Close</button>
+  </div>
+  <pre id="summaryText" style="margin:0;padding:14px 18px;white-space:pre-wrap;word-break:break-word;font:inherit;font-size:13.5px;max-height:70vh;overflow:auto"></pre>
+</dialog>
+
+<script>
+(function () {
+  const dlg = document.getElementById('summaryDlg');
+  document.querySelectorAll('.view-summary').forEach((a) => a.addEventListener('click', async (e) => {
+    e.preventDefault();
+    document.getElementById('summaryTitle').textContent = 'Loading…';
+    document.getElementById('summaryText').textContent = '';
+    dlg.showModal();
+    try {
+      const res = await fetch(a.dataset.url, {credentials: 'same-origin'});
+      if (!res.ok) throw new Error(`The server answered ${res.status}.`);
+      const data = await res.json();
+      document.getElementById('summaryTitle').textContent = data.title;
+      // Links in the text open in a new tab; everything else stays plain text.
+      const pre = document.getElementById('summaryText');
+      data.text.split(/(https?:\/\/\S+)/).forEach((part, i) => {
+        if (i % 2) { const l = document.createElement('a'); l.href = part; l.target = '_blank'; l.rel = 'noopener'; l.textContent = part; pre.appendChild(l); }
+        else pre.appendChild(document.createTextNode(part));
+      });
+    } catch (err) {
+      document.getElementById('summaryTitle').textContent = 'Could not load the summary';
+      document.getElementById('summaryText').textContent = err.message;
+    }
+  }));
+  document.getElementById('summaryClose').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  document.getElementById('summaryCopy').addEventListener('click', async () => {
+    const text = document.getElementById('summaryTitle').textContent + '\n' + document.getElementById('summaryText').textContent;
+    try { await navigator.clipboard.writeText(text); window.boToast ? window.boToast('Summary copied.') : null; }
+    catch (err) { alert('Copy did not work: select the text and copy it.'); }
+  });
+})();
+</script>
+
+<script>
+(function () {
+  const ticks = () => Array.from(document.querySelectorAll('#assignForm .tick'));
+  const all = document.getElementById('tickAll');
+  const btn = document.getElementById('assignBtn');
+  const label = document.getElementById('tickCount');
+  function refresh() {
+    const n = ticks().filter(t => t.checked).length;
+    btn.disabled = n === 0;
+    label.textContent = n ? `${n} order${n === 1 ? '' : 's'} ticked` : 'Tick delivery orders to give them a driver';
+    all.checked = n > 0 && n === ticks().length;
+  }
+  all.addEventListener('change', () => { ticks().forEach(t => { t.checked = all.checked; }); refresh(); });
+  ticks().forEach(t => t.addEventListener('change', refresh));
+  document.getElementById('assignForm').addEventListener('submit', e => {
+    const sel = document.getElementById('assignDriver');
+    const n = ticks().filter(t => t.checked).length;
+    const who = sel.value ? sel.options[sel.selectedIndex].text : 'no driver';
+    if (!confirm(`Give ${n} order${n === 1 ? '' : 's'} to ${who}?`)) e.preventDefault();
+  });
+  refresh();
+})();
+</script>
+{% endblock %}

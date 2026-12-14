@@ -56,9 +56,15 @@ import { showAlert, confirmDialog } from "../lib/dialog";
 import { whileAway } from "../lib/appLock";
 import { phoneMatchKey } from "../lib/phone";
 import { permissionsOf, type Permission } from "../lib/permissions";
+import { ReadOnlyContext, useReadOnly, useReadOnlyFlag } from "../lib/readOnly";
+import { toReceiptOrder as csSlipReceipt } from "../lib/useCsSlipPrinting";
 import { methodLabel } from "../lib/payments";
 import { refreshRefundDue, useRefundDue, type LatePayment } from "../lib/refundDue";
 import { canSaveStockIn, loadStockInTypes, type StockInType } from "../lib/stockInTypes";
+import {
+  convertedLabel, entryText, isWholeCount, isWholePackages, nextUnitId, rescalePrice, unitFactor,
+  unitIdByName, wholeQty, type BuyUnit,
+} from "../lib/stockUnits";
 import {
   Btn, Col, Empty, KV, Lbl, MixRow, Money, Notice, Panel, PanelHead, Pill,
   Rank, SearchField, Spacer, Stat, TCell, THead, TRow, TText, Tag, Toggle,
@@ -104,11 +110,17 @@ type Product = {
   id: string; name: string; name_th?: string; price: number; cost: number;
   category_id: string; image_url: string; image_base64?: string; is_favorite: boolean;
   stock: number; tax_type: string; product_type: string; barcode?: string;
+  // Stock in by a buying unit (test branches): the product's own unit, and
+  // the units it is bought in — [] elsewhere, absent from older servers.
+  unit_name?: string; buy_units?: BuyUnit[];
 };
 type StockDocItem = {
   product_id?: string | null; barcode: string; product_name: string;
   qty: number; price: number; discount: number; total: number;
   before_qty?: number; reconcile_qty?: number;
+  // Set when the line was received in a buying unit: "2" "KG" of 4 each.
+  entry_unit?: string; entry_qty?: number | string | null;
+  entry_factor?: number | null; entry_price?: number | string | null;
 };
 type StockDoc = {
   id: string; type: "in" | "out" | "adjust" | "check"; document_no: string;
@@ -172,6 +184,9 @@ type Order = {
   cancel_type?: "" | "void" | "refund";
   // Too old to be voided or refunded: the server says so, and refuses both.
   cancel_closed?: boolean;
+  // The bill's free items, for the slip (dry ice and other promotions' free
+  // items). Empty unless the branch prints them on the customer slip.
+  free_items?: { product_id: string; name: string; qty: number; code?: string; label?: string }[];
 };
 
 // What /orders/<id>/tax-invoice stores and returns.  ``issued_by`` /
@@ -231,6 +246,11 @@ export default function Admin() {
   const [perms, setPerms] = useState<Set<Permission>>(new Set());
   const isAdmin = role === "admin";
   const can = (p: Permission) => perms.has(p);
+  // The CS team branch's tablet changes nothing (lib/readOnly.ts): its
+  // permissions to write are off whatever the staff member's ticks say, and
+  // the sections below read the flag from ReadOnlyContext.
+  const readOnly = useReadOnly();
+  const canWrite = (p: Permission) => !readOnly && can(p);
 
   useEffect(() => {
     (async () => {
@@ -376,14 +396,23 @@ export default function Admin() {
         menuOpen={isWide ? !railCollapsed : sidebarOpen}
       />
 
+      <ReadOnlyContext.Provider value={readOnly}>
       <View style={styles.content}>
+        {readOnly && (
+          <View style={styles.readOnlyBanner} testID="read-only-banner">
+            <Ionicons name="lock-closed-outline" size={15} color={C.warnDark} />
+            <Text style={styles.readOnlyBannerText}>
+              {tr("read_only.badge")} · {tr("read_only.body")}
+            </Text>
+          </View>
+        )}
         {section === "reports" && <Reports isWide={isWide} />}
         {section === "transactions" && (
           <Transactions
             isWide={isWide}
             reprint={reprintReceipt}
             staff={staff || "Admin"}
-            canSettleLate={can("settle_late_payments")}
+            canSettleLate={canWrite("settle_late_payments")}
           />
         )}
         {section === "inventory" && (
@@ -394,9 +423,9 @@ export default function Admin() {
           />
         )}
         {section === "customers" && (
-          <Customers isWide={isWide} branchId={activeBranchId} canManage={can("manage_customers")} />
+          <Customers isWide={isWide} branchId={activeBranchId} canManage={canWrite("manage_customers")} />
         )}
-        {section === "products" && <Products isWide={isWide} canManage={can("manage_products")} />}
+        {section === "products" && <Products isWide={isWide} canManage={canWrite("manage_products")} />}
         {section === "drawer" && <Drawer isWide={isWide} staff={staff || "Admin"} />}
         {section === "settings" && (
           <SettingsView
@@ -412,6 +441,7 @@ export default function Admin() {
           />
         )}
       </View>
+      </ReadOnlyContext.Provider>
     </AppShell>
   );
 }
@@ -529,6 +559,8 @@ function Reports({ isWide }: { isWide: boolean }) {
           contentContainerStyle={{ gap: 16, paddingBottom: 8 }}
           showsVerticalScrollIndicator={false}
         >
+          {/* No profit or GP%: either one next to the sales gives the cost away,
+              and cost is for the backoffice only. */}
           {/* Only the headline metric gets the blue sparkline — if every card
               is blue the eye has nowhere to land first. */}
           <View style={[styles.statRow, !isWide && { flexWrap: "wrap" }]}>
@@ -538,8 +570,6 @@ function Reports({ isWide }: { isWide: boolean }) {
               tintFg={C.brand}
               label={tr("admin.net_sales")}
               value={THB(data.total_sales)}
-              delta={`GP ${(data.gp_percent ?? 0).toFixed(1)}%`}
-              deltaDir={(data.gp_percent ?? 0) >= 60 ? "up" : "down"}
               spark={timeline.map((t) => t.value)}
               sparkAccent
               dense={dense}
@@ -553,16 +583,6 @@ function Reports({ isWide }: { isWide: boolean }) {
               dense={dense}
               value={String(data.tx_count ?? 0)}
               delta={`${THB(data.avg_bill)} average bill`}
-              style={!isWide ? { minWidth: "46%" } : undefined}
-            />
-            <Stat
-              icon="trending-up-outline"
-              tint={C.accentTint}
-              tintFg={C.accentDark}
-              label={tr("admin.profit")}
-              dense={dense}
-              value={THB(data.profit)}
-              delta={`after ${THB(data.cost)} cost`}
               style={!isWide ? { minWidth: "46%" } : undefined}
             />
             <Stat
@@ -1861,6 +1881,7 @@ function TransactionDetail({
   // not a single action — see the reference POS's พิมพ์ซ้ำ popup.
   const [menuOpen, setMenuOpen] = useState(false);
   const [taxFlowOpen, setTaxFlowOpen] = useState(false);
+  const readOnly = useReadOnlyFlag();
 
   const isVoided = order.status === "cancel";
   const isRefunded = isVoided && order.cancel_type === "refund";
@@ -1897,9 +1918,14 @@ function TransactionDetail({
     branch_pos_id: order.branch_pos_id || "",
     // ``parent_id`` marks an add-on line (the server sends it right after
     // its line); it prints indented under it.
-    items: order.items.map((it: any) => ({
-      name: it.name, qty: it.qty, price: it.price, ...(it.parent_id ? { addon: true } : {}),
-    })),
+    // Then the free items, "ฟรี" in place of an amount — sent only where the
+    // branch prints them on the customer slip, so the reprint matches.
+    items: [
+      ...order.items.map((it: any) => ({
+        name: it.name, qty: it.qty, price: it.price, ...(it.parent_id ? { addon: true } : {}),
+      })),
+      ...(order.free_items || []).map((f) => ({ name: f.name, qty: f.qty, price: 0, free: true })),
+    ],
     subtotal: Number(order.subtotal) || 0,
     discount_amount: Number(order.discount_amount) || 0,
     total: order.total,
@@ -1960,6 +1986,31 @@ function TransactionDetail({
       if (await sendPrint(receipt)) {
         await sendPrint({ ...receipt, doc_type: "packer" });
       }
+    } catch (e: any) {
+      showAlert(tr("admin.print_failed"), e?.message || String(e));
+    } finally {
+      setReprintBusy(false);
+    }
+  };
+
+  // On the CS branch's tablet a bill is a CS order's sale, and Re-print gives
+  // the kitchen slip that tablet prints, not a customer receipt.  The server
+  // answers 404 for a bill that is not a CS order's (or an older server
+  // without the endpoint): then the usual document menu opens.
+  const printCsSlip = async () => {
+    setReprintBusy(true);
+    try {
+      const res = await apiFetch(`${API}/cs-slips/for-order/${order.id}`);
+      if (res.status === 404) {
+        setMenuOpen(true);
+        return;
+      }
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showAlert(tr("admin.print_failed"), body?.detail || `HTTP ${res.status}`);
+        return;
+      }
+      await sendPrint(csSlipReceipt(body));
     } catch (e: any) {
       showAlert(tr("admin.print_failed"), e?.message || String(e));
     } finally {
@@ -2061,14 +2112,14 @@ function TransactionDetail({
           <View style={styles.tdActions}>
             <TouchableOpacity
               style={[styles.tdReprintBtn, reprintBusy && { opacity: 0.6 }]}
-              onPress={() => setMenuOpen(true)}
+              onPress={() => (readOnly ? printCsSlip() : setMenuOpen(true))}
               disabled={reprintBusy}
               testID={`reprint-${order.order_number}`}
             >
               <Ionicons name="print-outline" size={15} color={C.surface} />
               <Text style={styles.tdReprintText}>{reprintBusy ? tr("admin.printing") : tr("admin.re_print")}</Text>
             </TouchableOpacity>
-            {!order.cancel_closed && (
+            {!order.cancel_closed && !readOnly && (
               <>
                 <TouchableOpacity
                   style={[styles.tdCancelBtn, (isVoided || !!cancelBusy) && styles.tdCancelBtnDisabled]}
@@ -2215,6 +2266,8 @@ function ReprintMenu({
   onFullTaxInvoice: () => void;
 }) {
   useT(); // re-render this screen when the language changes
+  // The full tax invoice saves the buyer and the invoice before printing.
+  const readOnly = useReadOnlyFlag();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <TouchableOpacity style={styles.tiBackdrop} activeOpacity={1} onPress={onClose}>
@@ -2237,13 +2290,15 @@ function ReprintMenu({
           {/* Always offered. A branch still waiting on its Revenue Department
               machine number prints the invoice with the POS ID line left
               blank, rather than being unable to issue the document at all. */}
-          <TouchableOpacity
-            style={styles.rpItem}
-            onPress={onFullTaxInvoice}
-            testID="reprint-full-tax-invoice"
-          >
-            <Text style={styles.rpItemText}>{tr("admin.receipt_tax_invoice")}</Text>
-          </TouchableOpacity>
+          {!readOnly && (
+            <TouchableOpacity
+              style={styles.rpItem}
+              onPress={onFullTaxInvoice}
+              testID="reprint-full-tax-invoice"
+            >
+              <Text style={styles.rpItemText}>{tr("admin.receipt_tax_invoice")}</Text>
+            </TouchableOpacity>
+          )}
           {REPRINT_UNBUILT.map((opt) => (
             <View key={opt.key} style={[styles.rpItem, styles.rpItemDisabled]}>
               <Text style={[styles.rpItemText, styles.rpItemTextDisabled]}>{tr(opt.labelKey)}</Text>
@@ -2915,7 +2970,9 @@ const DOC_CONFIG: Record<DocType, {
   refLabel?: string;        // Purchasing Document Ref. / Ref Doc No.
   refCol?: string;          // list column header for the ref/name
   hasParty: boolean;        // show vendor/receiver select
-  hasPrice: boolean;        // show price/discount/total columns
+  // Show price/discount/total. Off for in/out: the price is the product's cost,
+  // which staff must not see. It is still saved on the document.
+  hasPrice: boolean;
   hasName: boolean;         // adjust/check use a Document Name
   hasAdjustType: boolean;   // adjust shows A+/A- toggle
   hasAvgCost: boolean;      // stock-in only
@@ -2928,14 +2985,14 @@ const DOC_CONFIG: Record<DocType, {
     mode: "purchase",
     title: "admin.create_stock_in_document", partyLabel: "admin.vendor",
     refLabel: "admin.purchasing_document_ref", refCol: "admin.purchasing_document_ref",
-    hasParty: true, hasPrice: true, hasName: false, hasAdjustType: false, hasAvgCost: true,
+    hasParty: true, hasPrice: false, hasName: false, hasAdjustType: false, hasAvgCost: true,
     addBarLabel: "admin.items",
   },
   out: {
     mode: "purchase",
     title: "admin.create_stock_out_document", partyLabel: "admin.receiver",
     refLabel: "admin.ref_doc_no", refCol: "admin.ref_doc_no",
-    hasParty: true, hasPrice: true, hasName: false, hasAdjustType: false, hasAvgCost: false,
+    hasParty: true, hasPrice: false, hasName: false, hasAdjustType: false, hasAvgCost: false,
     addBarLabel: "admin.items",
   },
   adjust: {
@@ -2986,7 +3043,8 @@ function StockDocuments({
   const [editing, setEditing] = useState<StockDoc | null>(null);
   // Anything else opens read-only: its stock has already moved.
   const [viewing, setViewing] = useState<StockDoc | null>(null);
-  const editable = type === "check";
+  const readOnly = useReadOnlyFlag();
+  const editable = type === "check" && !readOnly;
 
   // Opens on the last 7 days; the arrows step by the range's own length and
   // the label opens the calendar for any other range.
@@ -3033,10 +3091,12 @@ function StockDocuments({
         {cfg.hasPrice && (
           <Text style={styles.docListTotal}>{tr("common.total")} <Text style={{ fontWeight: "700", color: C.ink }}>{total.toFixed(2)}</Text></Text>
         )}
-        <TouchableOpacity style={styles.createDocBtn} onPress={() => setCreating(true)} testID="create-document">
-          <Ionicons name="add" size={16} color={C.brand} />
-          <Text style={styles.createDocBtnText}>{tr("admin.create_document")}</Text>
-        </TouchableOpacity>
+        {!readOnly && (
+          <TouchableOpacity style={styles.createDocBtn} onPress={() => setCreating(true)} testID="create-document">
+            <Ionicons name="add" size={16} color={C.brand} />
+            <Text style={styles.createDocBtnText}>{tr("admin.create_document")}</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* column headers — the compact cards label themselves */}
@@ -3125,6 +3185,7 @@ function StockDocuments({
         key={viewing?.id || "none"}
         doc={viewing}
         type={type}
+        products={products}
         onClose={() => setViewing(null)}
         onSaved={(d) => { setViewing(d); load(); }}
       />
@@ -3143,11 +3204,15 @@ function StockDocuments({
 // with a new document.  Stock in / out can still change their Type and Note
 // (Edit) — the same two fields the backoffice lets you edit.
 function StockDocViewModal({
-  doc, type, onClose, onSaved,
-}: { doc: StockDoc | null; type: DocType; onClose: () => void; onSaved: (d: StockDoc) => void }) {
+  doc, type, onClose, onSaved, products,
+}: {
+  doc: StockDoc | null; type: DocType; onClose: () => void; onSaved: (d: StockDoc) => void;
+  products?: Product[];
+}) {
   useT(); // re-render this screen when the language changes
   const cfg = DOC_CONFIG[type];
   const reconcile = cfg.mode === "reconcile";
+  const readOnly = useReadOnlyFlag();
   const canEdit = type === "in" || type === "out";
   const [editing, setEditing] = useState(false);
   const [reason, setReason] = useState("");
@@ -3224,7 +3289,7 @@ function StockDocViewModal({
         <View style={[styles.pickerCard, { maxWidth: 720 }]} testID="stockdoc-view">
           <View style={styles.pickerHead}>
             <Text style={[styles.pickerTitle, { flex: 1 }]}>{doc.document_no}</Text>
-            {canEdit && !editing && (
+            {canEdit && !readOnly && !editing && (
               <TouchableOpacity
                 style={[styles.createDocBtn, { marginRight: 12 }]}
                 onPress={() => {
@@ -3318,9 +3383,22 @@ function StockDocViewModal({
                   {!!it.barcode && <Text style={[styles.docCell, { fontSize: 12, color: C.ink3 }]}>{it.barcode}</Text>}
                 </View>
                 {reconcile && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{num(it.before_qty)}</Text>}
-                {reconcile && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{num(it.reconcile_qty)}</Text>}
+                {reconcile && (
+                  <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>
+                    {it.entry_unit
+                      // Counted in a buying unit: "3 KG (= 12 Piece)".
+                      ? entryText(it.entry_unit, it.entry_qty, it.reconcile_qty,
+                        products?.find((p) => p.id === it.product_id)?.unit_name)
+                      : num(it.reconcile_qty)}
+                  </Text>
+                )}
                 {reconcile && !!cfg.reconcileCols!.result && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{num(it.qty)}</Text>}
-                {!reconcile && <Text style={[styles.docCell, { width: 70, textAlign: "right" }]}>{num(it.qty)}</Text>}
+                {!reconcile && (it.entry_unit ? (
+                  <Text style={[styles.docCell, { width: 70, textAlign: "right" }]}>
+                    {entryText(it.entry_unit, it.entry_qty, it.qty,
+                      products?.find((p) => p.id === it.product_id)?.unit_name)}
+                  </Text>
+                ) : <Text style={[styles.docCell, { width: 70, textAlign: "right" }]}>{num(it.qty)}</Text>)}
                 {cfg.hasPrice && <Text style={[styles.docCell, { width: 80, textAlign: "right" }]}>{(Number(it.price) || 0).toFixed(2)}</Text>}
                 {cfg.hasPrice && <Text style={[styles.docCell, { width: 90, textAlign: "right" }]}>{(Number(it.total) || 0).toFixed(2)}</Text>}
               </View>
@@ -3379,6 +3457,10 @@ type DraftLine = {
   product_id: string; barcode: string; product_name: string;
   qty: string; price: string; discount: string;
   before: string; reconcile: string;
+  // A buying unit's id ("" / absent = the product's own unit).  Stock in /
+  // out: `qty` and `price` are then per that unit; adjust / check: the
+  // counted `reconcile` is.  Whole packages only.
+  unit_id?: string;
 };
 
 // Stock-out photos: same cap as the server (bravepos.images.ATTACHMENT_MAX_COUNT
@@ -3419,6 +3501,10 @@ function CreateStockDocModal({
   // 86 ms apart, on 2026-11-21. A ref takes effect on the first tap; it stays
   // set after a successful save and is released only when the save fails.
   const saveLock = useRef(false);
+  // Read when a saved check re-opens, without making a product-list refresh
+  // reset the form (it is not a dependency of that effect).
+  const productsRef = useRef(products);
+  useEffect(() => { productsRef.current = products; }, [products]);
   // Stock-in/out types stay separate from `reason` above, which belongs to the
   // reconcile flow — the forms never coexist, but sharing one slot invites a
   // stray value from whichever form was opened last.
@@ -3442,11 +3528,18 @@ function CreateStockDocModal({
         // Reopening a saved check document: on-hand stays the figure from
         // when each line was added, the quantity is what was saved.
         setDocName(editing.document_name || editing.note || "");
-        setLines(editing.items.filter((it) => !!it.product_id).map((it) => ({
-          product_id: it.product_id as string, barcode: it.barcode || "", product_name: it.product_name,
-          qty: "0", price: "0", discount: "0",
-          before: String(it.before_qty ?? 0), reconcile: String(it.reconcile_qty ?? 0),
-        })));
+        // A count saved in a buying unit re-opens in it: "3" on KG, not "12".
+        setLines(editing.items.filter((it) => !!it.product_id).map((it) => {
+          const unitId = unitIdByName(
+            productsRef.current.find((p) => p.id === it.product_id)?.buy_units, it.entry_unit);
+          return {
+            product_id: it.product_id as string, barcode: it.barcode || "", product_name: it.product_name,
+            qty: "0", price: "0", discount: "0",
+            before: String(it.before_qty ?? 0),
+            reconcile: unitId ? String(Number(it.entry_qty) || 0) : String(it.reconcile_qty ?? 0),
+            ...(unitId ? { unit_id: unitId } : {}),
+          };
+        }));
       }
     }
   }, [visible, editing]);
@@ -3493,7 +3586,51 @@ function CreateStockDocModal({
 
   const lineTotal = (l: DraftLine) =>
     Math.max(0, (parseFloat(l.qty) || 0) * (parseFloat(l.price) || 0) - (parseFloat(l.discount) || 0));
-  const updateDelta = (l: DraftLine) => (parseFloat(l.reconcile) || 0) - (parseFloat(l.before) || 0);
+  // Buying units (test branches): what a line can be typed in — a stock in /
+  // out quantity or an adjust / check count — and the factor of the one
+  // chosen (0 = the product's own unit).
+  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const buyUnitsOf = (l: DraftLine): BuyUnit[] => productById.get(l.product_id)?.buy_units || [];
+  const lineFactor = (l: DraftLine) => unitFactor(buyUnitsOf(l), l.unit_id);
+  const unitLabel = (l: DraftLine) => {
+    const u = buyUnitsOf(l).find((x) => x.unit_id === l.unit_id);
+    return u ? u.unit : (productById.get(l.product_id)?.unit_name || tr("admin.own_unit"));
+  };
+  // Tapping the unit chip moves the line to the next unit; the price typed
+  // follows (฿50 a Piece is ฿200 a KG), and part packages are dropped.
+  const cycleUnit = (idx: number) => setLines((prev) => prev.map((l, i) => {
+    if (i !== idx) return l;
+    const units = buyUnitsOf(l);
+    const next = nextUnitId(units, l.unit_id);
+    const to = unitFactor(units, next);
+    if (reconcile) return { ...l, unit_id: next, reconcile: to ? wholeQty(l.reconcile) : l.reconcile };
+    return {
+      ...l, unit_id: next,
+      price: rescalePrice(l.price, unitFactor(units, l.unit_id), to),
+      qty: to ? wholeQty(l.qty) : l.qty,
+    };
+  }));
+  const unitChip = (l: DraftLine, i: number) => (
+    <TouchableOpacity
+      onPress={() => cycleUnit(i)}
+      style={{ alignSelf: "center", marginTop: 4, paddingHorizontal: 8, paddingVertical: 2,
+        borderRadius: 10, borderWidth: 1, borderColor: lineFactor(l) ? C.brand : C.ink3 }}
+      testID={`unit-${i}`}
+    >
+      <Text style={{ fontSize: 11, fontWeight: "700", color: lineFactor(l) ? C.brand : C.ink3 }} numberOfLines={1}>
+        {unitLabel(l)} ▾
+      </Text>
+    </TouchableOpacity>
+  );
+  const convText = (l: DraftLine) => lineFactor(l)
+    ? <Text style={{ fontSize: 11, color: C.ink3, textAlign: "center" }} numberOfLines={1}>
+        {convertedLabel(reconcile ? l.reconcile : l.qty, lineFactor(l), productById.get(l.product_id)?.unit_name)}
+      </Text>
+    : null;
+  // The counted figure in the product's own unit (3 KG → 12), and the
+  // difference from on-hand it makes.
+  const countedOwn = (l: DraftLine) => (parseFloat(l.reconcile) || 0) * (lineFactor(l) || 1);
+  const updateDelta = (l: DraftLine) => countedOwn(l) - (parseFloat(l.before) || 0);
   const subtotal = lines.reduce((s, l) => s + lineTotal(l), 0);
   const discountSum = lines.reduce((s, l) => s + (parseFloat(l.discount) || 0), 0);
   const tax = taxIncluded ? subtotal * 0.07 : 0;
@@ -3534,10 +3671,15 @@ function CreateStockDocModal({
       qtyBy.set(it.product_id as string, (qtyBy.get(it.product_id as string) || 0) + q);
     }
     setLines((prev) => {
-      const next = prev.map((l) =>
-        qtyBy.has(l.product_id)
-          ? { ...l, qty: String((parseFloat(l.qty) || 0) + (qtyBy.get(l.product_id) || 0)) }
-          : l);
+      const next = prev.map((l) => {
+        if (!qtyBy.has(l.product_id)) return l;
+        // Check documents count in the product's own unit: a line on a
+        // buying unit goes back to the own unit first.
+        const f = lineFactor(l);
+        const base = f ? { ...l, unit_id: "", qty: String((parseFloat(l.qty) || 0) * f),
+                           price: rescalePrice(l.price, f, 0) } : l;
+        return { ...base, qty: String((parseFloat(base.qty) || 0) + (qtyBy.get(l.product_id) || 0)) };
+      });
       const have = new Set(prev.map((l) => l.product_id));
       for (const p of products) {
         if (!qtyBy.has(p.id) || have.has(p.id)) continue;
@@ -3601,35 +3743,52 @@ function CreateStockDocModal({
     saveLock.current = true;
     setSaving(true);
     const body: any = { type };
+    // A count typed in a buying unit: the server converts with its own
+    // factor; `reconcile_qty` and `qty` are sent converted all the same.
+    const countItem = (l: DraftLine) => {
+      const item: any = {
+        product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
+        qty: updateDelta(l),
+        before_qty: parseFloat(l.before) || 0,
+        reconcile_qty: countedOwn(l),
+      };
+      if (lineFactor(l)) {
+        item.entry_unit_id = l.unit_id;
+        item.entry_qty = parseFloat(l.reconcile) || 0;
+      }
+      return item;
+    };
     if (isCheck) {
       body.document_name = docName.trim();
       body.note = "";
-      body.items = lines.map((l) => ({
-        product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
-        qty: updateDelta(l),
-        before_qty: parseFloat(l.before) || 0,
-        reconcile_qty: parseFloat(l.reconcile) || 0,
-      }));
+      body.items = lines.map(countItem);
     } else if (reconcile) {
       body.document_name = reason || docName;
       body.note = reason || note;
-      body.items = lines.map((l) => ({
-        product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
-        qty: updateDelta(l),
-        before_qty: parseFloat(l.before) || 0,
-        reconcile_qty: parseFloat(l.reconcile) || 0,
-      }));
+      body.items = lines.map(countItem);
     } else {
       body.ref_no = ref;
       body.note = note;
       body.tax_included = taxIncluded;
       body.avg_cost = avgCost;
       body.subtotal = subtotal; body.discount = discountSum; body.tax = tax; body.total = subtotal;
-      body.items = lines.map((l) => ({
-        product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
-        qty: parseFloat(l.qty) || 0, price: parseFloat(l.price) || 0,
-        discount: parseFloat(l.discount) || 0, total: lineTotal(l),
-      }));
+      body.items = lines.map((l) => {
+        const item: any = {
+          product_id: l.product_id, barcode: l.barcode, product_name: l.product_name,
+          qty: parseFloat(l.qty) || 0, price: parseFloat(l.price) || 0,
+          discount: parseFloat(l.discount) || 0, total: lineTotal(l),
+        };
+        const f = lineFactor(l);
+        if (f) {
+          // Typed in a buying unit: the server converts with its own factor
+          // and ignores `qty`; `qty` is sent converted all the same, and
+          // `price` stays per the unit typed.
+          item.entry_unit_id = l.unit_id;
+          item.entry_qty = parseFloat(l.qty) || 0;
+          item.qty = (parseFloat(l.qty) || 0) * f;
+        }
+        return item;
+      });
       if (type === "in") { body.vendor = party; body.reason = inReason; }
       if (type === "out") {
         body.receiver = party; body.reason = outReason;
@@ -3660,7 +3819,8 @@ function CreateStockDocModal({
   // A stock in / out line left at 0 saves a document that moves nothing —
   // Central Pinklao's expired cookies on 2026-11-23. Highlight it and hold Save.
   const qtyMissing = (l: DraftLine) =>
-    (type === "in" || type === "out") && !((parseFloat(l.qty) || 0) > 0);
+    (type === "in" || type === "out")
+    && (!((parseFloat(l.qty) || 0) > 0) || (!!lineFactor(l) && !isWholePackages(l.qty)));
   const anyQtyMissing = lines.some(qtyMissing);
   const canSave = (type === "in"
     ? canSaveStockIn(lines.length, inReason)
@@ -3838,9 +3998,9 @@ function CreateStockDocModal({
             ) : (
               <>
                 <Text style={[styles.itemsHeadCell, { width: 70 }]}>{tr("common.quantity")}</Text>
-                <Text style={[styles.itemsHeadCell, { width: 80 }]}>{tr("admin.price_unit")}</Text>
-                <Text style={[styles.itemsHeadCell, { width: 70 }]}>{tr("common.discount")}</Text>
-                <Text style={[styles.itemsHeadCell, { width: 80 }]}>{tr("common.total")}</Text>
+                {cfg.hasPrice && <Text style={[styles.itemsHeadCell, { width: 80 }]}>{tr("admin.price_unit")}</Text>}
+                {cfg.hasPrice && <Text style={[styles.itemsHeadCell, { width: 70 }]}>{tr("common.discount")}</Text>}
+                {cfg.hasPrice && <Text style={[styles.itemsHeadCell, { width: 80 }]}>{tr("common.total")}</Text>}
               </>
             )}
             <View style={{ width: 28 }} />
@@ -3874,6 +4034,8 @@ function CreateStockDocModal({
                           <TouchableOpacity style={styles.itemInput} onPress={() => setKeypad({ idx: i, field: "reconcile" })} testID={`reconcile-${i}`}>
                             <Text style={styles.itemInputText}>{parseFloat(l.reconcile) || 0}</Text>
                           </TouchableOpacity>
+                          {buyUnitsOf(l).length > 0 && unitChip(l, i)}
+                          {convText(l)}
                         </View>
                         {!isCheck && (
                           <View style={styles.itemCardField}>
@@ -3891,7 +4053,10 @@ function CreateStockDocModal({
                           <TouchableOpacity style={[styles.itemInput, qtyMissing(l) && styles.itemInputMissing]} onPress={() => setKeypad({ idx: i, field: "qty" })} testID={`qty-${i}`}>
                             <Text style={styles.itemInputText}>{l.qty}</Text>
                           </TouchableOpacity>
+                          {buyUnitsOf(l).length > 0 && unitChip(l, i)}
+                          {convText(l)}
                         </View>
+                        {cfg.hasPrice && (<>
                         <View style={styles.itemCardField}>
                           <Text style={styles.itemCardLabel} numberOfLines={1}>{tr("admin.price_unit")}</Text>
                           <TouchableOpacity style={styles.itemInput} onPress={() => setKeypad({ idx: i, field: "price" })}>
@@ -3908,6 +4073,7 @@ function CreateStockDocModal({
                           <Text style={styles.itemCardLabel} numberOfLines={1}>{tr("common.total")}</Text>
                           <Text style={[styles.itemCell, { paddingVertical: 7, fontWeight: "700" }]}>{lineTotal(l).toFixed(2)}</Text>
                         </View>
+                        </>)}
                       </>
                     )}
                   </View>
@@ -3922,9 +4088,19 @@ function CreateStockDocModal({
                 {reconcile ? (
                   <>
                     <Text style={[styles.itemCellRO, { width: 90 }]}>{parseFloat(l.before) || 0}</Text>
-                    <TouchableOpacity style={[styles.itemInput, { width: 90 }]} onPress={() => setKeypad({ idx: i, field: "reconcile" })} testID={`reconcile-${i}`}>
-                      <Text style={styles.itemInputText}>{parseFloat(l.reconcile) || 0}</Text>
-                    </TouchableOpacity>
+                    {buyUnitsOf(l).length > 0 ? (
+                      <View style={{ width: 90 }}>
+                        <TouchableOpacity style={[styles.itemInput, { width: 90 }]} onPress={() => setKeypad({ idx: i, field: "reconcile" })} testID={`reconcile-${i}`}>
+                          <Text style={styles.itemInputText}>{parseFloat(l.reconcile) || 0}</Text>
+                        </TouchableOpacity>
+                        {unitChip(l, i)}
+                        {convText(l)}
+                      </View>
+                    ) : (
+                      <TouchableOpacity style={[styles.itemInput, { width: 90 }]} onPress={() => setKeypad({ idx: i, field: "reconcile" })} testID={`reconcile-${i}`}>
+                        <Text style={styles.itemInputText}>{parseFloat(l.reconcile) || 0}</Text>
+                      </TouchableOpacity>
+                    )}
                     {!isCheck && (
                       <Text style={[styles.itemCellRO, { width: 80, textAlign: "right", color: d > 0 ? C.ok : d < 0 ? C.danger : C.ink2Soft }]}>
                         {d > 0 ? `+${d}` : `${d}`}
@@ -3933,9 +4109,20 @@ function CreateStockDocModal({
                   </>
                 ) : (
                   <>
-                    <TouchableOpacity style={[styles.itemInput, { width: 70 }, qtyMissing(l) && styles.itemInputMissing]} onPress={() => setKeypad({ idx: i, field: "qty" })} testID={`qty-${i}`}>
-                      <Text style={styles.itemInputText}>{l.qty}</Text>
-                    </TouchableOpacity>
+                    {buyUnitsOf(l).length > 0 ? (
+                      <View style={{ width: 70 }}>
+                        <TouchableOpacity style={[styles.itemInput, { width: 70 }, qtyMissing(l) && styles.itemInputMissing]} onPress={() => setKeypad({ idx: i, field: "qty" })} testID={`qty-${i}`}>
+                          <Text style={styles.itemInputText}>{l.qty}</Text>
+                        </TouchableOpacity>
+                        {unitChip(l, i)}
+                        {convText(l)}
+                      </View>
+                    ) : (
+                      <TouchableOpacity style={[styles.itemInput, { width: 70 }, qtyMissing(l) && styles.itemInputMissing]} onPress={() => setKeypad({ idx: i, field: "qty" })} testID={`qty-${i}`}>
+                        <Text style={styles.itemInputText}>{l.qty}</Text>
+                      </TouchableOpacity>
+                    )}
+                    {cfg.hasPrice && (<>
                     <TouchableOpacity style={[styles.itemInput, { width: 80 }]} onPress={() => setKeypad({ idx: i, field: "price" })}>
                       <Text style={styles.itemInputText}>{(parseFloat(l.price) || 0).toFixed(2)}</Text>
                     </TouchableOpacity>
@@ -3943,6 +4130,7 @@ function CreateStockDocModal({
                       <Text style={styles.itemInputText}>{(parseFloat(l.discount) || 0).toFixed(2)}</Text>
                     </TouchableOpacity>
                     <Text style={[styles.itemCell, { width: 80, textAlign: "right" }]}>{lineTotal(l).toFixed(2)}</Text>
+                    </>)}
                   </>
                 )}
                 <TouchableOpacity style={{ width: 28, alignItems: "center" }} onPress={() => removeLine(i)}>
@@ -3961,7 +4149,7 @@ function CreateStockDocModal({
         </ScrollView>
 
         {/* ── footer totals (purchase only) ── */}
-        {!reconcile && (
+        {!reconcile && cfg.hasPrice && (
           <View style={[styles.docFooter, compact && styles.docFooterCompact]}>
             {cfg.hasAvgCost && (
               <View style={styles.footToggle}>
@@ -3997,7 +4185,25 @@ function CreateStockDocModal({
           visible={!!keypad}
           initial={keypad ? lines[keypad.idx]?.[keypad.field] ?? "0" : "0"}
           onCancel={() => setKeypad(null)}
-          onDone={(v) => { if (keypad) setField(keypad.idx, keypad.field, v); setKeypad(null); }}
+          onDone={(v) => {
+            const line = keypad ? lines[keypad.idx] : undefined;
+            if (keypad && keypad.field === "qty" && line && lineFactor(line) && !isWholePackages(v)) {
+              // A buying unit is whole packages: 1, 2, 3 KG — never 1.5.
+              showAlert(tr("admin.whole_packages_title"), tr("admin.whole_packages_only", { unit: unitLabel(line) }));
+              return;
+            }
+            if (keypad && keypad.field === "reconcile" && line && lineFactor(line) && !isWholeCount(v)) {
+              // A count in a buying unit is whole packages too (0 allowed);
+              // a part-used bag is counted in the product's own unit.
+              showAlert(tr("admin.whole_packages_title"), tr("admin.whole_count_only", {
+                unit: unitLabel(line),
+                own: productById.get(line.product_id)?.unit_name || tr("admin.own_unit"),
+              }));
+              return;
+            }
+            if (keypad) setField(keypad.idx, keypad.field, v);
+            setKeypad(null);
+          }}
         />
 
         {/* Stock-in/out type picker */}
@@ -4830,7 +5036,9 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
   // uncategorised — or pointing at a category that was later deleted — was
   // invisible unless you happened to search for it by name.
   const [activeCat, setActiveCat] = useState<string>(ALL);
-  const [edit, setEdit] = useState<Product | "new" | null>(null);
+  // The product whose read-only details are open. Editing moved to the
+  // backoffice, but staff still tap a product to check its stock.
+  const [viewing, setViewing] = useState<Product | null>(null);
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<"custom" | "name">("custom");
   const [refreshing, setRefreshing] = useState(false);
@@ -4910,13 +5118,6 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
     load();
   };
 
-  // Margin sits next to price because that is the actual decision — nobody
-  // edits a price in isolation, they are asking whether it still earns.
-  const margin = (p: Product) =>
-    p.price > 0 && p.cost > 0 ? ((p.price - p.cost) / p.price) * 100 : null;
-
-  const { width: winW } = useWindowDimensions();
-  const PROD_COLS = winW >= 1360 ? PROD_COLS_FULL : PROD_COLS_COMPACT;
   const col = (k: string) => PROD_COLS.find((c) => c.key === k)!;
 
   const unpriced = prods.filter((p) => p.price === 0).length;
@@ -4945,16 +5146,6 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
           onPress={() => setSort(sort === "name" ? "custom" : "name")}
           testID="sort-name"
         />
-        {canManage && (
-          <Btn
-            label={tr("admin.add_product")}
-            icon="add"
-            variant="blue"
-            height={40}
-            onPress={() => setEdit("new")}
-            testID="add-product"
-          />
-        )}
       </View>
 
       {/* A standing count, not a dialog shown once — a product with no price
@@ -5047,15 +5238,13 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
               />
             }
             renderItem={({ item }) => {
-              const m = margin(item);
               const img = item.image_base64 || item.image_url;
 
               if (!isWide) {
                 return (
                   <TouchableOpacity
                     style={styles.prodMgmtRow}
-                    onPress={() => canManage && setEdit(item)}
-                    disabled={!canManage}
+                    onPress={() => setViewing(item)}
                     testID={`prod-${item.id}`}
                   >
                     {img ? (
@@ -5068,23 +5257,18 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.invName} numberOfLines={1}>{item.name}</Text>
                       <Money style={styles.prodPriceLabel}>
-                        {`${THB(item.price)} · cost ${THB(item.cost)}`}
+                        {THB(item.price)}
                       </Money>
                     </View>
                     {item.price === 0 ? (
                       <Tag tone="low">{tr("admin.no_price")}</Tag>
-                    ) : m !== null ? (
-                      <Tag tone={m >= 60 ? "ok" : "low"} mono>{`${m.toFixed(0)}%`}</Tag>
                     ) : null}
                   </TouchableOpacity>
                 );
               }
 
               return (
-                <TRow
-                  onPress={canManage ? () => setEdit(item) : undefined}
-                  testID={`prod-${item.id}`}
-                >
+                <TRow onPress={() => setViewing(item)} testID={`prod-${item.id}`}>
                   <TCell col={col("name")}>
                     <View style={styles.rankRow}>
                       {img ? (
@@ -5106,22 +5290,6 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
                     <TText mono strong color={item.price === 0 ? C.danger : undefined}>
                       {THB(item.price)}
                     </TText>
-                  </TCell>
-                  {PROD_COLS.length === PROD_COLS_FULL.length && (
-                    <TCell col={col("cost")}>
-                      <TText mono muted>{THB(item.cost)}</TText>
-                    </TCell>
-                  )}
-                  <TCell col={col("margin")}>
-                    {m === null ? (
-                      <TText muted>—</TText>
-                    ) : (
-                      // Amber marks anything below the 60% house target,
-                      // without shouting about it.
-                      <TText mono strong color={m >= 60 ? C.ok : C.warn}>
-                        {`${m.toFixed(0)}%`}
-                      </TText>
-                    )}
                   </TCell>
                   <TCell col={col("stock")}>
                     {/* Out-of-stock products still show, greyed in place,
@@ -5151,291 +5319,88 @@ function Products({ isWide, canManage }: { isWide: boolean; canManage: boolean }
               );
             }}
           />
-          {!canManage && (
-            <View style={styles.prodFootNote}>
-              <Ionicons name="shield-outline" size={16} color={C.ink2Soft} />
-              <Text style={styles.prodFootText}>
-                {tr("admin.price_and_menu_changes_are_admin")}
-              </Text>
-            </View>
-          )}
+          {/* Products are added and edited in the backoffice only: a product
+              is one name across every branch, and adding or renaming one
+              there asks first how it reaches the others. The server refuses
+              the till's old Add/Edit calls; the favourite star stays. */}
+          <View style={styles.prodFootNote}>
+            <Ionicons name="shield-outline" size={16} color={C.ink2Soft} />
+            <Text style={styles.prodFootText}>
+              {tr("admin.products_managed_in_backoffice")}
+            </Text>
+          </View>
         </Panel>
       </View>
 
-      <ProductEditModal
-        product={edit}
-        categories={cats.filter((c) => c.name !== "Favorite")}
-        defaultCat={activeCat}
-        onClose={() => setEdit(null)}
-        onSaved={() => { setEdit(null); load(); }}
+      <ProductViewModal
+        product={viewing}
+        categories={cats}
+        onClose={() => setViewing(null)}
       />
     </Body>
   );
 }
 
-// Fixed pixel widths were the design's, drawn at 1536 — on a narrower panel
-// they add up to more than the row has and the name column collapses to a
-// single letter. Flex lets every column shrink together instead.
-const PROD_COLS_FULL: Col[] = [
-  { key: "name", title: "admin.product_2", flex: 3 },
-  { key: "price", title: "admin.price", flex: 1.1, right: true },
-  { key: "cost", title: "admin.cost", flex: 1, right: true },
-  { key: "margin", title: "admin.margin", flex: 0.9, right: true },
-  { key: "stock", title: "common.stock", flex: 1.1, right: true },
-  { key: "fav", title: "admin.favourite", flex: 1, right: true },
-];
-// Cost is the first thing to go: margin already carries it, and the name is
-// what makes a row identifiable at all.
-const PROD_COLS_COMPACT: Col[] = PROD_COLS_FULL.filter((c) => c.key !== "cost");
-
-
-function ProductEditModal({
-  product, categories, defaultCat, onClose, onSaved,
+// The old Edit Product form, read-only and without the cost price: no Save.
+// Products are added and edited in the backoffice (a product is one name
+// across every branch); the till only looks — mainly to check the stock.
+function ProductViewModal({
+  product, categories, onClose,
 }: {
-  product: Product | "new" | null;
+  product: Product | null;
   categories: Category[];
-  defaultCat: string;
   onClose: () => void;
-  onSaved: () => void;
 }) {
   useT(); // re-render this screen when the language changes
-  const [name, setName] = useState("");
-  const [price, setPrice] = useState("");
-  const [cost, setCost] = useState("");
-  const [stock, setStock] = useState("");
-  const [catId, setCatId] = useState("");
-  const [img, setImg] = useState("");
-  const [imgBase64, setImgBase64] = useState<string>("");   // data URI if picked from device
-  const [pickingImage, setPickingImage] = useState(false);
-  const [fav, setFav] = useState(false);
-  // The Shopster product ID.  Required: every branch's copy of a product is
-  // matched by it, and the server refuses a blank or one already on sale here.
-  const [barcode, setBarcode] = useState("");
-  const [saveError, setSaveError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const isNew = product === "new";
-
-  useEffect(() => {
-    setSaveError("");
-    if (product && product !== "new") {
-      setBarcode(product.barcode || "");
-      setName(product.name); setPrice(String(product.price));
-      setCost(String(product.cost)); setStock(String(product.stock));
-      setCatId(product.category_id); setImg(product.image_url);
-      setImgBase64(product.image_base64 || "");
-      setFav(product.is_favorite);
-    } else if (product === "new") {
-      setBarcode("");
-      setName(""); setPrice(""); setCost("0"); setStock("0");
-      setCatId(defaultCat); setImg(""); setImgBase64(""); setFav(false);
-    }
-  }, [product, defaultCat]);
-
-  // Pick from device → resize to 800px max → JPEG 70% → base64.
-  // The resize cap keeps the row under ~80 KB so the Postgres TEXT column
-  // doesn't bloat with multi-MB photos.
-  const pickImage = async () => {
-    setPickingImage(true);
-    try {
-      // The permission prompt and the gallery both take the app to the
-      // background; neither should sign the admin out mid-edit.
-      const perm = await whileAway(() => ImagePicker.requestMediaLibraryPermissionsAsync());
-      if (!perm.granted) {
-        setPickingImage(false);
-        return;
-      }
-      const result = await whileAway(() => ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 1,
-      }));
-      if (result.canceled || !result.assets?.[0]) {
-        setPickingImage(false);
-        return;
-      }
-      const original = result.assets[0];
-      // 512px matches the server's cap (bravepos.images.MAX_DIM). It used to be
-      // 800, which the server would then downscale on save — a second lossy
-      // re-encode of an already-lossy JPEG, for an image only ever shown as a
-      // thumbnail. Matching the cap means what we send is what gets stored.
-      const manipulated = await ImageManipulator.manipulateAsync(
-        original.uri,
-        [{ resize: { width: 512 } }],
-        { compress: 0.7, format: ImageManipulator.SaveFormat.JPEG, base64: true },
-      );
-      if (manipulated.base64) {
-        setImgBase64(`data:image/jpeg;base64,${manipulated.base64}`);
-        setImg(""); // clear the URL field so the new image wins
-      }
-    } catch (e) {
-      console.warn(tr("admin.image_pick_failed"), e);
-    } finally {
-      setPickingImage(false);
-    }
-  };
-
-  const clearImage = () => {
-    setImg("");
-    setImgBase64("");
-  };
-
-  const save = async () => {
-    if (!name.trim() || !price || !catId) return;
-    if (!barcode.trim()) {
-      setSaveError(tr("admin.shopster_id_required"));
-      return;
-    }
-    const body: Record<string, any> = {
-      name, barcode: barcode.trim(),
-      price: parseFloat(price), cost: parseFloat(cost || "0"),
-      category_id: catId,
-      image_url: img || "",
-      image_base64: imgBase64 || "",
-      is_favorite: fav, tax_type: "V", product_type: "P",
-    };
-    // If neither image source is set, fall back to the default placeholder so
-    // the product list grid still shows *something* instead of a broken icon.
-    if (!body.image_url && !body.image_base64) {
-      body.image_url = "https://images.pexels.com/photos/36500580/pexels-photo-36500580.jpeg?w=400";
-    }
-    // Opening stock only.  After that stock moves through Stock-In / Stock-Out
-    // / Adjust so every change leaves a movement behind — and a save from a
-    // form opened before a sale would otherwise put the sold units back.
-    if (isNew) body.stock = parseInt(stock || "0");
-    // The response is checked now: a refused save (a Shopster ID already in
-    // use) used to close the form as if it had worked.
-    setSaving(true);
-    setSaveError("");
-    try {
-      const res = isNew
-        ? await apiFetch(`${API}/products`, {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-          })
-        : await apiFetch(`${API}/products/${(product as Product).id}`, {
-            method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-          });
-      if (!res.ok) {
-        setSaveError(await apiErrorMessage(res));
-        return;
-      }
-      onSaved();
-    } catch {
-      setSaveError(tr("admin.save_failed_network"));
-    } finally {
-      setSaving(false);
-    }
-  };
+  const ro = [styles.formInput, { backgroundColor: C.bg, color: C.ink2 }];
+  const img = product ? product.image_base64 || product.image_url : "";
+  const cat = product ? categories.find((c) => c.id === product.category_id) : undefined;
 
   return (
     <Modal visible={!!product} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
         {product && (
-          <View style={styles.editModal} testID="product-edit-modal">
+          <View style={styles.editModal} testID="product-view-modal">
             <View style={styles.modalHead}>
-              <TouchableOpacity onPress={onClose}><Ionicons name="close" size={24} color={C.ink2} /></TouchableOpacity>
-              <Text style={styles.modalTitle}>{isNew ? tr("admin.add_product_2") : tr("admin.edit_product")}</Text>
+              <TouchableOpacity onPress={onClose} testID="product-view-close">
+                <Ionicons name="close" size={24} color={C.ink2} />
+              </TouchableOpacity>
+              <Text style={styles.modalTitle}>{tr("admin.product_details")}</Text>
               <View style={{ width: 24 }} />
             </View>
             <ScrollView contentContainerStyle={{ padding: 20, gap: 14 }}>
               <Text style={styles.formLabel}>{tr("common.name")}</Text>
-              <TextInput style={styles.formInput} value={name} onChangeText={setName} placeholder={tr("admin.product_name")} testID="prod-name" />
+              <TextInput style={ro} value={product.name} editable={false} testID="prod-name" />
               <Text style={styles.formLabel}>{tr("admin.shopster_id")}</Text>
-              <TextInput style={styles.formInput} value={barcode} onChangeText={setBarcode} autoCapitalize="none" autoCorrect={false} placeholder="e.g. 39722" testID="prod-barcode" />
-              <View style={{ flexDirection: "row", gap: 12 }}>
-                <View style={{ flex: 1, gap: 6 }}>
-                  <Text style={styles.formLabel}>{tr("admin.price_thb")}</Text>
-                  <TextInput style={styles.formInput} value={price} onChangeText={setPrice} keyboardType="decimal-pad" placeholder="0.00" testID="prod-price" />
-                </View>
-                <View style={{ flex: 1, gap: 6 }}>
-                  <Text style={styles.formLabel}>{tr("admin.cost_thb")}</Text>
-                  <TextInput style={styles.formInput} value={cost} onChangeText={setCost} keyboardType="decimal-pad" placeholder="0.00" testID="prod-cost" />
-                </View>
-              </View>
+              <TextInput style={ro} value={product.barcode || "—"} editable={false} testID="prod-barcode" />
+              <Text style={styles.formLabel}>{tr("admin.price_thb")}</Text>
+              <TextInput style={ro} value={String(product.price)} editable={false} testID="prod-price" />
               <Text style={styles.formLabel}>{tr("common.stock")}</Text>
-              {isNew ? (
-                <TextInput style={styles.formInput} value={stock} onChangeText={setStock} keyboardType="number-pad" placeholder="0" testID="prod-stock" />
-              ) : (
-                <>
-                  <TextInput style={[styles.formInput, { backgroundColor: C.bg, color: C.ink2 }]} value={stock} editable={false} testID="prod-stock" />
-                  <Text style={{ fontSize: 12, color: C.ink3 }}>{tr("admin.stock_edit_hint")}</Text>
-                </>
-              )}
+              <TextInput style={ro} value={String(product.stock)} editable={false} testID="prod-stock" />
+              <Text style={{ fontSize: 12, color: C.ink3 }}>{tr("admin.stock_edit_hint")}</Text>
               <Text style={styles.formLabel}>{tr("admin.image")}</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                <View style={styles.imgThumb}>
-                  {imgBase64 || img ? (
-                    <Image source={{ uri: imgBase64 || img }} style={styles.imgThumbImage} />
-                  ) : (
-                    <Ionicons name="image-outline" size={36} color={C.ink3} />
-                  )}
-                </View>
-                <View style={{ flex: 1, gap: 8 }}>
-                  <TouchableOpacity
-                    style={styles.imgPickBtn}
-                    onPress={pickImage}
-                    disabled={pickingImage}
-                    testID="prod-img-pick"
-                  >
-                    <Ionicons name="camera-outline" size={18} color={C.ink} />
-                    <Text style={styles.imgPickBtnText}>
-                      {pickingImage ? tr("admin.loading") : (imgBase64 || img ? tr("admin.change_image") : tr("admin.choose_image"))}
-                    </Text>
-                  </TouchableOpacity>
-                  {(imgBase64 || img) && (
-                    <TouchableOpacity onPress={clearImage} testID="prod-img-clear">
-                      <Text style={styles.imgClearText}>{tr("admin.remove_image")}</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
+              <View style={styles.imgThumb}>
+                {img ? (
+                  <Image source={{ uri: img }} style={styles.imgThumbImage} />
+                ) : (
+                  <Ionicons name="image-outline" size={36} color={C.ink3} />
+                )}
               </View>
               <Text style={styles.formLabel}>{tr("admin.category")}</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                {categories.map((c) => (
-                  <TouchableOpacity
-                    key={c.id}
-                    style={[styles.catPick, catId === c.id && styles.catPickActive]}
-                    onPress={() => setCatId(c.id)}
-                  >
-                    <Text style={[styles.catPickText, catId === c.id && { color: C.surface }]}>
-                      {c.name}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-              <TouchableOpacity
-                style={styles.favToggle}
-                onPress={() => setFav((f) => !f)}
-                testID="prod-fav-toggle"
-              >
+              <TextInput style={ro} value={cat?.name || tr("admin.uncategorised")} editable={false} testID="prod-category" />
+              <View style={styles.favToggle}>
                 <Ionicons
-                  name={fav ? "heart" : "heart-outline"}
+                  name={product.is_favorite ? "heart" : "heart-outline"}
                   size={22}
-                  color={fav ? C.brand : C.ink3}
+                  color={product.is_favorite ? C.brand : C.ink3}
                 />
-                <Text style={{ color: fav ? C.brand : C.ink2, fontWeight: "600" }}>
-                  {fav ? tr("common.favorite") : tr("admin.mark_as_favorite")}
+                <Text style={{ color: product.is_favorite ? C.brand : C.ink2, fontWeight: "600" }}>
+                  {product.is_favorite ? tr("common.favorite") : "—"}
                 </Text>
-              </TouchableOpacity>
-              {!!saveError && (
-                <Text style={{ color: C.danger, fontSize: 13 }} testID="prod-save-error">{saveError}</Text>
-              )}
-              <TouchableOpacity style={[styles.primaryBtn, saving && { opacity: 0.6 }]} onPress={save} disabled={saving} testID="prod-save">
-                <Text style={styles.primaryBtnText}>{isNew ? tr("admin.create") : tr("admin.save_changes")}</Text>
-              </TouchableOpacity>
-              {/*
-                No delete here. Removing a product is a backoffice job now.
-
-                This button called DELETE /products/<id>, which destroys the
-                row — and profit is computed live off `product.cost`, because
-                OrderItem snapshots name and price but never cost. So deleting
-                a product rewrote the margin on bills that were already closed:
-                a 599 sale at 400 cost stopped reading 199 profit and started
-                reading 599. Nothing on screen said so.
-
-                The backoffice equivalent takes it off sale and leaves every
-                past figure alone, and it can be undone.
-              */}
+              </View>
+              <Text style={{ fontSize: 12, color: C.ink3 }}>
+                {tr("admin.products_managed_in_backoffice")}
+              </Text>
             </ScrollView>
           </View>
         )}
@@ -5443,6 +5408,19 @@ function ProductEditModal({
     </Modal>
   );
 }
+
+// Fixed pixel widths were the design's, drawn at 1536 — on a narrower panel
+// they add up to more than the row has and the name column collapses to a
+// single letter. Flex lets every column shrink together instead.
+// No cost or margin: staff use this list, and margin next to the price gives
+// the cost away. Both stay in the backoffice.
+const PROD_COLS: Col[] = [
+  { key: "name", title: "admin.product_2", flex: 3 },
+  { key: "price", title: "admin.price", flex: 1.1, right: true },
+  { key: "stock", title: "common.stock", flex: 1.1, right: true },
+  { key: "fav", title: "admin.favourite", flex: 1, right: true },
+];
+
 
 // =================== DRAWER / SHIFT ===================
 type ShiftType = {
@@ -5472,6 +5450,7 @@ type DrawerCat = {
 
 function Drawer({ isWide, staff }: { isWide: boolean; staff: string }) {
   useT(); // re-render this screen when the language changes
+  const readOnly = useReadOnlyFlag();
   const [current, setCurrent] = useState<ShiftType | null>(null);
   const [history, setHistory] = useState<ShiftType[]>([]);
   const [tab, setTab] = useState<"shift" | "history">("shift");
@@ -5617,9 +5596,11 @@ function Drawer({ isWide, staff }: { isWide: boolean; staff: string }) {
               <View style={styles.emptyBox}>
                 <Ionicons name="file-tray-outline" size={40} color={C.lineStrong} />
                 <Text style={styles.emptyText}>{tr("admin.no_open_shift")}</Text>
-                <TouchableOpacity style={[styles.primaryBtn, { marginTop: 14 }]} onPress={() => setOpenDlg(true)} testID="open-shift">
-                  <Text style={styles.primaryBtnText}>{tr("common.open_shift")}</Text>
-                </TouchableOpacity>
+                {!readOnly && (
+                  <TouchableOpacity style={[styles.primaryBtn, { marginTop: 14 }]} onPress={() => setOpenDlg(true)} testID="open-shift">
+                    <Text style={styles.primaryBtnText}>{tr("common.open_shift")}</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
           ) : (
@@ -5636,6 +5617,7 @@ function Drawer({ isWide, staff }: { isWide: boolean; staff: string }) {
                 <ShiftRow label={tr("admin.total_cash_out")} value={current.total_paid_out.toFixed(2)} />
                 <ShiftRow label={tr("admin.expected_in_drawer")} value={expected.toFixed(2)} />
               </View>
+              {!readOnly && (<>
               <View style={styles.inOutRow}>
                 <TouchableOpacity style={styles.inOutBtn} onPress={() => setMoveDlg("paid_in")} testID="paid-in">
                   <Text style={[styles.inOutText, { color: C.ok }]}>{tr("admin.cash_in")}</Text>
@@ -5647,6 +5629,7 @@ function Drawer({ isWide, staff }: { isWide: boolean; staff: string }) {
               <TouchableOpacity style={styles.closeShiftBtn} onPress={() => setCloseDlg(true)} testID="close-shift">
                 <Text style={styles.closeShiftText}>{tr("admin.close_shift")}</Text>
               </TouchableOpacity>
+              </>)}
             </>
           )}
         </ScrollView>
@@ -6179,6 +6162,8 @@ function SelfOrderQrView({ branchId, branchName }: { branchId: string; branchNam
   );
 }
 
+const READ_ONLY_HIDDEN_SETTINGS = new Set(["Store profile", "Cash drawer", "Suggestions"]);
+
 function SettingsView({
   isWide, canManage, isAdmin, branchId, branchName, onBranchChanged,
 }: {
@@ -6220,7 +6205,11 @@ function SettingsView({
   // Must match a `sections` entry exactly — the panel below dispatches on this
   // string, so a name that isn't in the list renders the "not built yet"
   // placeholder instead of the section.
-  const [active, setActive] = useState("Store profile");
+  // On the CS team branch's tablet the sections that save to the server go;
+  // Printers (kept on the tablet itself), Language, Branch and About stay.
+  const readOnly = useReadOnlyFlag();
+  const [chosen, setActive] = useState("Store profile");
+  const active = readOnly && READ_ONLY_HIDDEN_SETTINGS.has(chosen) ? "Printers" : chosen;
   const [s, setS] = useState<Settings | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -6247,8 +6236,10 @@ function SettingsView({
   const visibleSections = sections.filter(
     (sec) =>
       (sec.key !== "Self-Order QR" || selfOrderOn) &&
-      (sec.key !== "Branch" || canManage),
+      (sec.key !== "Branch" || canManage) &&
+      !(readOnly && READ_ONLY_HIDDEN_SETTINGS.has(sec.key)),
   );
+
   // Narrow phones can't show the list + the detail side by side (leftNav is
   // 280px wide, leaving ~95px for the detail pane).  Use a master-detail
   // pattern: list first, then drill into a section.
@@ -7766,6 +7757,12 @@ function PrintersSection({
 
 // =================== STYLES ===================
 const styles = StyleSheet.create({
+  readOnlyBanner: {
+    flexDirection: "row", alignItems: "center", gap: 8,
+    marginHorizontal: 16, marginTop: 12, paddingHorizontal: 14, paddingVertical: 10,
+    backgroundColor: C.warnTint, borderRadius: R.control,
+  },
+  readOnlyBannerText: { flex: 1, fontSize: 13, fontWeight: "600", color: C.warnDark },
   // ── Back-office page furniture ─────────────────────────────────────────
   pager: {
     flexDirection: "row",

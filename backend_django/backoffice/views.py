@@ -25,7 +25,7 @@ from django.http import (
     Http404, HttpResponse, HttpResponseNotModified, HttpResponseRedirect,
     JsonResponse,
 )
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import (
     Count, DecimalField, Exists, ExpressionWrapper, F, Max, Min, OuterRef, Sum, Q,
 )
@@ -33,12 +33,14 @@ from django.db.models.functions import Coalesce, Length, TruncDate
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 
 from bravepos.models import (
     AppRelease,
     AuditLog,
     Branch,
-    BRANCH_DELIVERY_CHOICES, BRANCH_LOCATION_TYPE_CHOICES, BRANCH_POS_TYPE_CHOICES,
+    BRANCH_DELIVERY_CHOICES, BRANCH_LOCATION_TYPE_CHOICES, BRANCH_PHONE_TYPE_CHOICES,
+    BRANCH_POS_TYPE_CHOICES,
     BRANCH_REGION_CHOICES, BRANCH_TYPE_CHOICES,
     BranchSession,
     Category,
@@ -66,11 +68,12 @@ from bravepos.models import (
 )
 from backoffice import branch_register, payment_filters
 from bravepos import (
-    add_ons, appdist, catalog, crm_branch_sync, discounts, grab_sync, images, inventory_history, permissions,
-    sale_windows,
+    add_ons, appdist, catalog, crm_branch_sync, discounts, dry_ice, grab_sync, images, inventory_history,
+    permissions, sale_windows,
 )
 from bravepos import branch_sync as sync_sections
 from bravepos import payment_types as payment_type_rules
+from bravepos import dry_ice, stock_units
 from bravepos.gateways import BEAM_APP_METHODS, seed_branch_payment
 from bravepos.production_policy import lock_settings, update_cutoff
 from bravepos.staff_provisioning import DEFAULT_ADMIN_PIN, DEFAULT_CASHIER_PIN
@@ -2709,6 +2712,9 @@ def _stock_document(request, kind, doc_id, editing=False):
         .annotate(image_len=Length("product__image_url") + Length("product__image_base64"))
         .order_by("id")
     )
+    for it in items:
+        # "2 KG (= 8 Piece)" for a line received in a buying unit.
+        it.entry_text = stock_units.item_entry_text(it)
     return render(request, "backoffice/stock_document.html", {
         "active": conf["active"],
         "kind": kind,
@@ -2783,19 +2789,33 @@ def _stock_out_reasons(branch):
     return list(StockOutReason.objects.filter(branch=branch, active=True))
 
 
-def _stock_lines_post(request, branch):
+def _stock_lines_post(request, branch, buy_units=False):
     """The posted product lines of a stock in / out form.
 
     Lines arrive as parallel ``product_id`` / ``qty`` / ``price`` lists, one
     triple per table row.  Quantities are whole numbers because on-hand is.
     Returns ``(lines, error)``, lines as ``[(product, qty, price, discount)]``.
+
+    ``buy_units`` (stock in / out at a ``dry_ice.enabled_for`` branch): a
+    parallel ``unit`` list too — "" for the product's own unit, else the id of
+    one of its buying units.  Such a line's quantity and price are per that
+    unit; it comes back converted to the own unit (`stock_units.to_base`) with
+    a fifth element, the ``entry_*`` snapshot for the document line.
     """
-    products = {str(p.id): p for p in Product.objects.filter(
-        branch=branch, id__in=request.POST.getlist("product_id"))}
+    pids = request.POST.getlist("product_id")
+    rows = Product.objects.filter(branch=branch, id__in=pids)
+    if buy_units:
+        rows = rows.prefetch_related("stock_units__unit")
+    products = {str(p.id): p for p in rows}
+    units = request.POST.getlist("unit") if buy_units else []
+    if units and len(units) != len(pids):
+        return None, "The form's units did not match its lines — reload the page and try again."
+    units = units or [""] * len(pids)
     lines, seen = [], set()
-    for pid, raw_qty, raw_price in zip(request.POST.getlist("product_id"),
-                                       request.POST.getlist("qty"),
-                                       request.POST.getlist("price")):
+    for pid, raw_qty, raw_price, unit_id in zip(pids,
+                                                request.POST.getlist("qty"),
+                                                request.POST.getlist("price"),
+                                                units):
         p = products.get(pid)
         if p is None or pid in seen:
             continue
@@ -2805,11 +2825,22 @@ def _stock_lines_post(request, branch):
             price = Decimal(str(raw_price).strip() or "0")
         except InvalidOperation:
             return None, "Quantities and prices must be numbers."
-        if qty <= 0 or qty != qty.to_integral_value():
+        if not qty.is_finite() or not price.is_finite():
+            return None, "Quantities and prices must be numbers."
+        entry = None
+        if (unit_id or "").strip():
+            try:
+                own_qty, own_price, entry = stock_units.to_base(p, unit_id, qty, price)
+            except stock_units.StockUnitError as exc:
+                return None, f"{p.name}: {exc}"
+        elif qty <= 0 or qty != qty.to_integral_value():
             return None, f"{p.name}: quantity must be a whole number above 0."
         if price < 0:
             return None, f"{p.name}: price can't be negative."
-        lines.append((p, qty, price, Decimal(0)))
+        if entry is not None:
+            lines.append((p, Decimal(own_qty), own_price, Decimal(0), entry))
+        else:
+            lines.append((p, qty, price, Decimal(0)))
     if not lines:
         return None, "Add at least one product."
     return lines, None
@@ -2846,7 +2877,7 @@ def _repeat_of_recent_stock_doc(branch, doc_type, arrived, created_by, header, l
     lock_branch_stock_documents(branch)
     return find_duplicate_stock_document(
         branch, doc_type, arrived, created_by, header,
-        [(p.id, p.name, qty) for p, qty, _price, _discount in lines],
+        [(line[0].id, line[0].name, line[1]) for line in lines],
     )
 
 
@@ -2856,7 +2887,7 @@ def _stock_out_post(request, branch):
     reason = (request.POST.get("reason") or "").strip()
     if reason not in {r.name for r in _stock_out_reasons(branch)}:
         return None, "Choose a type."
-    lines, error = _stock_lines_post(request, branch)
+    lines, error = _stock_lines_post(request, branch, buy_units=dry_ice.enabled_for(branch))
     if error:
         return None, error
     photos, error = _stock_doc_images_post(request)
@@ -2915,27 +2946,52 @@ def stock_out_new(request):
         "reasons": _stock_out_reasons(branch),
         "posted": request.POST if error else None,
         # Re-drawn by the page's script, so a rejected save keeps its lines.
-        "posted_lines": [
-            {"id": pid, "qty": q, "price": pr} for pid, q, pr in zip(
-                request.POST.getlist("product_id"), request.POST.getlist("qty"),
-                request.POST.getlist("price"))
-        ] if error else [],
+        "posted_lines": _posted_stock_lines(request) if error else [],
         "error": error,
-        "pickable": _stock_pickable_with_cost(branch),
+        "pickable": _stock_pickable_with_cost(branch, buy_units=dry_ice.enabled_for(branch)),
         "back_url": reverse("backoffice:stock_out"),
         "hide_dates": True,
     })
 
 
-def _stock_pickable_with_cost(branch):
-    """The Add Product list, each with its cost — where the price column starts."""
+def _posted_stock_lines(request):
+    """A refused stock in / out form's lines, for its script to re-draw."""
+    pids = request.POST.getlist("product_id")
+    return [
+        {"id": pid, "qty": q, "price": pr, "unit": u} for pid, q, pr, u in zip(
+            pids, request.POST.getlist("qty"), request.POST.getlist("price"),
+            request.POST.getlist("unit") or [""] * len(pids))
+    ]
+
+
+def _with_buy_units(pickable):
+    """Give each Add Product entry its own ``unit`` name and its
+    ``buy_units`` (`stock_units.buy_units`), for the line's unit picker —
+    only at a ``dry_ice.enabled_for`` branch.  Returns ``pickable``."""
+    if pickable:
+        rows = {str(r.id): r for r in Product.objects
+                .filter(id__in=[p["id"] for p in pickable])
+                .select_related("unit").only("id", "unit__name")
+                .prefetch_related("stock_units__unit")}
+        for p in pickable:
+            row = rows.get(p["id"])
+            p["unit"] = row.unit.name if row is not None and row.unit_id else ""
+            p["buy_units"] = stock_units.buy_units(row) if row is not None else []
+    return pickable
+
+
+def _stock_pickable_with_cost(branch, buy_units=False):
+    """The Add Product list, each with its cost — where the price column starts.
+
+    ``buy_units`` (stock in / out at a ``dry_ice.enabled_for`` branch): each
+    also carries its units (`_with_buy_units`)."""
     pickable = _check_stock_pickable(branch)
     if pickable:
         costs = {str(pid): cost for pid, cost in Product.objects
                  .filter(id__in=[p["id"] for p in pickable]).values_list("id", "cost")}
         for p in pickable:
             p["cost"] = str(costs.get(p["id"]) or 0)
-    return pickable
+    return _with_buy_units(pickable) if buy_units else pickable
 
 
 # ─── Create stock in ────────────────────────────────────────────────────
@@ -2972,7 +3028,8 @@ def stock_in_new(request):
         if not StockInReason.objects.filter(branch=branch, active=True, name=reason).exists():
             error = "Choose a type."
         else:
-            lines, error = _stock_lines_post(request, branch)
+            lines, error = _stock_lines_post(
+                request, branch, buy_units=dry_ice.enabled_for(branch))
         if error is None:
             header = {
                 "reason": reason,
@@ -3001,13 +3058,9 @@ def stock_in_new(request):
         "vendors": vendors,
         "reasons": StockInReason.objects.filter(branch=branch, active=True) if branch else [],
         "posted": request.POST if error else None,
-        "posted_lines": [
-            {"id": pid, "qty": q, "price": pr} for pid, q, pr in zip(
-                request.POST.getlist("product_id"), request.POST.getlist("qty"),
-                request.POST.getlist("price"))
-        ] if error else [],
+        "posted_lines": _posted_stock_lines(request) if error else [],
         "error": error,
-        "pickable": _stock_pickable_with_cost(branch),
+        "pickable": _stock_pickable_with_cost(branch, buy_units=dry_ice.enabled_for(branch)),
         "importable": _stock_in_importable(branch),
         "back_url": reverse("backoffice:stock_in"),
         "hide_dates": True,
@@ -3319,28 +3372,61 @@ def _check_stock_pickable(branch):
     } for p in rows]
 
 
+def _check_stock_pickable_units(branch):
+    """`_check_stock_pickable`, with each product's units at a branch that
+    counts in buying units (`_with_buy_units`)."""
+    pickable = _check_stock_pickable(branch)
+    return _with_buy_units(pickable) if dry_ice.enabled_for(branch) else pickable
+
+
 def _check_stock_post(request, branch, doc=None):
     """Save the posted name + lines onto ``doc`` (new when None).
 
     Returns ``(doc, error)``.  Lines arrive as parallel ``product_id`` /
     ``qty`` lists, one pair per table row.
+
+    At a ``dry_ice.enabled_for`` branch a parallel ``unit`` list too: ""
+    for the product's own unit, else one of its buying units — that line's
+    quantity is a count of whole packages (3 KG), saved as 12 Piece with
+    the ``entry_*`` snapshot so it re-opens in KG.
     """
     name = (request.POST.get("document_name") or "").strip()[:200]
     ids = request.POST.getlist("product_id")
     qtys = request.POST.getlist("qty")
+    units = request.POST.getlist("unit") if dry_ice.enabled_for(branch) else []
+    if units and len(units) != len(ids):
+        return doc, "The form's units did not match its lines — reload the page and try again."
+    units = units or [""] * len(ids)
+    products = {}
+    if any(u.strip() for u in units):
+        products = {str(p.id): p for p in Product.objects.filter(
+            branch=branch, id__in=[pid for pid, u in zip(ids, units) if u.strip()])
+            .select_related("unit").prefetch_related("stock_units__unit")}
 
     wanted: dict[str, Decimal] = {}
-    for pid, raw in zip(ids, qtys):
+    entries = {}
+    for pid, raw, unit_id in zip(ids, qtys, units):
         try:
             qty = Decimal(str(raw).strip() or "0")
         except InvalidOperation:
             return doc, "Quantities must be numbers."
+        if not qty.is_finite():
+            return doc, "Quantities must be numbers."
         if qty < 0:
             return doc, "Quantities can't be negative."
+        entries.pop(pid, None)
+        product = products.get(pid) if unit_id.strip() else None
+        if product is not None:
+            try:
+                qty, _price, entries[pid] = stock_units.to_base(product, unit_id, qty, count=True)
+            except stock_units.StockUnitError as exc:
+                return doc, f"{product.name}: {exc}"
+            qty = Decimal(qty)
         wanted[pid] = qty
 
     created_by = getattr(request.user, "name", "") or getattr(request.user, "username", "")
-    saved = save_check_document(branch, name, wanted, doc=doc, created_by=created_by)
+    saved = save_check_document(branch, name, wanted, doc=doc, created_by=created_by,
+                                entries=entries)
     if saved is None:
         return doc, "Add at least one product."
     return saved, None
@@ -3384,7 +3470,8 @@ def check_stock_new(request):
         "doc": None,
         "lines": [],
         "error": error,
-        "pickable": _check_stock_pickable(branch),
+        "pickable": _check_stock_pickable_units(branch),
+        "buy_units_on": dry_ice.enabled_for(branch),
         "back_url": reverse("backoffice:check_stock"),
         "hide_dates": True,
     })
@@ -3399,18 +3486,26 @@ def check_stock_document(request, doc_id):
         if error is None:
             messages.success(request, f"{doc.document_no} was saved.")
             return redirect("backoffice:check_stock_document", doc_id=doc.id)
-    lines = list(
-        doc.items.select_related("product__unit")
-        .annotate(image_len=Length("product__image_url") + Length("product__image_base64"))
-        .order_by("product_name")
-    )
+    buy_units_on = dry_ice.enabled_for(doc.branch)
+    items = (doc.items.select_related("product__unit")
+             .annotate(image_len=Length("product__image_url") + Length("product__image_base64"))
+             .order_by("product_name"))
+    if buy_units_on:
+        items = items.prefetch_related("product__stock_units__unit")
+    lines = list(items)
+    for it in lines:
+        # A count saved in a buying unit re-opens in it: "3" on KG, not "12".
+        it.entry_unit_id = (stock_units.unit_id_for(it.product, it.entry_unit)
+                            if buy_units_on and it.product_id else "")
+        it.entry_text = stock_units.item_entry_text(it, counted=True)
     return render(request, "backoffice/check_stock_form.html", {
         "active": "check_stock",
         "doc": doc,
         "branch": doc.branch,
         "lines": lines,
         "error": error,
-        "pickable": _check_stock_pickable(doc.branch),
+        "pickable": _check_stock_pickable_units(doc.branch),
+        "buy_units_on": buy_units_on,
         "back_url": reverse("backoffice:check_stock"),
         "hide_branch": True,
         "hide_dates": True,
@@ -3749,7 +3844,8 @@ def _apply_product_form(product, post, branch, errors):
     where the only available answer was a 500.
     """
     product.branch = branch
-    product.name = _product_text(post, "name", "Product name", errors)
+    product.name = catalog.normalize_name(
+        _product_text(post, "name", "Product name", errors))
     product.name_th = _product_text(post, "name_th", "Description", errors)
     product.barcode = _product_text(post, "barcode", "Barcode", errors)
     product.sku = _product_text(post, "sku", "SKU", errors)
@@ -3788,6 +3884,84 @@ def _apply_product_form(product, post, branch, errors):
     unit_id = post.get("unit") or ""
     product.unit_id = unit_id if unit_id else None
     return product
+
+
+def _buy_unit_rows(product):
+    """The Buying units block's rows for a saved product, as strings."""
+    if product.pk is None or product._state.adding:
+        return []
+    return [{"unit_id": str(r.unit_id), "factor": str(r.factor)}
+            for r in product.stock_units.select_related("unit").order_by("factor")]
+
+
+def _buy_unit_choices(units, rows):
+    """The Buying units dropdown: the form's units, plus any unit a row
+    already uses that is no longer on that list (made inactive since)."""
+    have = {str(u.pk) for u in units}
+    extra = [r["unit_id"] for r in rows
+             if r["unit_id"] not in have and _uuid_or_none(r["unit_id"])]
+    out = [{"id": str(u.pk), "name": u.name} for u in units]
+    out += [{"id": str(u.pk), "name": u.name} for u in Unit.objects.filter(pk__in=extra)]
+    return out
+
+
+def _buy_units_from_post(post, product, branch, errors):
+    """The Buying units block, as ``(rows, pairs)`` — or ``(rows, None)`` when
+    the form did not send it (a branch without buying units, or any other
+    form), which leaves the product's rows alone.
+
+    Posted as parallel ``buy_unit`` / ``buy_factor`` lists; a row with both
+    left empty is dropped.  ``rows`` is what was typed, for a refused save;
+    ``pairs`` is ``[(Unit, factor)]`` for `stock_units.replace`.  Checked
+    after `_apply_product_form`, so ``product.unit_id`` is the unit picked on
+    this same form.
+    """
+    if not post.get("buy_units_posted") or not dry_ice.enabled_for(branch):
+        return [], None
+    ids = post.getlist("buy_unit")
+    factors = post.getlist("buy_factor")
+    rows = []
+    for i in range(max(len(ids), len(factors))):
+        uid = (ids[i] if i < len(ids) else "").strip()
+        raw = (factors[i] if i < len(factors) else "").strip()
+        if uid or raw:
+            rows.append({"unit_id": uid, "factor": raw})
+    if not rows:
+        return rows, []
+    known = {
+        str(u.pk): u for u in Unit.objects.filter(
+            Q(branch=branch) | Q(branch__isnull=True),
+            pk__in=[r["unit_id"] for r in rows if _uuid_or_none(r["unit_id"])])
+    }
+    own = str(product.unit_id) if product.unit_id else ""
+    if not own:
+        errors.append("Choose the product's own unit before adding buying units — "
+                      "a buying unit is counted in it.")
+    pairs, seen, bad = [], set(), False
+    for r in rows:
+        unit = known.get(r["unit_id"])
+        if unit is None:
+            errors.append("Choose a unit for every buying unit row.")
+            bad = True
+            continue
+        try:
+            factor = int(r["factor"])
+        except ValueError:
+            factor = 0
+        if factor < 2 or factor > _PRODUCT_INT_MAX:
+            errors.append(f"1 {unit.name} must hold a whole number of 2 or more "
+                          f"of the product's unit.")
+            bad = True
+        if own and str(unit.pk) == own:
+            errors.append(f"{unit.name} is the product's own unit — it can't also "
+                          f"be a buying unit.")
+            bad = True
+        if unit.pk in seen:
+            errors.append(f"{unit.name} is listed twice under buying units.")
+            bad = True
+        seen.add(unit.pk)
+        pairs.append((unit, factor))
+    return rows, (None if bad or not own else pairs)
 
 
 def _sale_windows_from_post(post, errors):
@@ -3861,12 +4035,14 @@ def product_errors(product) -> list[str]:
 
 
 def product_barcode_errors(product) -> list[str]:
-    """The Shopster product ID is required, and unique among the branch's
-    on-sale products — it is how every sync finds a product's copies.  A
-    removed product is exempt from the second rule, as in the database."""
+    """The Shopster product ID is optional — the name is what matches a
+    product's copies and what production goes by — but when one is given it is
+    unique among the branch's on-sale products
+    (``product_barcode_unique_on_sale``).  A removed product is exempt, as in
+    the database."""
     product.barcode = (product.barcode or "").strip()
     if not product.barcode:
-        return ["Shopster product ID is required."]
+        return []
     if product.active:
         other = catalog.barcode_taken(product.branch, product.barcode,
                                       exclude_pk=product.pk)
@@ -3877,48 +4053,107 @@ def product_barcode_errors(product) -> list[str]:
     return []
 
 
-def product_duplicate(product):
-    """Another product in the same branch already answering to this name.
+def product_name_holder(product):
+    """The other product at this branch that already has this name, or None.
 
-    Not an error — a shop may deliberately keep two rows with one name while
-    renaming a variant, and nothing in the schema forbids it.  It is a warning
-    because of how the duplicates actually get made: nothing on Product is
-    unique, so a resubmitted create form is indistinguishable from a new
-    product, and an admin who could not tell whether the first save went
-    through gets two.  That is what happened on 26 August — one form POSTed
-    twice eleven seconds apart, two rows in the catalogue, and ten minutes
-    spent afterwards editing both.  Saying so before the second save is the
-    whole fix; `confirm_duplicate` is what lets it through anyway.
-
-    Compared case-insensitively, and scoped to the branch, because that is the
-    pair a cashier sees side by side on one till.
+    A product's name is what matches it to its copies at the other branches,
+    so a branch has one product per name — Removed ones included
+    (``product_name_unique_per_branch``).  This replaced a warning that let a
+    second row through on a second press of Save; now the form refuses and
+    links to the holder, where a removed one can be restored instead.
     """
-    name = (product.name or "").strip()
-    if not name:
-        return None
-    return (Product.objects
-            .filter(branch=product.branch, name__iexact=name)
-            .exclude(pk=product.pk)
-            .first())
+    return catalog.name_taken(product.branch, product.name, exclude_pk=product.pk)
 
 
-def _product_save_blocked(request, form_errors, duplicate) -> bool:
-    """Whether this POST should stop short of saving.
+def product_rename_errors(product, previous_name) -> list[str]:
+    """Why a rename cannot reach every branch, or nothing.
 
-    A form error always stops it.  A duplicate stops it exactly once: the
-    re-rendered form carries `confirm_duplicate`, so pressing Save a second
-    time goes through.  The warning is there for the admin who cannot tell
-    whether their last save landed — not to refuse a second row outright,
-    which is sometimes what they want.
+    A rename always goes to every branch's copy (`catalog.fanout_rename`), so
+    a branch that already has a *different* product under the new name stops
+    the whole save rather than leaving that branch on the old name.
     """
-    if form_errors:
-        return True
-    return bool(duplicate) and not request.POST.get("confirm_duplicate")
+    blocked = catalog.rename_blockers(product, previous_name)
+    if not blocked:
+        return []
+    return [f"Not renamed: \u201c{product.name}\u201d is already a different "
+            f"product at {_branch_list(blocked)}. Rename or remove it there first."]
+
+
+_SAVE_RACE = ("Not saved: another product took this name or Shopster product ID "
+              "while this form was open. Check it and save again.")
+
+
+def _branch_list(names, limit=6) -> str:
+    """``names`` for a sentence: all of them when few, else the first few and
+    a count.  A product now reaches every branch, and sixty names is not a
+    sentence anyone reads."""
+    names = list(names)
+    if len(names) <= limit:
+        return ", ".join(names)
+    return ", ".join(names[:limit]) + f" and {len(names) - limit} more"
+
+
+def _branches_phrase(names) -> str:
+    n = len(names)
+    return f"{n} branch{'' if n == 1 else 'es'} ({_branch_list(names)})"
+
+
+def _new_fanout_message(report) -> str:
+    """What `catalog.fanout_new_product` did at the other branches."""
+    if report is None:
+        return ""
+    parts = []
+    if report["on_sale"]:
+        parts.append("on sale at " + _branches_phrase(report["on_sale"]))
+    if report["removed"]:
+        parts.append("under Removed at " + _branches_phrase(report["removed"]))
+    if report["restored"]:
+        parts.append("restored at " + _branches_phrase(report["restored"]))
+    if report["unchanged"]:
+        parts.append("left as it was at " + _branches_phrase(report["unchanged"])
+                     + ", which already had it")
+    msg = (" Also " + "; ".join(parts) + ".") if parts else ""
+    if report["conflicts"]:
+        msg += (" Left under Removed at " + _branches_phrase(report["conflicts"])
+                + ": a different product there is on sale with this Shopster product ID.")
+    return msg
+
+
+def _rename_message(renamed) -> str:
+    if not renamed:
+        return ""
+    return " Renamed at " + _branches_phrase(renamed) + " too."
 
 
 def _fanout_branch_names(branch):
     """The branches "Sync to all branches" would write to, for the form."""
     return [b.name for b in catalog.other_branches(branch)]
+
+
+def _on_sale_choice(post):
+    """The Add product pop-up's answer: ``(on_sale, on_sale_at)`` for
+    `catalog.fanout_new_product`.
+
+    The pop-up sends one ``on_sale_branch`` per ticked branch, and
+    ``on_sale_picked`` to say the list was sent at all (so none ticked is an
+    answer, not a missing one).  Without it, the older single tick
+    ``on_sale_everywhere`` answers for every branch; with neither, the copies
+    go under Removed.
+    """
+    if post.get("on_sale_picked"):
+        return False, {str(v) for v in post.getlist("on_sale_branch")}
+    return bool(post.get("on_sale_everywhere")), None
+
+
+def _product_branch_rows(branch):
+    """`_product_branch_names`, as Branch rows for the pop-up's list."""
+    return list(catalog.product_branches(branch))
+
+
+def _product_branch_names(branch):
+    """The branches a product made, renamed or synced here is written to
+    (`catalog.product_branches`), for the product forms and their pop-ups."""
+    return [b.name for b in catalog.product_branches(branch)]
 
 
 def _fanout_message(report) -> str:
@@ -3935,11 +4170,11 @@ def _fanout_message(report) -> str:
         return ""
     parts = []
     if report["created"]:
-        parts.append("added to " + ", ".join(report["created"]))
+        parts.append("added to " + _branch_list(report["created"]))
     if report["updated"]:
-        parts.append("updated at " + ", ".join(report["updated"]))
+        parts.append("updated at " + _branch_list(report["updated"]))
     conflicts = report.get("conflicts") or []
-    tail = (" Not synced to " + ", ".join(conflicts) + ": "
+    tail = (" Not synced to " + _branch_list(conflicts) + ": "
             + ("it already sells" if len(conflicts) == 1 else "they already sell")
             + " a different product with this Shopster product ID."
             if conflicts else "")
@@ -3953,10 +4188,10 @@ def _active_fanout_message(report, verb) -> str:
     if report is None:
         return ""
     conflicts = report.get("conflicts") or []
-    tail = (" Not restored at " + ", ".join(conflicts) + ": a different product "
+    tail = (" Not restored at " + _branch_list(conflicts) + ": a different product "
             "there is on sale with this Shopster product ID." if conflicts else "")
     if report["updated"]:
-        return f" Also {verb} at " + ", ".join(report["updated"]) + "." + tail
+        return f" Also {verb} at " + _branch_list(report["updated"]) + "." + tail
     return (" No other branch needed changing." if not conflicts else "") + tail
 
 
@@ -3966,8 +4201,11 @@ def product_detail(request, product_id):
 
     Saving redirects back to this same URL, so without the message below a
     successful save and a save that never happened look identical: the same
-    form, the same values, no banner.  That ambiguity is what produced the
-    duplicate rows `product_duplicate` warns about — see its docstring.
+    form, the same values, no banner.
+
+    A rename always reaches every branch's copy (`catalog.fanout_rename`) —
+    the form's pop-up warns before it is sent — and is refused whole if any
+    branch already has a different product under the new name.
 
     "Sync to all branches" carries the whole form to the other branches'
     copies except stock and par level, which are each shop's own
@@ -3977,36 +4215,51 @@ def product_detail(request, product_id):
     """
     branches, branch, _, _ = _common_filters(request)
     product = get_object_or_404(Product, id=product_id)
-    form_errors, duplicate = [], None
+    form_errors, name_holder = [], None
     sync_all = bool(request.POST.get("sync_all"))
     # Read before the form overwrites it: a rename can only find the other
     # branches' copies under the name they still hold.
     previous_name = product.name
-    previous_barcode = product.barcode
 
     window_rows = _sale_window_rows(product)
+    buy_rows = (_buy_unit_rows(product)
+                if dry_ice.enabled_for(product.branch or branch) else [])
+    buy_pairs = None
     if request.method == "POST":
         _apply_product_form(product, request.POST, product.branch or branch,
                             form_errors)
         window_rows, windows = _sale_windows_from_post(request.POST, form_errors)
+        if request.POST.get("buy_units_posted"):
+            buy_rows, buy_pairs = _buy_units_from_post(
+                request.POST, product, product.branch or branch, form_errors)
         form_errors += product_errors(product)
-        duplicate = product_duplicate(product)
-        if not _product_save_blocked(request, form_errors, duplicate):
-            with transaction.atomic():
-                product.save()
-                sale_windows.replace(product, windows)
-                add_ons.save_product_tab(product, request.POST)
-                fanout = (
-                    catalog.fanout_product(product, previous_name=previous_name,
-                                           previous_barcode=previous_barcode)
-                    if sync_all else None
-                )
-                change = sale_windows.apply(product)
-            messages.success(
-                request,
-                f"{product.name} was saved." + _fanout_message(fanout)
-                + _schedule_message(product, change))
-            return redirect("backoffice:product_detail", product_id=product.id)
+        name_holder = product_name_holder(product)
+        if not form_errors and name_holder is None:
+            form_errors += product_rename_errors(product, previous_name)
+        if not form_errors and name_holder is None:
+            try:
+                with transaction.atomic():
+                    product.save()
+                    # Always, ticked or not: a copy left on the old name would
+                    # stop matching this one.
+                    renamed = catalog.fanout_rename(product, previous_name)
+                    sale_windows.replace(product, windows)
+                    if buy_pairs is not None:
+                        stock_units.replace(product, buy_pairs)
+                    add_ons.save_product_tab(product, request.POST)
+                    fanout = (
+                        catalog.fanout_product(product, previous_name=previous_name)
+                        if sync_all else None
+                    )
+                    change = sale_windows.apply(product)
+            except IntegrityError:
+                form_errors.append(_SAVE_RACE)
+            else:
+                messages.success(
+                    request,
+                    f"{product.name} was saved." + _rename_message(renamed)
+                    + _fanout_message(fanout) + _schedule_message(product, change))
+                return redirect("backoffice:product_detail", product_id=product.id)
         # Nothing was saved; `product` still carries what was typed, so the
         # form below comes back filled in rather than reverting to the row in
         # the database.
@@ -4020,14 +4273,20 @@ def product_detail(request, product_id):
         "units": _product_form_units(product.branch or branch),
         "mode": "edit",
         "window_rows": window_rows,
+        "buy_units_on": dry_ice.enabled_for(product.branch or branch),
+        "buy_rows": buy_rows,
+        "buy_unit_choices": _buy_unit_choices(
+            _product_form_units(product.branch or branch), buy_rows),
         "addon_tab": _product_addon_tab(product, product.branch or branch, request),
+        "channel_tab": _product_channel_tab(product),
         "schedule": sale_windows.status(product.sale_windows.all()),
         "schedule_returns": bool(sale_windows.next_launch(
             product.sale_windows.all(), sale_windows.today())),
         "form_errors": form_errors,
-        "duplicate": duplicate,
+        "name_holder": name_holder,
+        "saved_name": previous_name,
         "sync_all": sync_all,
-        "sync_branches": _fanout_branch_names(product.branch or branch),
+        "sync_branches": _product_branch_names(product.branch or branch),
         "hide_dates": True,
         "qs": _filter_qs(request),
     }
@@ -4117,36 +4376,45 @@ def product_restore(request, product_id):
 def product_new(request):
     """Add a single product. POST creates and redirects to its detail page.
 
-    "Sync to all branches" creates the same product at every other active
-    branch in the same transaction — the common case, since a new cake is a new
-    cake everywhere and the alternative is retyping it eight times.  It is off
-    by default: this form is the only place in the backoffice that can write to
-    a branch the admin is not looking at, so it is asked for per save rather
-    than remembered.  `catalog.fanout_product` is what it does.
+    The product is created at every other branch in the same transaction
+    (`catalog.fanout_new_product`), because a product's name is what matches
+    it across branches and every branch should know it.  Save first opens a
+    pop-up that says so, and its tick decides how: on sale everywhere, or
+    under Removed at the other branches until each one starts selling it.
     """
     branches, branch, _, _ = _common_filters(request)
     product = Product(branch=branch)
-    form_errors, duplicate = [], None
-    sync_all = bool(request.POST.get("sync_all"))
+    form_errors, name_holder = [], None
+    # The Add product pop-up's ticks: which other branches sell it straight
+    # away; the rest get it under Removed.  See `_on_sale_choice`.
+    on_sale, on_sale_at = _on_sale_choice(request.POST)
 
-    window_rows = []
+    window_rows, buy_rows, buy_pairs = [], [], None
     if request.method == "POST":
         _apply_product_form(product, request.POST, branch, form_errors)
         window_rows, windows = _sale_windows_from_post(request.POST, form_errors)
+        buy_rows, buy_pairs = _buy_units_from_post(request.POST, product, branch, form_errors)
         form_errors += product_errors(product)
-        duplicate = product_duplicate(product)
-        if not _product_save_blocked(request, form_errors, duplicate):
-            with transaction.atomic():
-                product.save()
-                sale_windows.replace(product, windows)
-                add_ons.save_product_tab(product, request.POST)
-                fanout = catalog.fanout_product(product) if sync_all else None
-                change = sale_windows.apply(product)
-            messages.success(
-                request,
-                f"{product.name} was added to the catalogue."
-                + _fanout_message(fanout) + _schedule_message(product, change))
-            return redirect("backoffice:product_detail", product_id=product.id)
+        name_holder = product_name_holder(product)
+        if not form_errors and name_holder is None:
+            try:
+                with transaction.atomic():
+                    product.save()
+                    sale_windows.replace(product, windows)
+                    if buy_pairs:
+                        stock_units.replace(product, buy_pairs)
+                    add_ons.save_product_tab(product, request.POST)
+                    change = sale_windows.apply(product)
+                    fanout = catalog.fanout_new_product(
+                        product, on_sale=on_sale, on_sale_at=on_sale_at)
+            except IntegrityError:
+                form_errors.append(_SAVE_RACE)
+            else:
+                messages.success(
+                    request,
+                    f"{product.name} was added to the catalogue."
+                    + _new_fanout_message(fanout) + _schedule_message(product, change))
+                return redirect("backoffice:product_detail", product_id=product.id)
 
     context = {
         "active": "products",
@@ -4157,15 +4425,60 @@ def product_new(request):
         "units": _product_form_units(branch),
         "mode": "new",
         "window_rows": window_rows,
+        "buy_units_on": dry_ice.enabled_for(branch),
+        "buy_rows": buy_rows,
+        "buy_unit_choices": _buy_unit_choices(_product_form_units(branch), buy_rows),
         "addon_tab": _product_addon_tab(product, branch, request),
         "form_errors": form_errors,
-        "duplicate": duplicate,
-        "sync_all": sync_all,
-        "sync_branches": _fanout_branch_names(branch),
+        "name_holder": name_holder,
+        # Every branch starts ticked; a refused save comes back as it was.
+        "picked_ids": on_sale_at if request.method == "POST" else None,
+        "branch_rows": _product_branch_rows(branch),
+        "sync_branches": _product_branch_names(branch),
         "hide_dates": True,
         "qs": _filter_qs(request),
     }
     return render(request, "backoffice/product_form.html", context)
+
+
+def _product_channel_tab(product):
+    """The Sales channels tab: a Grab tick per Grab-linked branch, one TikTok
+    tick, and what has been sent so far (bravepos.channels)."""
+    from bravepos import channels
+    listings = list(channels.listings_for(product))
+    grab_done = {str(l.product.branch_id): l for l in listings if l.channel == "grab"}
+    tiktok = next((l for l in listings if l.channel == "tiktok"), None)
+    return {
+        "grab": [{"branch": b, "listing": grab_done.get(str(b.id))} for b in channels.grab_branches()],
+        "tiktok": tiktok,
+        "listings": listings,
+    }
+
+
+@login_required
+@require_POST
+def product_channels(request, product_id):
+    """Queue the ticked channels (or retry one) and come back to the tab."""
+    from bravepos import channels
+    from bravepos.models import ChannelListing
+    product = get_object_or_404(Product, id=product_id)
+    back = reverse("backoffice:product_detail", args=[product.id]) + "#channels"
+    retry_id = request.POST.get("retry")
+    if retry_id:
+        listing = get_object_or_404(ChannelListing, id=retry_id)
+        if channels.retry(listing, request.user):
+            messages.success(request, f"{listing.get_channel_display()} will be tried again within a minute.")
+        return redirect(back)
+    queued, problems = channels.request(
+        product, request.POST.getlist("grab_branch"), bool(request.POST.get("tiktok")), request.user)
+    if queued:
+        messages.success(request, "Sending to " + ", ".join(queued)
+                         + " within a minute. The result shows on this tab.")
+    for problem in problems:
+        messages.error(request, problem)
+    if not queued and not problems:
+        messages.error(request, "Tick at least one channel.")
+    return redirect(back)
 
 
 def _product_addon_tab(product, branch, request):
@@ -4186,6 +4499,8 @@ def _sync_message(source, targets, results):
 
     added, updated, conflicts = count("created"), count("updated"), count("conflict")
     retired = sum(len(r.get("retired") or []) for r in results)
+    restored = sum(len(r.get("restored") or []) for r in results)
+    blocked = sorted({x for r in results for x in (r.get("restore_conflicts") or [])})
     where = ", ".join(t.name for t in targets)
 
     def n(k):
@@ -4199,13 +4514,19 @@ def _sync_message(source, targets, results):
     if retired:
         parts.append(f"{n(retired)} taken off sale because {source.name} removed "
                      f"{'it' if retired == 1 else 'them'}")
-    if not parts and not conflicts:
+    if restored:
+        parts.append(f"{n(restored)} put back on sale because {source.name} sells "
+                     f"{'it' if restored == 1 else 'them'}")
+    if not parts and not conflicts and not blocked:
         return f"{where} already matched {source.name}'s catalogue. Nothing was changed."
     msg = (f"At {where}: " + "; ".join(parts) + "." if parts
            else f"Nothing was changed at {where}.")
     if conflicts:
         msg += (f" {n(conflicts)} skipped: a different product there is on sale "
                 f"with the same Shopster product ID.")
+    if blocked:
+        msg += (" Left under Removed: " + ", ".join(blocked) + " — a different "
+                "product there is on sale with the same Shopster product ID.")
     return msg + (" Products only those branches sell were left as they were.")
 
 
@@ -4342,15 +4663,23 @@ def branch_sync(request):
 
 @login_required
 def product_bulk_add(request):
-    """Add up to 10 products in one POST (matches SilomPOS Quick Add)."""
+    """Add up to 10 products in one POST (matches SilomPOS Quick Add).
+
+    Each row is created at every other branch too, like the Add product form
+    (`catalog.fanout_new_product`); the page's pop-up asks once for the whole
+    batch whether they go on sale everywhere or under Removed.
+    """
     branches, branch, _, _ = _common_filters(request)
     saved = 0
 
     if request.method == "POST":
         names = request.POST.getlist("name")
+        on_sale, on_sale_at = _on_sale_choice(request.POST)
         refused = []
+        totals = {"on_sale": set(), "removed": set(), "restored": set(),
+                  "unchanged": set(), "conflicts": set()}
         for idx, name in enumerate(names):
-            name = (name or "").strip()
+            name = catalog.normalize_name(name)
             if not name:
                 continue
             p = Product(branch=branch, name=name)
@@ -4363,10 +4692,23 @@ def product_bulk_add(request):
             # Checked against what is already saved, which includes the rows
             # above this one — so two rows with one ID cannot both go in.
             problems = product_barcode_errors(p)
+            holder = product_name_holder(p)
+            if holder is not None:
+                where = "on sale" if holder.active else "under Removed"
+                problems.insert(0, f"\u201c{holder.name}\u201d already exists here ({where}).")
             if problems:
                 refused.append(f"{name}: {problems[0]}")
                 continue
-            p.save()
+            try:
+                with transaction.atomic():
+                    p.save()
+                    report = catalog.fanout_new_product(
+                        p, on_sale=on_sale, on_sale_at=on_sale_at)
+            except IntegrityError:
+                refused.append(f"{name}: {_SAVE_RACE}")
+                continue
+            for key, names_at in report.items():
+                totals[key].update(names_at)
             saved += 1
         if refused:
             messages.error(
@@ -4376,7 +4718,8 @@ def product_bulk_add(request):
         if saved:
             messages.success(
                 request,
-                f"{saved} product{'' if saved == 1 else 's'} added to the catalogue.")
+                f"{saved} product{'' if saved == 1 else 's'} added to the catalogue."
+                + _new_fanout_message({k: sorted(v) for k, v in totals.items()}))
             return redirect(reverse("backoffice:product_list") + f"?{_filter_qs(request)}")
 
     # GET: render N blank rows. Default 5; bumpable up to 10.
@@ -4393,6 +4736,9 @@ def product_bulk_add(request):
         "rows_range": range(rows_count),
         "categories": _product_form_categories(branch),
         "units": _product_form_units(branch),
+        "sync_branches": _product_branch_names(branch) if branch else [],
+        "branch_rows": _product_branch_rows(branch) if branch else [],
+        "picked_ids": None,
         "qs": _filter_qs(request),
     }
     return render(request, "backoffice/product_bulk_add.html", context)
@@ -4405,6 +4751,10 @@ def product_bulk_edit(request):
     "Sync to all branches" runs `catalog.fanout_product` on every row saved,
     the same as the single product form — so it flattens every row on the
     page to this branch's values, not only the rows that were changed.
+
+    Names are shown, not edited: a name is the same at every branch, and a
+    rename belongs on the product's own page, where it is warned about first.
+    A posted ``name`` is ignored.
     """
     branches, branch, _, _ = _common_filters(request)
 
@@ -4448,9 +4798,7 @@ def product_bulk_edit(request):
             except Product.DoesNotExist:
                 continue
             previous_name = p.name
-            previous_barcode = p.barcode
             p.barcode = (request.POST.getlist("barcode")[idx] or "").strip()
-            p.name = (request.POST.getlist("name")[idx] or p.name).strip()
             p.name_th = (request.POST.getlist("description")[idx] or "").strip()
             p.price = Decimal(request.POST.getlist("price")[idx] or "0")
             p.cost = Decimal(request.POST.getlist("cost")[idx] or "0")
@@ -4477,16 +4825,19 @@ def product_bulk_edit(request):
             # the other nine rows on the page.
             problems = product_barcode_errors(p)
             if problems:
-                refused.append(f"{p.name or previous_name}: {problems[0]}")
+                refused.append(f"{p.name}: {problems[0]}")
                 continue
-            with transaction.atomic():
-                p.save()
-                if sync_all:
-                    report = catalog.fanout_product(
-                        p, previous_name=previous_name,
-                        previous_barcode=previous_barcode)
-                    synced.update(report["created"] + report["updated"])
-                    conflicts.update(report["conflicts"])
+            try:
+                with transaction.atomic():
+                    p.save()
+                    if sync_all:
+                        report = catalog.fanout_product(
+                            p, previous_name=previous_name)
+                        synced.update(report["created"] + report["updated"])
+                        conflicts.update(report["conflicts"])
+            except IntegrityError:
+                refused.append(f"{p.name}: {_SAVE_RACE}")
+                continue
             saved += 1
         if refused:
             messages.error(
@@ -4496,10 +4847,10 @@ def product_bulk_edit(request):
         if saved:
             msg = f"{saved} product{'' if saved == 1 else 's'} saved."
             if sync_all:
-                msg += (" Also synced to " + ", ".join(sorted(synced)) + "."
+                msg += (" Also synced to " + _branch_list(sorted(synced)) + "."
                         if synced else " Every other branch already matched.")
                 if conflicts:
-                    msg += (" Some rows were not synced to " + ", ".join(sorted(conflicts))
+                    msg += (" Some rows were not synced to " + _branch_list(sorted(conflicts))
                             + ": a different product there has the same Shopster product ID.")
             messages.success(request, msg)
         return redirect(reverse("backoffice:product_bulk_edit") + f"?{filter_qs}")
@@ -4517,7 +4868,7 @@ def product_bulk_edit(request):
         "categories": categories,
         "selected_category": selected_category,
         "units": _product_form_units(branch),
-        "sync_branches": _fanout_branch_names(branch) if branch else [],
+        "sync_branches": _product_branch_names(branch) if branch else [],
         "qs": filter_qs,
     }
     return render(request, "backoffice/product_bulk_edit.html", context)
@@ -4866,6 +5217,9 @@ def _apply_discount_form(dt, post, branch):
 
     dt.active = post.get("active") == "on"
     dt.self_order = post.get("self_order") == "on"
+    # Only where the dry-ice gate is on.  Elsewhere the tick isn't on the
+    # form, so saving there turns it off (the feed ignores it there anyway).
+    dt.auto_apply = post.get("auto_apply") == "on" and dry_ice.enabled_for(branch)
 
     # Validity period. Blank means open-ended on that side.
     for field, label in (("start_date", "start"), ("end_date", "end")):
@@ -4973,7 +5327,19 @@ def _apply_discount_form(dt, post, branch):
             dt.free_qty = 1
         # A free item has no amount to cap.
         dt.max_discount = None
+        # The till adds an automatic free item with no cashier there to pick
+        # from a category, and on no particular line a combination could
+        # name.  With "Also offer it on self-order" ticked, self-order adds it
+        # by itself too.
+        if dt.auto_apply:
+            if dt.free_category is not None:
+                errors.append("“Apply automatically” needs one fixed free product, not a category "
+                              "the cashier picks from.")
+            if dt.applies_to == DiscountType.APPLIES_COMBO:
+                errors.append("“Apply automatically” can't be used with a combination.")
     else:
+        # Only a free item is added automatically; the tick hides with it.
+        dt.auto_apply = False
         dt.max_discount = money("max_discount", "maximum discount")
         try:
             dt.value = Decimal((post.get("value") or "").strip())
@@ -5040,11 +5406,13 @@ def _discount_history(dt, limit=100):
                 change = {"from": show(field, change.get("from")), "to": show(field, change.get("to"))}
             else:
                 change = show(field, change)
+            # Worded as the form's tick is; the other fields read fine as they are.
+            label = "apply automatically" if field == "auto_apply" else field.replace("_", " ")
             if isinstance(change, dict) and ("from" in change or "to" in change):
-                diffs.append({"field": field.replace("_", " "), "old": _audit_value(change.get("from")),
+                diffs.append({"field": label, "old": _audit_value(change.get("from")),
                               "new": _audit_value(change.get("to")), "is_diff": True})
             else:
-                diffs.append({"field": field.replace("_", " "), "old": "",
+                diffs.append({"field": label, "old": "",
                               "new": _audit_value(change), "is_diff": False})
         e.diffs = diffs
     return entries
@@ -5119,6 +5487,8 @@ def _discount_form_context(request, branches, branch, dt, mode, picks, sync=None
         "sync_scope": scope,
         "sync_rows": sync_rows,
         "history": _discount_history(dt),
+        # The "Apply automatically" tick: dry-ice branches only.
+        "auto_apply_allowed": dry_ice.enabled_for(b),
         "hide_dates": True,
         "qs": _filter_qs(request),
     }
@@ -6236,6 +6606,48 @@ def payment_errors(obj) -> list[str]:
     return errors
 
 
+SIGNATURE_MAX_SIDE = 900
+SIGNATURE_MAX_BYTES = 2 * 1024 * 1024
+
+
+@admin_required
+@require_POST
+def tax_invoice_signature(request):
+    """Upload (or remove) the authorised signature drawn on A4 tax invoices
+    (bravepos.tax_invoice), and the name printed under it.  Kept as a PNG so a
+    transparent signature stays transparent on the page."""
+    import base64
+    import io as _io
+
+    from PIL import Image as _Image, UnidentifiedImageError
+
+    from bravepos.gateways import get_shop_settings
+    s = get_shop_settings()
+    s.tax_invoice_signer = (request.POST.get("signer") or "").strip()[:120]
+    upload = request.FILES.get("signature")
+    if request.POST.get("remove"):
+        s.tax_invoice_signature = ""
+    elif upload is not None:
+        if upload.size > SIGNATURE_MAX_BYTES:
+            messages.error(request, "The signature image is over 2 MB; use a smaller one.")
+            return redirect("backoffice:shop_settings")
+        try:
+            image = _Image.open(upload)
+            image.load()
+        except (UnidentifiedImageError, OSError):
+            messages.error(request, "That file is not an image. Upload a PNG or JPEG of the signature.")
+            return redirect("backoffice:shop_settings")
+        image = image.convert("RGBA")
+        image.thumbnail((SIGNATURE_MAX_SIDE, SIGNATURE_MAX_SIDE))
+        out = _io.BytesIO()
+        image.save(out, format="PNG", optimize=True)
+        s.tax_invoice_signature = "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
+    s.save(update_fields=["tax_invoice_signature", "tax_invoice_signer"])
+    messages.success(request, "Tax invoice signature saved." if s.tax_invoice_signature
+                     else "Tax invoice signature removed: invoices are issued unsigned.")
+    return redirect("backoffice:shop_settings")
+
+
 def can_edit_payment(user) -> bool:
     """Only admins may see or change where the shop's money lands.
 
@@ -6383,14 +6795,17 @@ def _apply_branch_form(b: Branch, post, user=None) -> Branch:
         b.grab_linked_at = timezone.now() if grab_id else None
     b.grab_merchant_id = grab_id
     b.address = (post.get("address") or "").strip()
-    b.phone = (post.get("phone") or "").strip()
-    b.logo_url = (post.get("logo_url") or "").strip()
+    # No phone or logo here: the phone is the "Phone numbers" history table
+    # (branch_register, copied to b.phone on save) and every branch uses the
+    # one shop logo, so a branch's old logo_url is left as it was, unused.
     b.open_time = (post.get("open_time") or "09:00").strip() or "09:00"
     b.close_time = (post.get("close_time") or "22:00").strip() or "22:00"
     b.peak_account_code = (post.get("peak_account_code") or "BSV003").strip() or "BSV003"
     b.active = post.get("active") == "on"
     # Always rendered next to "Branch active", so absent means unticked.
     b.is_test = post.get("is_test") == "on"
+    # Rendered beside "Test branch", so absent means unticked too.
+    b.is_cs = post.get("is_cs") == "on"
     # The "High volume branch" box.  This form always renders it, so an absent
     # field really does mean unticked.  It is the same flag that gates the menu,
     # the QR and the till's print poller, so unticking closes self-order here.
@@ -6404,17 +6819,21 @@ def _apply_branch_form(b: Branch, post, user=None) -> Branch:
     return b
 
 
-BRANCH_TABS = ("directory", "sales", "managers", "pos")
+BRANCH_TABS = ("directory", "sales", "managers", "pos", "phones")
+# The history tabs, and the branch_register.HISTORY table each one lists.
+BRANCH_HISTORY_TABS = {"managers": "mgr", "pos": "pos", "phones": "phone"}
 
 
 @login_required
 def branch_list(request):
-    """The Branches page, in four tabs.
+    """The Branches page, in five tabs.
 
     * Directory — the branch register as a filtered table (the shopify
       BRANCH_MASTER admin), with each branch's current manager and POS.
     * Sales — the card-per-branch comparison this page always was, unchanged.
-    * Managers / POS history — every history row across branches.
+    * Managers / POS history / Phone number history — every history row
+      across branches.  Phone numbers include each Wi-Fi router's SIM, so
+      accounting can see which branch a phone bill belongs to.
 
     An old link carrying ``from``/``to`` but no tab still lands on Sales.
     """
@@ -6430,7 +6849,7 @@ def branch_list(request):
         if want_csv:
             return branch_register.directory_csv(data["rows"])
     else:
-        key = "mgr" if tab == "managers" else "pos"
+        key = BRANCH_HISTORY_TABS[tab]
         data = branch_register.history_list(request, key)
         if want_csv:
             return branch_register.history_csv(key, data["rows"])
@@ -6564,26 +6983,18 @@ def _register_form_context():
             "delivery_platform": BRANCH_DELIVERY_CHOICES,
         },
         "pos_type_choices": BRANCH_POS_TYPE_CHOICES,
+        "phone_type_choices": BRANCH_PHONE_TYPE_CHOICES,
     }
+
+
+# The add / edit branch form is about one branch and no date range, so the
+# header shows neither the branch picker nor the dates.
+BRANCH_FORM_TOPBAR = {"hide_branch": True, "hide_dates": True}
 
 
 @login_required
 def branch_detail(request, branch_id):
     b = get_object_or_404(Branch, id=branch_id)
-    topbar = _branch_topbar_context(request)
-    # On this page the header picker means "edit that branch instead". Without
-    # this it submitted `?branch=` back to the same URL and the form simply
-    # reloaded the branch already open, so the choice appeared to do nothing.
-    picked = topbar["branch"]
-    if (request.method == "GET" and request.GET.get("branch")
-            and picked is not None and picked.id != b.id):
-        return redirect("backoffice:branch_detail", branch_id=picked.id)
-    # The picker shows the branch being edited, not whichever one the reports
-    # were last scoped to.  An inactive branch isn't in the list, so on its own
-    # page it's added — otherwise the header named a different branch.
-    if not any(x.id == b.id for x in topbar["branches"]):
-        topbar["branches"] = sorted(topbar["branches"] + [b], key=lambda x: x.name)
-    topbar["branch"] = b
     errors, form_errors = [], []
     history = branch_register.history_rows(b)
     if request.method == "POST":
@@ -6596,6 +7007,7 @@ def branch_detail(request, branch_id):
         form_errors = (branch_errors(b) + register_errs
                        + branch_register.register_errors(b) + history_errs)
         if not errors and not form_errors:
+            b.phone = branch_register.shop_phone_after_save(b, history)
             with transaction.atomic():
                 b.save()
                 branch_register.save_history(b, history)
@@ -6620,7 +7032,7 @@ def branch_detail(request, branch_id):
         "grab_outlets": _grab_outlet_choices(b),
         "taken_names": _taken_branch_names(b),
         **_payment_context(b, request.user),
-        **topbar,
+        **BRANCH_FORM_TOPBAR,
     }
     return render(request, "backoffice/branch_form.html", context)
 
@@ -6641,6 +7053,7 @@ def branch_new(request):
         form_errors = (branch_errors(b) + register_errs
                        + branch_register.register_errors(b) + history_errs)
         if not errors and not form_errors:
+            b.phone = branch_register.shop_phone_after_save(b, history)
             with transaction.atomic():
                 b.save()
                 branch_register.save_history(b, history)
@@ -6662,7 +7075,7 @@ def branch_new(request):
             "grab_outlets": _grab_outlet_choices(b),
             "taken_names": _taken_branch_names(b),
             **_payment_context(b, request.user),
-            **_branch_topbar_context(request),
+            **BRANCH_FORM_TOPBAR,
         }
         return render(request, "backoffice/branch_form.html", context)
     # Show the payment config this branch is about to inherit rather than an
@@ -6682,7 +7095,7 @@ def branch_new(request):
         "grab_outlets": _grab_outlet_choices(blank),
         "taken_names": _taken_branch_names(blank),
         **_payment_context(blank, request.user),
-        **_branch_topbar_context(request),
+        **BRANCH_FORM_TOPBAR,
     }
     return render(request, "backoffice/branch_form.html", context)
 
@@ -6809,13 +7222,12 @@ def shop_settings(request):
         if branch:
             branch.name = (request.POST.get("branch_name") or branch.name).strip() or branch.name
             branch.tax_id = (request.POST.get("tax_id") or "").strip()
-            branch.phone = (request.POST.get("phone") or "").strip()
+            # Phone: the branch page's phone history.  Logo: one for the shop.
             branch.address_line_1 = (request.POST.get("address_line_1") or "").strip()
             branch.address_line_2 = (request.POST.get("address_line_2") or "").strip()
             branch.address = "\n".join(
                 line for line in [branch.address_line_1, branch.address_line_2] if line
             )
-            branch.logo_url = (request.POST.get("logo_url") or "").strip()
             branch.save()
 
         qs = f"?branch={branch.id}" if branch else ""
@@ -6880,6 +7292,14 @@ def _user_form_errors(post, instance=None) -> list[str]:
 
     if password and len(password) < 10:
         errors.append("Password must be at least 10 characters.")
+    chatwoot = (post.get("chatwoot_email") or "").strip()
+    if chatwoot:
+        from django.core.exceptions import ValidationError
+        from django.core.validators import validate_email
+        try:
+            validate_email(chatwoot)
+        except ValidationError:
+            errors.append(f"“{chatwoot}” is not an email address (Chatwoot email).")
     return errors
 
 
@@ -6903,6 +7323,7 @@ def _apply_user_form(member: Staff, post, *, is_new: bool) -> tuple[Staff, str]:
     member.role = _user_role(post.get("role"))
     member.active = post.get("active") == "on"
     member.backoffice_access = True
+    member.chatwoot_email = (post.get("chatwoot_email") or "").strip()
 
     email = (post.get("email") or "").strip()
     if email:
@@ -6964,6 +7385,7 @@ def user_new(request):
                 email=(request.POST.get("email") or "").strip(),
                 role=_user_role(request.POST.get("role")),
                 active=request.POST.get("active") == "on",
+                chatwoot_email=(request.POST.get("chatwoot_email") or "").strip(),
             )
             return render(request, "backoffice/user_form.html",
                           _user_context(request, draft, "new", errors))
@@ -7072,12 +7494,69 @@ def user_delete(request, staff_id):
     return redirect("backoffice:user_list")
 
 
+# ─── Change your own password ───────────────────────────────────────────
+PASSWORD_MIN_LENGTH = 10  # the Users page's rule (_user_form_errors)
+
+
+def _change_password_error(user, current, new, again):
+    """Why the posted change can't be saved, or None."""
+    if not user.check_password(current):
+        return "Your current password is not right."
+    if len(new) < PASSWORD_MIN_LENGTH:
+        return f"The new password must be at least {PASSWORD_MIN_LENGTH} characters."
+    if new != again:
+        return "The two new passwords are not the same."
+    if new == current:
+        return "The new password is the same as your current one."
+    return None
+
+
+@login_required
+def change_password(request):
+    """Any signed-in user sets their own password.
+
+    The session check (`Staff.get_session_auth_hash`) follows the password, so
+    the change signs this account out everywhere else; this browser gets the
+    new hash and stays signed in.  Open to every role — see
+    `middleware.EVERY_ROLE_URL_NAMES`.
+    """
+    from django.contrib.auth import HASH_SESSION_KEY
+
+    error = None
+    if request.method == "POST":
+        me = Staff.objects.get(pk=request.user.pk)
+        error = _change_password_error(
+            me, request.POST.get("current_password") or "",
+            request.POST.get("new_password") or "", request.POST.get("new_password2") or "")
+        if error is None:
+            me.set_password(request.POST["new_password"])
+            me.save(update_fields=["password_hash"])
+            # The row diff hides the hash on both sides, so it sees no change
+            # and writes nothing; say it here instead.
+            from bravepos import audit
+            audit.record("update", instance=me, actor=me,
+                         changes={"password_hash": {"from": "***", "to": "***"}},
+                         note="changed own password")
+            request.session.cycle_key()
+            request.session[HASH_SESSION_KEY] = me.get_session_auth_hash()
+            messages.success(request, "Password changed. Other devices signed in as you "
+                                      "have been signed out.")
+            return redirect("backoffice:change_password")
+    return render(request, "backoffice/change_password.html", {
+        "active": "change_password",
+        "error": error,
+        "min_length": PASSWORD_MIN_LENGTH,
+        "hide_branch": True,
+        "hide_dates": True,
+    })
+
+
 # ─── Audit log ──────────────────────────────────────────────────────────
 AUDIT_MODEL_CHOICES = [
-    "Staff", "Branch", "Settings", "Product", "Category", "Unit",
+    "Staff", "Branch", "Settings", "Product", "ProductStockUnit", "Category", "Unit",
     "DrawerCategory", "StockOutReason", "StockInReason", "Order", "OrderItem", "SelfOrder",
     "StockDocument", "StockDocumentItem", "StockMovement", "Shift",
-    "ShiftMovement", "Customer", "DiscountType",
+    "ShiftMovement", "Customer", "DiscountType", "CsOrder", "Driver",
 ]
 
 

@@ -43,7 +43,7 @@
         <thead>
           <tr>
             <th style="width:44px">#</th>
-            <th>Shopster ID *</th><th>Name</th><th>Description</th>
+            <th>Shopster ID</th><th>Name</th><th>Description</th>
             <th>Category</th><th>Unit</th>
             <th class="r">Price</th>
           </tr>
@@ -82,9 +82,11 @@
     <div class="form-actions">
       <button type="submit" class="btn btn-blue"><svg><use href="#i-check"/></svg> Save all</button>
       <a class="btn" href="{% url 'backoffice:product_list' %}?{{ qs }}">Cancel</a>
-      <span style="font-size:12.5px;color:var(--mut)">Rows left blank are skipped.</span>
+      <span style="font-size:12.5px;color:var(--mut)">Rows left blank are skipped.{% if sync_branches %}
+        Each product is created at the other {{ sync_branches|length }} branch{{ sync_branches|length|pluralize:"es" }} too.{% endif %}</span>
     </div>
   </form>
+  {% include "backoffice/_product_branches_dialog.html" with form_id="bulkAddForm" kind="new" branch_names=sync_branches branch_list=branch_rows picked_ids=picked_ids is_test=branch.is_test %}
 </div>
 {% endblock %}
 

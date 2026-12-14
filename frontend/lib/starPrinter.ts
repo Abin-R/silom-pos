@@ -85,6 +85,32 @@ export type TaxInvoiceParty = {
   email?: string;
 };
 
+// A customer-service order's kitchen slip, as ``GET /api/cs-slips/pending``
+// hands it over (bravepos.cs_orders.slip).  ``kind``: "new" — the first slip;
+// "reprint" — replaces the one the kitchen has (edited, or CS asked again);
+// "cancelled" — stop making it.
+export type CsSlip = {
+  id: string;
+  reference: string;
+  kind: 'new' | 'reprint' | 'cancelled';
+  when: string;
+  is_delivery: boolean;
+  pickup_branch: string;
+  address: string;
+  address_info: string;
+  recipient: string;
+  driver: string;
+  customer: string;
+  source: string;
+  tags: string[];
+  items: Array<{ name: string; qty: number; addon?: boolean }>;
+  customer_note: string;
+  internal_note: string;
+  // The slip as printed, line for line in Shopster's layout
+  // (bravepos.cs_orders.slip_lines).  When present, nothing else is drawn.
+  lines?: string[];
+};
+
 export type ReceiptOrder = {
   order_number: string;
   queue_number?: string | number;
@@ -92,8 +118,10 @@ export type ReceiptOrder = {
   // tells orders apart on a shared queue.  Blank prints no line.
   source?: string;
   // ``addon``: an add-on chosen on the line above it (lib/addOns).  Printed
-  // indented under it and not counted as an item.
-  items: Array<{ name: string; qty: number; price: number; addon?: boolean }>;
+  // indented under it and not counted as an item.  ``free``: a free item
+  // (a promotion's or a CRM reward's, price 0) — "ฟรี" in place of the
+  // amount, and not counted as an item either.
+  items: Array<{ name: string; qty: number; price: number; addon?: boolean; free?: boolean }>;
   // ``subtotal`` is the gross sum of items BEFORE any discount.  ``total``
   // is the net the customer pays AFTER discount.  ``discount_amount`` is
   // the difference — rendered as its own line on the receipt so the
@@ -123,9 +151,12 @@ export type ReceiptOrder = {
   // adds the buyer block, and adds the two signature blocks.  ``tax_invoice``
   // is required for 'full' and ignored otherwise.  'packer' is the second slip
   // a self-order prints for whoever packs the bag: order type, queue number,
-  // product names with quantities, and the date — nothing else.
-  doc_type?: 'abbreviated' | 'full' | 'packer';
+  // product names with quantities, and the date — nothing else.  'cs_slip'
+  // is the kitchen slip for a customer-service order (``cs_slip`` below),
+  // printed by the till signed in to the CS branch (lib/useCsSlipPrinting).
+  doc_type?: 'abbreviated' | 'full' | 'packer' | 'cs_slip';
   tax_invoice?: TaxInvoiceParty;
+  cs_slip?: CsSlip;
 
   // The Revenue Department's approved machine number for the branch this bill
   // was rung up at (``Order.branch_pos_id`` from the API).  It rides on the

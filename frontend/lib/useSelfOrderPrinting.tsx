@@ -34,6 +34,9 @@ type ApiOrder = {
   queue_number?: number | null;
   receipt_order_type?: string;
   items: Array<{ name: string; qty: number; price: number }>;
+  // The free items given with the order (dry ice), sent only where the branch
+  // prints them on the slip; [] everywhere else.
+  free_items?: { name: string; qty: number }[];
   subtotal?: number;
   discount_amount?: number;
   vat_amount?: number;
@@ -57,11 +60,21 @@ function toReceiptOrder(o: ApiOrder): ReceiptOrder {
     // match the one the customer was shown on their phone.
     queue_number: o.queue_number ?? undefined,
     source: o.receipt_order_type,
-    items: (o.items || []).map((i) => ({
-      name: i.name,
-      qty: Number(i.qty) || 0,
-      price: Number(i.price) || 0,
-    })),
+    // Then the free items, "ฟรี" in place of an amount and not in the item
+    // count — on both slips, as they go in the bag.
+    items: [
+      ...(o.items || []).map((i) => ({
+        name: i.name,
+        qty: Number(i.qty) || 0,
+        price: Number(i.price) || 0,
+      })),
+      ...(o.free_items || []).map((f) => ({
+        name: f.name,
+        qty: Number(f.qty) || 0,
+        price: 0,
+        free: true,
+      })),
+    ],
     subtotal: Number(o.subtotal) || 0,
     discount_amount: Number(o.discount_amount) || 0,
     vat_amount: Number(o.vat_amount) || 0,

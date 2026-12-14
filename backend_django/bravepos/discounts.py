@@ -4,7 +4,8 @@ With ``Branch.discount_types_enabled`` on, a cashier discounts a line by
 picking a :class:`~bravepos.models.DiscountType` from a dropdown.  The last
 entry, "Other", is the old free ฿/% box, and the till will not apply it
 without a written reason.  When a sale carrying one goes through, the reason
-is posted to a SeaTalk group so someone sees it the same day.
+is posted to a SeaTalk group so someone sees it the same day, with the
+branch's area manager tagged.
 
 Alerts go out once per *order*, not per line, and only after the order is
 saved: a discount on a cart that was never paid for cost nothing.
@@ -16,7 +17,7 @@ from decimal import Decimal
 from django.db.models import Q
 from django.utils import timezone
 
-from . import seatalk
+from . import dry_ice, seatalk
 
 OTHER_LABEL = "Other"
 
@@ -33,12 +34,35 @@ def other_discount_lines(order) -> list:
     ]
 
 
+def current_manager(branch):
+    """The branch's area manager today, from the branch register (Branches →
+    a branch → Managers); None if no assignment covers today.  Overlapping
+    assignments: the latest to start, as the Branches list shows it."""
+    from .models import BranchManager
+    if branch is None:
+        return None
+    return (BranchManager.objects.current().filter(branch=branch)
+            .exclude(manager_name="").order_by("-start_date", "-created_at").first())
+
+
+def manager_line(branch) -> str:
+    """"Area manager: @them" — a SeaTalk tag, so they get notified.  A test
+    branch's alert goes to Bot Testing, so there the name is written plainly
+    and nobody is pinged by a test sale."""
+    manager = current_manager(branch)
+    if manager is None:
+        return "Area manager: not set in the branch register"
+    tag = "" if branch.is_test else seatalk.mention_tag(manager.manager_email)
+    return f"Area manager: {tag or manager.manager_name}"
+
+
 def build_alert(order, lines) -> str:
     branch = order.branch.name if order.branch else "—"
     when = timezone.localtime(order.created_at).strftime("%d %b %Y %H:%M")
     out = [
         "BravePOS: Other discount applied at the till",
         f"Branch: {branch}",
+        manager_line(order.branch),
         f"Order: {order.order_number}",
         f"Staff: {order.staff or '—'}",
         f"Time: {when}",
@@ -237,7 +261,8 @@ def _cheapest(target, rows, match="all"):
 
 COPIED_FIELDS = ("name", "kind", "value", "applies_to", "free_qty",
                  "start_date", "end_date", "active", "code",
-                 "combo_match", "min_order_amount", "max_discount", "self_order")
+                 "combo_match", "min_order_amount", "max_discount", "self_order",
+                 "auto_apply")
 
 
 def sync_promotion(dt, targets):
@@ -343,9 +368,15 @@ def preset_feed(branch, version=None, self_order=False) -> list:
 
     # v2: combinations and free items.  v3 adds a free item picked from a
     # category at the till — a v2 till can't show that picker, so it isn't
-    # offered those.
-    v2 = version in ('2', '3')
-    v3 = version == '3'
+    # offered those.  v4 adds "Apply automatically" free items: an older till
+    # would offer one in the line's dropdown as an ordinary free item, so it
+    # is left out of every other feed, and sent only where the dry-ice gate is
+    # on.  Self-order (whatever version it asks for) gets them too, when the
+    # promotion is ticked for it: its rules add them, never offer them.
+    v4 = version == '4'
+    v2 = version in ('2', '3', '4')
+    v3 = version in ('3', '4')
+    send_auto = (v4 or self_order) and dry_ice.enabled_for(branch)
     # Only promotions running today (shop-local date): outside its start/end
     # dates a promotion simply isn't offered.  Blank dates are open-ended.
     today = timezone.localdate()
@@ -358,6 +389,8 @@ def preset_feed(branch, version=None, self_order=False) -> list:
     if not v2:
         qs = (qs.exclude(applies_to=DiscountType.APPLIES_COMBO)
                 .exclude(kind=DiscountType.KIND_FREE))
+    if not send_auto:
+        qs = qs.exclude(auto_apply=True)
     rows = list(qs.select_related('free_product', 'free_category')
                   .prefetch_related('products', 'categories', 'conditions__product',
                                     'conditions__category'))
@@ -430,6 +463,12 @@ def preset_feed(branch, version=None, self_order=False) -> list:
             'max_discount': float(d.max_discount) if d.max_discount else None,
             'match': d.combo_match,
         }
+        if v4:
+            row['auto_apply'] = d.auto_apply
+        elif d.auto_apply:
+            # Self-order: only the automatic rows carry the key, so every
+            # other row is exactly what it was.
+            row['auto_apply'] = True
         if v2:
             if d.applies_to == DiscountType.APPLIES_COMBO:
                 row['conditions'] = conditions(d)

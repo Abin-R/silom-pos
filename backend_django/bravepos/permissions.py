@@ -14,7 +14,8 @@ from __future__ import annotations
 # (key, label, help) — order is the order shown on the staff form.
 PERMISSIONS = [
     ("manage_products", "Manage products",
-     "Add, edit and delete products, and mark favourites."),
+     "Mark favourites on the till. Products are added and edited in the "
+     "backoffice only."),
     ("manage_inventory", "Manage inventory",
      "Stock in, stock out and check stock."),
     ("adjust_stock", "Adjust stock",

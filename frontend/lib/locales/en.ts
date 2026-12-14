@@ -11,6 +11,14 @@
  * ใบกำกับภาษีอย่างย่อ has to show, so they never follow the UI language.
  */
 const en = {
+  read_only: {
+    badge: "Read-only",
+    title: "This tablet is read-only",
+    body: "This is the CS team branch. Make changes in the backoffice.",
+    panel_title: "Kitchen slip printer",
+    panel_body: "This tablet is signed in to the CS team branch. It prints the kitchen slips for CS orders by itself and cannot sell or change anything. Keep the app open on this screen.",
+    panel_printer: "Set up the printer in Settings › Printers.",
+  },
   admin: {
     abbreviated_tax_invoice: "Abbreviated Tax Invoice",
     abbreviated_tax_invoice_and_packer: "Abbreviated Tax Invoice and Packer Slip",
@@ -218,6 +226,8 @@ const en = {
     previous: "Previous",
     price: "Price",
     price_and_menu_changes_are_admin: "Price and menu changes are admin-only.",
+    products_managed_in_backoffice: "Products are added and edited in the backoffice. The star marks favourites on this till.",
+    product_details: "Product details",
     price_thb: "Price (THB)",
     price_unit: "Price/Unit",
     print: "Print",
@@ -375,6 +385,10 @@ const en = {
     on_hand: "On Hand",
     check_stock_qty: "Check Stock",
     enter_qty_above_zero: "Enter a quantity above 0 for the highlighted products.",
+    whole_packages_title: "Whole packages only",
+    whole_packages_only: "Enter whole %{unit} packages (1, 2, 3).",
+    whole_count_only: "Count whole %{unit} packages (0, 1, 2). Count a part-used one in %{own}.",
+    own_unit: "Unit",
     saving_customer: "Saving customer\u2026",
     updating: "Updating\u2026",
     required: "Required",
@@ -684,9 +698,24 @@ const en = {
     // CRM reward on the bill. One promotion per bill: a CRM reward or a shop
     // promotion, never both.
     crm_reward: "CRM reward",
+    crm_members: "CRM members",
+    crm_member_search_hint: "Search by name or phone",
+    crm_unreachable: "Couldn't reach the CRM",
+    crm_points: "%{points} pts",
+    no_members_found: "No members found",
     crm_pick_free_item: "Pick the free item for this reward",
     one_promo_shop_on: "One promotion per bill — remove the shop promotion first",
     one_promo_reward_on: "One promotion per bill — remove the CRM reward first",
+    // A free item the till adds by itself (a preset with "Apply
+    // automatically", e.g. dry ice): confirmed at checkout, read-only in the cart.
+    auto_free_by: "Added automatically by %{discount}",
+    auto_free_ask_title: "Free %{name}",
+    auto_free_ask: "Add free %{name} with %{product}?",
+    auto_free_no: "No",
+    auto_free_yes: "Yes",
+    auto_free_on: "Added free — tap to take it off",
+    auto_free_off: "Not added — tap to add it free",
+    auto_free_change: "To change it, open %{product} and use its discount list.",
     no_products_found: "No products found",
     new_customer: "New Customer",
     new_order: "New Order",

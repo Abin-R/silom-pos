@@ -357,6 +357,7 @@ def create_order_from_items(
                     delivery_status=delivery_status or '',
                     created_time=datetime.now().strftime('%H:%M'),
                     staff=staff or '',
+                    free_items=_free_items_snapshot(free_items, products_by_id, promo_codes),
                 )
 
                 for it in items:
@@ -514,6 +515,28 @@ def _bill_for_payment(branch, gateway_ids):
     if not match:
         return None
     return Order.objects.filter(match, branch=branch).order_by('created_at').first()
+
+
+def _free_items_snapshot(free_items, products_by_id, promo_codes) -> list:
+    """What ``Order.free_items`` keeps for a reprint: the free items
+    :func:`_record_free_items` takes out of stock — same filter, so the slip
+    never shows one that didn't leave the shelf — with the promotion's code
+    and name.  A CRM reward's free item arrives in the same list and is kept
+    the same way."""
+    out = []
+    for it in free_items:
+        prod = products_by_id.get(str(it.get('product_id') or ''))
+        qty = int(it.get('qty', 1) or 1)
+        if prod is None or qty <= 0:
+            continue
+        out.append({
+            'product_id': str(prod.id),
+            'name': prod.name or str(it.get('name') or ''),
+            'qty': qty,
+            'code': promo_codes.get(str(it.get('discount_type_id') or ''), '') or '',
+            'label': str(it.get('discount_label') or '')[:120],
+        })
+    return out
 
 
 def _record_free_items(branch, order, free_items, products_by_id, promo_codes, staff):

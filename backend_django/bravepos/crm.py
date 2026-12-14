@@ -53,7 +53,7 @@ from __future__ import annotations
 import os
 from decimal import Decimal
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -72,11 +72,16 @@ UPDATE_TIMEOUT = 10.0
 # shorter fuses than the branch form's.  A CRM that has stopped answering must
 # cost the queue a few seconds, not twenty — and dropping the branch from
 # ``CRM_BRANCHES`` is there to stop it costing anything at all.
-MEMBER_TIMEOUT = 6.0
-ORDER_TIMEOUT = 8.0
+#
+# 4 s (was 6 / 8 until 2026-12-08, when loyalty went to every branch): the CRM
+# answers in about 0.1 s, and a sale that times out is not lost — it is kept
+# on the order and ``manage.py retry_crm_sales`` sends it again (the receipt id
+# makes a repeat safe).
+MEMBER_TIMEOUT = 4.0
+ORDER_TIMEOUT = 4.0
 # Minting a viewer link happens with a customer waiting to be shown something,
 # so it is held to the same short fuse as the lookup.
-VIEWER_LINK_TIMEOUT = 6.0
+VIEWER_LINK_TIMEOUT = 4.0
 
 # What the CRM files a till's sales under.  These are sales rung up by a
 # cashier at a counter, so they are "retail" — not "api", which is the CRM's
@@ -90,6 +95,10 @@ VIEWER_LINK_TIMEOUT = 6.0
 # on the test branch — but it is the reason this is a single constant rather
 # than something a caller passes in and can vary.
 POS_SOURCE = "retail"
+# Customer-service orders (the CS branch's take-order page) are online trade,
+# not counter trade — decided 2026-12-02.  Chosen by the order's own source in
+# bravepos.loyalty.record_sale, never by a caller.
+ONLINE_SOURCE = "online"
 
 
 class CrmError(RuntimeError):
@@ -298,6 +307,26 @@ def lookup_member(phone: str) -> dict[str, Any]:
                     timeout=MEMBER_TIMEOUT)
 
 
+MEMBER_SEARCH_LIMIT = 50
+
+
+def search_members(query: str = "", *, limit: int = MEMBER_SEARCH_LIMIT) -> list[dict[str, Any]]:
+    """Members for the till's customer picker: ``query`` is part of a name or
+    of a phone number; with none, the most recent visitors come first.
+
+    Light rows (id, phone_number, name, tier, points_balance, last_visit_at),
+    no vouchers — the full member is :func:`lookup_member` once one is picked.
+    A CRM without this route (before its 2026-12 member-search deploy) answers
+    a 404 page, which surfaces here as a :class:`CrmError` like any other.
+    """
+    params = urlencode({"q": (query or "").strip(), "limit": int(limit)})
+    rows = _request("GET", f"/member-search/?{params}",
+                    timeout=MEMBER_TIMEOUT).get("members")
+    if not isinstance(rows, list):
+        raise CrmError("The CRM's member list came back in an unexpected shape.")
+    return [row for row in rows if isinstance(row, dict) and row.get("phone_number")]
+
+
 def register_member(phone: str, name: str, *, email: str = "",
                     birthday: str = "", gender: str = "") -> dict[str, Any]:
     """Sign a customer up, and return the CRM's reply.
@@ -332,7 +361,8 @@ def record_order(*, phone: str, amount: Decimal | str, receipt_id: str,
                  branch_id: int | None = None, staff_name: str = "",
                  reward_ids: list[int] | None = None,
                  notify: bool = True,
-                 amount_before_discount: Decimal | str | None = None) -> dict[str, Any]:
+                 amount_before_discount: Decimal | str | None = None,
+                 source: str = POS_SOURCE) -> dict[str, Any]:
     """File a finished sale against a membership.  Returns the CRM's reply.
 
     ``receipt_id`` is the whole of the retry safety: re-posting one the CRM has
@@ -373,7 +403,7 @@ def record_order(*, phone: str, amount: Decimal | str, receipt_id: str,
         # Sent explicitly rather than left to the CRM's "api" default: a sale
         # rung up at a counter is retail trade, whatever pipe it reached the
         # CRM through.  See POS_SOURCE.
-        "source": POS_SOURCE,
+        "source": source,
     }
     if branch_id is not None:
         body["branch_id"] = int(branch_id)

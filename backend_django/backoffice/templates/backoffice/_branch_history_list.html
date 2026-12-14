@@ -1,15 +1,17 @@
 {% load backoffice_ui %}
 {% comment %}
-  Branches → Managers / POS history tabs. Every row of one history table across
-  branches, like the shopify BranchManager / BranchPos admin lists. Rows are
-  edited on each branch's page; this view is read-only.
+  Branches → Managers / POS history / Phone number history tabs. Every row of
+  one history table across branches, like the shopify BranchManager / BranchPos
+  admin lists. Rows are edited on each branch's page; this view is read-only.
+  Phone numbers include each Wi-Fi router's SIM, for accounting to match a
+  phone bill to its branch.
 {% endcomment %}
 <form method="get" class="filters br-filters" style="margin-bottom:14px">
   <input type="hidden" name="tab" value="{{ tab }}">
   <div class="ctl ctl-search">
     <svg><use href="#i-search"/></svg>
     <input type="search" name="q" value="{{ f.q }}" autocomplete="off"
-           placeholder="{% if tab == 'managers' %}Name, email, phone or branch{% else %}POS name or branch{% endif %}">
+           placeholder="{% if tab == 'managers' %}Name, email, phone or branch{% elif tab == 'phones' %}Phone number or branch{% else %}POS name or branch{% endif %}">
   </div>
 
   <div class="ctl"><svg><use href="#i-store"/></svg>
@@ -24,6 +26,11 @@
   <div class="ctl"><select name="manager" onchange="this.form.submit()">
     <option value="">All managers</option>
     {% for m in managers %}<option value="{{ m }}" {% if f.manager == m %}selected{% endif %}>{{ m }}</option>{% endfor %}
+  </select><svg class="cv"><use href="#i-chev"/></svg></div>
+  {% elif tab == 'phones' %}
+  <div class="ctl"><select name="phone_type" onchange="this.form.submit()">
+    <option value="">All types</option>
+    {% for v, l in phone_types %}<option value="{{ v }}" {% if f.phone_type == v %}selected{% endif %}>{{ l }}</option>{% endfor %}
   </select><svg class="cv"><use href="#i-chev"/></svg></div>
   {% else %}
   <div class="ctl"><select name="pos_type" onchange="this.form.submit()">
@@ -44,7 +51,7 @@
 
 <div class="panel">
   <div class="panel-h">
-    {% if tab == 'managers' %}Branch managers{% else %}POS history{% endif %}
+    {% if tab == 'managers' %}Branch managers{% elif tab == 'phones' %}Phone number history{% else %}POS history{% endif %}
     <span class="sm">{{ rows|length }} row{{ rows|length|pluralize }}</span>
     <div class="spacer"></div>
     <a class="btn btn-sm" href="?{% qs_replace request format='csv' %}">
@@ -56,6 +63,7 @@
       <tr>
         <th>Code</th><th>Branch</th>
         {% if tab == 'managers' %}<th>Manager</th><th>Email</th><th>Phone</th>
+        {% elif tab == 'phones' %}<th>Phone number</th><th>Type</th>
         {% else %}<th>POS name</th><th>POS type</th>{% endif %}
         <th>Start</th><th>End</th><th></th><th class="r"></th>
       </tr>
@@ -69,6 +77,9 @@
         <td>{{ r.manager_name|default:"—" }}</td>
         <td>{{ r.manager_email|default:"—" }}</td>
         <td class="money">{{ r.manager_phone|default:"—" }}</td>
+        {% elif tab == 'phones' %}
+        <td class="money">{{ r.phone_number|default:"—" }}</td>
+        <td>{{ r.get_phone_type_display }}</td>
         {% else %}
         <td>{{ r.pos_name|default:"—" }}</td>
         <td>{{ r.pos_type|default:"—" }}</td>
@@ -76,7 +87,7 @@
         <td class="money">{{ r.start_date|date:"Y-m-d"|default:"—" }}</td>
         <td class="money">{{ r.end_date|date:"Y-m-d"|default:"—" }}</td>
         <td>{% if r.is_current %}<span class="tag t-ok">Current</span>{% else %}<span class="tag t-out">Past</span>{% endif %}</td>
-        <td class="r"><a class="btn btn-sm" href="{% url 'backoffice:branch_detail' r.branch_id %}#{% if tab == 'managers' %}managers{% else %}pos-history{% endif %}">Edit</a></td>
+        <td class="r"><a class="btn btn-sm" href="{% url 'backoffice:branch_detail' r.branch_id %}#{% if tab == 'managers' %}managers{% elif tab == 'phones' %}phones{% else %}pos-history{% endif %}">Edit</a></td>
       </tr>
       {% empty %}
       <tr><td colspan="9"><div class="empty">Nothing matches these filters.</div></td></tr>

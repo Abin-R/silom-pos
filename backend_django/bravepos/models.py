@@ -15,6 +15,7 @@ import uuid
 
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import models
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 # The one definition of how a phone number is written down.  customers.py takes
@@ -37,10 +38,13 @@ class Staff(models.Model):
     # PIN picker and refused by both till login endpoints. "packer" is the
     # same kind of backoffice-only login, limited to the dashboard and the
     # Check stock documents (which it may create, edit and delete).
-    # "logistic" is another backoffice-only login that opens just the Ninja
-    # delivery windows page. "stock_supervisor" is a backoffice-only login
+    # "logistic" is another backoffice-only login that opens the Ninja
+    # delivery windows and Delivery dates pages, plus the same Customer orders
+    # pages as "cs". "stock_supervisor" is a backoffice-only login
     # that asks the central kitchen for stock — the Request production page
-    # and its history, nothing else.
+    # and its history, nothing else. "cs" is a customer-service agent: a
+    # backoffice-only login to the Customer orders pages (take order, orders,
+    # drivers), one per agent so every order says who took it.
     ROLE_CHOICES = [
         ("admin", "Admin"),
         ("cashier", "Cashier"),
@@ -48,10 +52,11 @@ class Staff(models.Model):
         ("packer", "Packer"),
         ("logistic", "Logistic"),
         ("stock_supervisor", "Stock supervisor"),
+        ("cs", "Customer service"),
     ]
     # Roles that sign in to the backoffice only: refused by both till login
     # endpoints and never offered on the till's PIN picker.
-    BACKOFFICE_ONLY_ROLES = ("viewer", "packer", "logistic", "stock_supervisor")
+    BACKOFFICE_ONLY_ROLES = ("viewer", "packer", "logistic", "stock_supervisor", "cs")
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     email = models.EmailField(unique=True)
     # Backoffice sign-in accepts EITHER this username or the email above — the
@@ -82,6 +87,10 @@ class Staff(models.Model):
     # Till permissions ticked on the Staff page — see bravepos.permissions.
     # NULL = never customised, so the role's defaults apply.
     permissions = models.JSONField(null=True, blank=True, default=None)
+    # A CS agent's address in Chatwoot (the chat inbox), which can differ from
+    # their sign-in.  The agent daily report matches chats to the orders this
+    # agent took by it.
+    chatwoot_email = models.EmailField(blank=True, default="")
     last_login_at = models.DateTimeField(null=True, blank=True)
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -211,6 +220,8 @@ BRANCH_LOCATION_TYPE_CHOICES = [
 ]
 BRANCH_DELIVERY_CHOICES = [("No", "No"), ("Grab", "Grab")]
 BRANCH_POS_TYPE_CHOICES = [("SilomPOS", "SilomPOS"), ("BravePOS", "BravePOS"), ("-", "- (no POS)")]
+BRANCH_PHONE_SHOP = "Shop"
+BRANCH_PHONE_TYPE_CHOICES = [(BRANCH_PHONE_SHOP, "Shop phone"), ("WiFi", "Wi-Fi router SIM")]
 
 BRANCH_STATUS_UPCOMING = "Upcoming"
 BRANCH_STATUS_ACTIVE = "Active"
@@ -425,12 +436,26 @@ class Branch(models.Model):
     # The SilomPOS branch objectId.  Silom reuses a branch for the next
     # location, so the id moves with it — hence unique-when-set, not a key.
     silom_branch_id = models.CharField(max_length=50, blank=True, default="")
+    # GP the location charges this branch: a percentage of sales (``gp_rate``,
+    # e.g. 25.00 = 25 %) and/or a fixed amount in THB (``gp_fix``).  Null is
+    # "not set", which is not the same as an agreed GP of 0.
+    gp_rate = models.DecimalField("GP rate (%)", max_digits=5, decimal_places=2,
+                                  null=True, blank=True)
+    gp_fix = models.DecimalField("GP fix (THB)", max_digits=12, decimal_places=2,
+                                 null=True, blank=True)
 
-    active = models.BooleanField(default=True)
+    active =models.BooleanField(default=True)
     # A branch kept for trying things out, not a shop ("test branch (IND)",
     # "test branch (TH)").  Ticked on the branch edit page.  Alerts that are
     # about how a shop is run leave it out — see periodic_check_alerts.
     is_test = models.BooleanField("Test branch", default=False)
+    # The customer-service team's branch ("Biohouse CS team"): orders keyed in
+    # the backoffice's take-order page are rung up here (see ``CsOrder``).  A
+    # branch like any other — its products, stock, PEAK consolidation and CRM
+    # shop are its own — except that its till is read-only: one tablet prints
+    # the CS kitchen slips and may change nothing (see
+    # bravepos_api.middleware.CsTillReadOnlyMiddleware).  Ticked on the edit page.
+    is_cs = models.BooleanField("CS team branch", default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True, null=True)
 
@@ -588,6 +613,54 @@ class BranchPosHistory(models.Model):
         return f"{self.branch_id} {self.pos_type or '-'}: {self.pos_name or '-'}"
 
 
+class BranchPhone(models.Model):
+    """A phone number a branch has, and when: the shop's own phone, or the SIM
+    in its Wi-Fi router (which accounting pays a monthly bill for).
+
+    Dated like the other history tables, so a number that changes gets an end
+    date and a new row rather than an overwrite.  ``Branch.phone`` keeps a
+    copy of the current shop phone (``current_branch_phone``) for the API and
+    the other apps that read the branch table.
+    """
+    START_FIELD, END_FIELD = "start_date", "end_date"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE, related_name="phones")
+    phone_number = models.CharField(max_length=32, blank=True, default="", db_index=True)
+    phone_type = models.CharField(max_length=10, choices=BRANCH_PHONE_TYPE_CHOICES,
+                                  default=BRANCH_PHONE_SHOP)
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = BranchHistoryQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["branch__name", "start_date", "created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.branch_id} {self.phone_type}: {self.phone_number or '-'}"
+
+
+def current_branch_phone(rows, today) -> str:
+    """The shop phone in force on ``today`` among ``rows`` (BranchPhone rows,
+    saved or not): the one that started last, a row not yet saved counting as
+    the newest.  ``""`` when there is none."""
+    def in_force(r):
+        return (r.phone_type == BRANCH_PHONE_SHOP and r.phone_number
+                and (r.start_date is None or r.start_date <= today)
+                and (r.end_date is None or r.end_date >= today))
+
+    def newest(r):
+        unsaved = r._state.adding
+        return (r.start_date or datetime.date.min, unsaved,
+                0.0 if unsaved or r.created_at is None else r.created_at.timestamp())
+
+    current = sorted((r for r in rows if in_force(r)), key=newest, reverse=True)
+    return current[0].phone_number if current else ""
+
+
 # ─── Shop directory ──────────────────────────────────────────────────────────
 class ParentCategory(models.Model):
     """The top level of the two-level catalogue: a group of categories (e.g.
@@ -730,10 +803,52 @@ class Product(models.Model):
                 condition=models.Q(active=True) & ~models.Q(barcode=""),
                 name="product_barcode_unique_on_sale",
             ),
+            # The name is what matches one branch's copy of a product to
+            # another's, so a branch has one product per name — Removed rows
+            # included, or a product coming back would be added beside its
+            # own removed copy instead of restored.  Case-insensitive; the
+            # spacing and invisible characters are settled by `save`.  Every
+            # writer checks first (`catalog.name_taken`); this is the backstop.
+            models.UniqueConstraint(
+                Lower("name"), "branch",
+                name="product_name_unique_per_branch",
+            ),
         ]
+
+    def save(self, *args, **kwargs):
+        # One stored form per name, whoever saves it — see
+        # `catalog.normalize_name`.  Imported here: catalog imports this module.
+        from .catalog import normalize_name
+        self.name = normalize_name(self.name)
+        super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         return self.name
+
+
+class ProductStockUnit(models.Model):
+    """A unit a product is *bought* in, and how many of the product's own unit
+    one of it holds: Dry-Ice is counted in Piece (250 g) and bought in KG,
+    1 KG = 4 Piece.  Stock in offers these beside the product's own unit and
+    converts what is typed (``stock_units.to_base``); stock itself is always
+    kept in the product's own unit.  A product may have several (KG ×4,
+    BOX ×20).  Only used at ``dry_ice.enabled_for`` branches for now."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product, on_delete=models.CASCADE, related_name="stock_units",
+    )
+    unit = models.ForeignKey(Unit, on_delete=models.PROTECT, related_name="+")
+    factor = models.PositiveIntegerField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["factor"]
+        constraints = [
+            models.UniqueConstraint(fields=["product", "unit"], name="product_stock_unit_once"),
+        ]
+
+    def __str__(self) -> str:
+        return f"1 {self.unit.name} = {self.factor}"
 
 
 class AddOn(models.Model):
@@ -927,6 +1042,14 @@ class Customer(models.Model):
     address = models.TextField(blank=True, default="")
     email = models.EmailField(max_length=254, blank=True, default="")
 
+    # ── CRM membership ─────────────────────────────────────────────────
+    # The till's customer picker lists CRM members (2026-12); picking one
+    # finds or creates the customer row on that phone number and records the
+    # member's CRM id here.  Bills keep pointing at this row (Order.customer),
+    # so receipts, reports, history and tax invoices are unchanged.  Null for
+    # a customer never picked from the CRM (older rows, tax-invoice buyers).
+    crm_member_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+
     def save(self, *args, **kwargs):
         """Settle what the phone column holds, however the caller spelled it.
 
@@ -1013,6 +1136,11 @@ class Settings(models.Model):
     address_line_2 = models.CharField(max_length=200, blank=True, default="")
     # Legal entity printed above the address on tax-invoice receipts.
     company_name = models.CharField(max_length=200, blank=True, default="")
+    # The authorised signature on A4 tax invoices (bravepos.tax_invoice):
+    # accounting requires it.  A PNG data URI uploaded in Shop settings, kept
+    # here rather than in the code so it can be changed without a release.
+    tax_invoice_signature = models.TextField(blank=True, default="")
+    tax_invoice_signer = models.CharField(max_length=120, blank=True, default="")
     currency = models.CharField(max_length=8, default="THB")
     phone = models.CharField(max_length=32, blank=True, default="")
 
@@ -1075,6 +1203,8 @@ class Order(models.Model):
         ("delivery", "Delivery"),
         ("self_order", "Self Order"),
         ("other", "Other"),
+        # A customer-service order (``CsOrder``), rung up when it is paid.
+        ("cs", "CS order"),
     ]
     # Renamed 2026-11-03 from "table" / "kiosk" (migration 0078).  Tills still
     # on older JS keep sending the old values until their OTA lands, so
@@ -1198,6 +1328,19 @@ class Order(models.Model):
     # unreachable when the sale was rung up.  Anything that reads this must
     # treat null as "this bill was never filed" and do nothing.
     crm_order_id = models.PositiveIntegerField(null=True, blank=True)
+    # A CRM call this bill still owes, because the CRM failed when it was made:
+    # {"kind": "sale" | "void", "attempts", "error", "first_failed_at", ...}.
+    # ``manage.py retry_crm_sales`` (cron, every 5 min) tries again and clears
+    # it; past the limit it marks "gave_up" and reports to Sentry.  Null = owes
+    # nothing.  See bravepos.loyalty.
+    crm_retry = models.JSONField(null=True, blank=True)
+
+    # The promotion free items given with this bill: what ``free_items`` the
+    # till sent, as [{product_id, name, qty, code, label}].  Not bill lines —
+    # they never touch the totals — kept so a reprint can print them beside
+    # the bought items.  Stock-wise they live in StockMovement ("Free item ·
+    # …"), see ``orders._record_free_items``.  Empty on bills before 2026-12.
+    free_items = models.JSONField(default=list, blank=True)
 
     # ── Peak full-tax-invoice integration (removed 2026-12-02) ─────────
     # Written by the per-bill Peak tax-invoice form, which no longer exists:
@@ -1895,6 +2038,13 @@ class DiscountType(models.Model):
     # picking for themselves can't be trusted to — only the deals meant for
     # everyone are ticked.  The till ignores this.
     self_order = models.BooleanField(default=False)
+    # "Apply automatically": the till adds the free item by itself whenever a
+    # qualifying product is in the cart, without taking that line's discount
+    # slot — so a shop promotion or a CRM reward can still go on the bill
+    # (dry ice with frozen cakes).  Free items with a fixed product only; sent
+    # only to tills at ``dry_ice.enabled_for`` branches.  Ticked for
+    # self-order too, the menu adds it the same way, with no question.
+    auto_apply = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -2188,6 +2338,10 @@ class ConsolidatedReceipt(models.Model):
         "Branch", on_delete=models.CASCADE, related_name="consolidated_receipts",
     )
     date = models.DateField(db_index=True)
+    # "" for a retail branch: one receipt a day.  The CS branch files one per
+    # channel (a source code, "internal", or "hr" for the monthly HR receipt
+    # dated the month's last day) — see bravepos.cs_peak.
+    channel = models.CharField(max_length=24, blank=True, default="")
     peak_queue_id = models.CharField(max_length=128, blank=True, default="")
     response = models.JSONField(null=True, blank=True)
     needs_reissue = models.BooleanField(default=False)
@@ -2202,10 +2356,11 @@ class ConsolidatedReceipt(models.Model):
 
     class Meta:
         ordering = ["-date"]
-        unique_together = [("branch", "date")]
+        unique_together = [("branch", "date", "channel")]
 
     def __str__(self):
-        return f"{self.date} {self.branch_id} ({self.peak_code or 'pending'})"
+        channel = f" {self.channel}" if self.channel else ""
+        return f"{self.date} {self.branch_id}{channel} ({self.peak_code or 'pending'})"
 
     @property
     def peak_code(self) -> str:
@@ -2338,6 +2493,16 @@ class StockDocumentItem(models.Model):
     # the counted ("reconcile") target.  ``qty`` carries the resulting delta.
     before_qty = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     reconcile_qty = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    # Stock in by a buying unit (``ProductStockUnit``): what staff typed —
+    # "2" of "KG" at "฿200" with "4" pieces per KG.  ``qty`` and ``price``
+    # above stay in the product's own unit (8 pcs at ฿50) so every report,
+    # export and stock count reads them unchanged.  Blank = typed in the
+    # product's own unit.  Nullable as well as blank: data migrations replayed
+    # on older model states (tests of 0104) insert rows without it.
+    entry_unit = models.CharField(max_length=64, null=True, blank=True, default="")
+    entry_qty = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    entry_factor = models.PositiveIntegerField(null=True, blank=True)
+    entry_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
 
 
 class StockDocumentImage(models.Model):
@@ -2529,11 +2694,11 @@ class ProductionRequestItem(models.Model):
     the packer says went into the delivery.
 
     Products are per-branch rows, so the kitchen and packer screens line the
-    same cookie up across branches by ``match_key``: its barcode, which holds
-    the Shopster product id and is the same at every branch whatever the
-    product is called there, or its name when it has no barcode.  Name,
-    barcode, category, group and sort position are snapshotted, so a later
-    catalogue edit never moves a request that has already been baked from.
+    same cookie up across branches by ``match_key``: its name, which is unique
+    per branch and the same at every branch (a rename reaches every copy).
+    Name, barcode, category, group and sort position are snapshotted, so a
+    later catalogue edit never moves a request that has already been baked
+    from; a rename moves only requests still open (``production.follow_rename``).
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     request = models.ForeignKey(
@@ -2545,8 +2710,9 @@ class ProductionRequestItem(models.Model):
     )
     product_name = models.CharField(max_length=200)
     barcode = models.CharField(max_length=64, blank=True, default="")
-    # "b:<barcode>", or "n:<lower-cased name>" for a product without one —
-    # see ``production.match_key``.
+    # "n:<lower-cased name>" — see ``production.match_key``.  Lines saved
+    # before names became the key hold "b:<barcode>"; ``production.item_key``
+    # reads those as their product's name.
     match_key = models.CharField(max_length=210)
     category_name = models.CharField(max_length=120, blank=True, default="")
     parent_category_name = models.CharField(max_length=120, blank=True, default="")
@@ -2860,3 +3026,246 @@ class InventorySnapshot(models.Model):
 
     def __str__(self) -> str:
         return f"{self.date} {self.branch_name}: {self.name}"
+
+
+# ─── Customer-service orders ─────────────────────────────────────────────────
+class Driver(models.Model):
+    """Who takes a CS order out: an in-house rider or a carrier ("Inter
+    Express", "Lalamove Bulk").  Managed in the backoffice; a driver who no
+    longer works is switched off, never deleted, so old orders keep the name."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120, unique=True)
+    phone = models.CharField(max_length=32, blank=True, default="")
+    active = models.BooleanField(default=True)
+    sort_order = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class CsOrder(models.Model):
+    """An order keyed by the customer-service team (take-order page).
+
+    It is a draft — holding no stock and counted nowhere — until it is paid:
+    Beam (QR or card) when Beam confirms, transfer or cash when it is saved,
+    since neither can be verified.  Paying it rings up a normal ``Order`` at
+    the CS team branch (``order``), exactly like a till sale; everything a till
+    sale has no room for — address, delivery time, recipient, source, chat
+    link, driver — stays here.  Editing a paid order voids its sale and rings
+    up a corrected one (``sale_history`` keeps the old numbers), the way a
+    cashier corrects a bill.  See ``bravepos.cs_orders``.
+    """
+    STATUS_CHOICES = [
+        ("draft", "Draft"),          # not paid; holds nothing
+        ("placed", "Placed"),        # paid; a sale exists
+        ("fulfilled", "Fulfilled"),  # delivered or collected
+        ("cancelled", "Cancelled"),
+    ]
+    PAYMENT_CHOICES = [
+        ("beam_qr", "Beam QR"),
+        ("beam_card", "Beam card"),
+        ("transfer", "Transfer"),
+        ("cash", "Cash"),
+    ]
+    VEHICLE_CHOICES = [("bike", "Bike"), ("car", "Car")]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # "CS000123": what the customer is told before anything is paid.  The
+    # sale's own order number only exists once it is.
+    reference = models.CharField(max_length=16, unique=True)
+    # The marketplace's own order number for an order imported from it (TikTok
+    # Shop: bravepos.cs_imports).  Blank for an order CS took by hand.
+    channel_order_id = models.CharField(max_length=40, blank=True, default="")
+    # The Shopster (instamator) order this was imported from at go-live.  Such
+    # an order was paid, receipted at PEAK and given CRM points by Shopster, so
+    # it has no BravePOS sale and its items and price cannot change here
+    # (bravepos.shopster_import, decided 2026-12-04).
+    shopster_order_id = models.PositiveIntegerField(null=True, blank=True, unique=True)
+    # What Shopster billed it with: {"peak_receipt_code", "crm_order_id",
+    # "unknown"}.  The first change to its bill (or a cancel) voids these and
+    # bills it here instead ("voided_at" is then set) — cs_orders.take_over.
+    shopster_billing = models.JSONField(default=dict, blank=True)
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name="cs_orders")
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default="draft")
+    order = models.OneToOneField(
+        Order, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_order")
+    # Order numbers of sales this order had before an edit re-rang it.
+    sale_history = models.JSONField(default=list, blank=True)
+
+    # Customer.  ``customer`` is the shared customer book entry (by phone).
+    customer = models.ForeignKey(
+        Customer, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_orders")
+    customer_name = models.CharField(max_length=200, blank=True, default="")
+    phone = models.CharField(max_length=32, blank=True, default="")
+    source = models.CharField(max_length=24, blank=True, default="")      # cs_orders.SOURCES
+    source_name = models.CharField(max_length=200, blank=True, default="")
+    chat_url = models.URLField(max_length=500, blank=True, default="")
+    tags = models.JSONField(default=list, blank=True)                    # cs_orders.TAGS
+
+    # The cart: [{product_id, name, price, qty, add_ons: [{add_on_id, name, price, qty}]}].
+    # Prices are the CS branch's own, re-read on every save.
+    items = models.JSONField(default=list, blank=True)
+
+    # Fulfilment.  Deliveries leave from ``pickup_branch`` too (BIO HOUSE).
+    is_delivery = models.BooleanField(default=False)
+    pickup_branch = models.ForeignKey(
+        Branch, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_pickups")
+    delivery_at = models.DateTimeField(null=True, blank=True)
+    address = models.TextField(blank=True, default="")
+    address_info = models.CharField(max_length=300, blank=True, default="")
+    lat = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    lng = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    recipient_name = models.CharField(max_length=200, blank=True, default="")
+    recipient_phone = models.CharField(max_length=32, blank=True, default="")
+    vehicle = models.CharField(max_length=8, choices=VEHICLE_CHOICES, default="bike")
+    # What Lalamove quoted, and the fee charged (quote + markup, or as CS set it).
+    delivery_quote = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    delivery_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    driver = models.ForeignKey(
+        Driver, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_orders")
+
+    # Money.  Totals are worked out on the server (``cs_orders.price``) and
+    # stored so the list and the summary never re-derive them.
+    extra_discount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    extra_discount_reason = models.CharField(max_length=150, blank=True, default="")
+    extra_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    extra_charge_reason = models.CharField(max_length=150, blank=True, default="")
+    # The one CRM reward on the order: {id, title, kind, value} as the CRM gave it.
+    crm_reward = models.JSONField(null=True, blank=True)
+    reward_discount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    goods_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    payment_method = models.CharField(max_length=12, choices=PAYMENT_CHOICES, default="beam_qr")
+    # Beam payment links made for this order, newest last: {id, url, amount, status}.
+    beam_links = models.JSONField(default=list, blank=True)
+    paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+
+    customer_note = models.TextField(blank=True, default="")
+    internal_note = models.TextField(blank=True, default="")
+    # Buyer details for a tax invoice, when the customer asks for one (PDF).
+    tax_invoice = models.JSONField(null=True, blank=True)
+    # Road distance (metres) and travel time (minutes: driving plus the
+    # vehicle's buffer) from the dispatch point to the pin, as Shopster kept
+    # them (bravepos.distance).  Empty for a pickup or when Google could not say.
+    shipping_distance = models.PositiveIntegerField(null=True, blank=True)
+    shipping_duration = models.PositiveIntegerField(null=True, blank=True)
+
+    # Kitchen slip: printed once it is due; an edit or cancel asks for a reprint.
+    printed_at = models.DateTimeField(null=True, blank=True)
+    print_claimed_at = models.DateTimeField(null=True, blank=True)
+    print_claimed_by = models.CharField(max_length=64, blank=True, default="")
+    needs_reprint = models.BooleanField(default=False)
+
+    created_by = models.ForeignKey(
+        Staff, on_delete=models.SET_NULL, null=True, blank=True, related_name="cs_orders_created")
+    created_by_name = models.CharField(max_length=120, blank=True, default="")
+    updated_by_name = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    placed_at = models.DateTimeField(null=True, blank=True)
+    fulfilled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.CharField(max_length=120, blank=True, default="")
+
+    class Meta:
+        ordering = ["delivery_at", "created_at"]
+        indexes = [
+            models.Index(fields=["status", "delivery_at"]),
+            models.Index(fields=["phone"]),
+        ]
+        constraints = [
+            # One CS order per marketplace order: an import sent twice finds
+            # the first instead of making a second.
+            models.UniqueConstraint(fields=["channel_order_id"], condition=~models.Q(channel_order_id=""),
+                                    name="cs_order_channel_order_once"),
+        ]
+
+    def __str__(self) -> str:
+        return self.reference
+
+    @property
+    def outstanding(self):
+        """What is still owed: the whole total (less any part payment) on a
+        draft, or what an edit that raised the price added on a placed order."""
+        return max(self.total - self.paid_amount, 0)
+
+
+class CsSlip(models.Model):
+    """A photo kept with a CS order.  ``payment``: the transfer slip CS uploads
+    as proof of a bank transfer.  ``reference``: a photo for the kitchen (the
+    cake to copy, the logo to print), Shopster's "Reference File".  Stored like
+    a stock document's photos — JPEG bytes, downscaled and stripped of EXIF by
+    ``images.compress_attachment`` — or, for one carried over from Shopster,
+    only its ``url``."""
+    KIND_CHOICES = [("payment", "Transfer slip"), ("reference", "Reference photo")]
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    cs_order = models.ForeignKey(CsOrder, on_delete=models.CASCADE, related_name="slips")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default="payment")
+    url = models.URLField(max_length=500, blank=True, default="")
+    data = models.BinaryField(blank=True, default=b"")
+    width = models.PositiveIntegerField(default=0)
+    height = models.PositiveIntegerField(default=0)
+    uploaded_by_name = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+
+class ChannelListing(models.Model):
+    """A BravePOS product created on Grab (at one outlet) or TikTok Shop.
+
+    Ticking a channel on the product form makes a ``pending`` row; the
+    ``push_channel_listings`` cron creates the item there and records what
+    came back: ``done`` with the channel's own ids, or ``failed`` with the
+    channel's reason, shown on the product and retried from there.  Create
+    only: nothing is ever updated on the channel afterwards.
+
+    The row is also the channel → product mapping the TikTok importer reads
+    (decided 2026-12-03, P2): a TikTok SKU id names this product, and because
+    it points at the product row a rename carries over by itself.  Rows for
+    items instamator created are imported at cutover with ``source="imported"``.
+    """
+    CHANNEL_CHOICES = [("grab", "Grab"), ("tiktok", "TikTok Shop")]
+    STATUS_CHOICES = [
+        ("pending", "Waiting"), ("running", "Sending"),
+        ("done", "Created"), ("failed", "Failed"),
+    ]
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    channel = models.CharField(max_length=8, choices=CHANNEL_CHOICES)
+    # The product the item sells: the Grab outlet's branch copy, or for TikTok
+    # the CS branch's copy (TikTok orders become CS orders).
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="channel_listings")
+    status = models.CharField(max_length=8, choices=STATUS_CHOICES, default="pending")
+    external_id = models.CharField(max_length=64, blank=True, default="")      # Grab item / TikTok product
+    external_sku_id = models.CharField(max_length=64, blank=True, default="")  # TikTok SKU
+    # Add-on names an imported SKU stands for on top of the product (an
+    # instamator variant, now an add-on: "1lb").  Empty for most.
+    add_ons = models.JSONField(default=list, blank=True)
+    error = models.TextField(blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    attempts = models.PositiveIntegerField(default=0)
+    source = models.CharField(max_length=8, default="pushed")                   # pushed | imported
+    requested_by = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["channel", "created_at"]
+        constraints = [
+            # A product is created once per channel from BravePOS.  Imported
+            # rows may repeat it: each of its instamator variants had a SKU.
+            models.UniqueConstraint(fields=["channel", "product"], condition=models.Q(source="pushed"),
+                                    name="channel_listing_once_per_product"),
+            models.UniqueConstraint(fields=["channel", "external_sku_id"], condition=~models.Q(external_sku_id=""),
+                                    name="channel_listing_sku_once"),
+        ]
+        indexes = [models.Index(fields=["status"]), models.Index(fields=["channel", "external_sku_id"])]
+
+    def __str__(self) -> str:
+        return f"{self.get_channel_display()} {self.product_id} ({self.status})"

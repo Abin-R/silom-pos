@@ -21,6 +21,8 @@
   <div class="tb-sub">{{ rows|length }} of {{ branch_total }} branch{{ branch_total|pluralize:"es" }} · branch register</div>
   {% elif tab == 'managers' %}
   <div class="tb-sub">{{ rows|length }} manager assignment{{ rows|length|pluralize }}</div>
+  {% elif tab == 'phones' %}
+  <div class="tb-sub">{{ rows|length }} phone number{{ rows|length|pluralize }} · shop phones and Wi-Fi router SIMs</div>
   {% else %}
   <div class="tb-sub">{{ rows|length }} POS record{{ rows|length|pluralize }}</div>
   {% endif %}
@@ -58,11 +60,12 @@
     <a class="{% if tab == 'sales' %}on{% endif %}" href="?tab=sales">Sales</a>
     <a class="{% if tab == 'managers' %}on{% endif %}" href="?tab=managers">Managers</a>
     <a class="{% if tab == 'pos' %}on{% endif %}" href="?tab=pos">POS history</a>
+    <a class="{% if tab == 'phones' %}on{% endif %}" href="?tab=phones">Phone number history</a>
   </div>
 </div>
 
 {% if tab == 'directory' %}{% include "backoffice/_branch_directory.html" %}
-{% elif tab == 'managers' or tab == 'pos' %}{% include "backoffice/_branch_history_list.html" %}
+{% elif tab == 'managers' or tab == 'pos' or tab == 'phones' %}{% include "backoffice/_branch_history_list.html" %}
 {% else %}
 
 <div class="cols c-3" style="flex:none">

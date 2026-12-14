@@ -14,6 +14,9 @@ Config is env vars, all read at call time:
   carries.  Optional: unset, those alerts go to the discount group.
 * ``SEATALK_STOCK_GROUP_ID`` — repeat stock-in/out submission alerts
   (``stock_alerts``). Optional: unset, they go to Bot Testing.
+* ``SEATALK_MENTION_CODES`` — ``email=employee_code`` pairs, comma-separated,
+  for the people :func:`mention_tag` has to tag by code (see there).  Kept out
+  of the code because this repo is public and the keys are staff emails.
 
 The Grab stock sync's alerts (the poller going quiet) go to ``GRAB_GROUP_ID``,
 set here in code — Bot Testing for now.  The inventory snapshot job's go to
@@ -87,6 +90,34 @@ INVENTORY_GROUP_ID = "MzM0NzQ2MjIyOTM5"
 
 def inventory_group_id() -> str:
     return INVENTORY_GROUP_ID
+
+
+def _mention_codes() -> dict:
+    out = {}
+    for pair in (os.environ.get("SEATALK_MENTION_CODES") or "").split(","):
+        email, _, code = pair.partition("=")
+        if email.strip() and code.strip():
+            out[email.strip().lower()] = code.strip()
+    return out
+
+
+def mention_tag(email: str) -> str:
+    """An @-tag for the person with ``email``, to put inside a text message;
+    "" when there is no email.  SeaTalk shows it as the person's own name.
+
+    SeaTalk silently drops an email tag for an account that has no email set
+    (the message still goes out, nobody is tagged).  Those people are tagged
+    by employee code instead, from ``SEATALK_MENTION_CODES`` — the same
+    overrides as ``SEATALK_CODES`` in the Shopify app's
+    ``home/branch_managers.py``.
+    """
+    email = (email or "").strip().lower()
+    if not email:
+        return ""
+    code = _mention_codes().get(email)
+    if code:
+        return f'<mention-tag target="seatalk://user?id={code}"/>'
+    return f'<mention-tag target="seatalk://user?email={email}"/>'
 
 
 def is_configured() -> bool:

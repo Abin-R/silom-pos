@@ -37,17 +37,19 @@
       <div class="field">
         <label for="f-role">Role</label>
         <select id="f-role" name="role">
-          <option value="cashier" {% if member.role != 'admin' and member.role != 'viewer' and member.role != 'packer' and member.role != 'logistic' and member.role != 'stock_supervisor' %}selected{% endif %}>Manager</option>
+          <option value="cashier" {% if member.role != 'admin' and member.role != 'viewer' and member.role != 'packer' and member.role != 'logistic' and member.role != 'stock_supervisor' and member.role != 'cs' %}selected{% endif %}>Manager</option>
           <option value="viewer" {% if member.role == 'viewer' %}selected{% endif %}>Viewer</option>
           <option value="packer" {% if member.role == 'packer' %}selected{% endif %}>Packer</option>
           <option value="logistic" {% if member.role == 'logistic' %}selected{% endif %}>Logistic</option>
           <option value="stock_supervisor" {% if member.role == 'stock_supervisor' %}selected{% endif %}>Stock supervisor</option>
+          <option value="cs" {% if member.role == 'cs' %}selected{% endif %}>Customer service</option>
           <option value="admin" {% if member.role == 'admin' %}selected{% endif %}>Admin</option>
         </select>
         <span class="hint">Viewer sees the dashboard and reports only, and can export them but not change anything.
           Packer sees the dashboard, Check stock and Packing, and can create, edit and delete check documents and enter packed quantities.
           Logistic sees the Ninja delivery windows page and Delivery dates, and sets each location's window, the days the kitchen delivers to each branch and each branch's production lead time.
           Stock supervisor sees Request production only, and can ask the kitchen for stock for any branch.
+          Customer service sees the Customer orders pages only (take order, orders, drivers); give each agent their own account.
           Manager has the rest of the backoffice; only Admin reaches Users and the audit log.</span>
       </div>
     </div>
@@ -84,6 +86,12 @@
           Allow this account to sign in
         </label>
         <span class="hint">An inactive account cannot sign in anywhere — backoffice or till.</span>
+      </div>
+      <div class="field">
+        <label for="f-chatwoot">Chatwoot email</label>
+        <input id="f-chatwoot" type="email" name="chatwoot_email"
+               value="{{ member.chatwoot_email|default:'' }}" placeholder="e.g. ploy@therollingpinn.com">
+        <span class="hint">Customer service only: the address this agent uses in Chatwoot, so the daily agent report can match their chats to the orders they took.</span>
       </div>
     </div>
     <div class="form-actions">

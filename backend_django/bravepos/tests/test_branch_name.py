@@ -110,22 +110,22 @@ class BranchNameBackofficeTests(TestCase):
     def test_renaming_onto_a_taken_name_does_not_save(self):
         response = self.client.post(
             reverse("backoffice:branch_detail", args=[self.silom.id]),
-            self._form(name="Khlong San", phone="021234567"),
+            self._form(name="Khlong San", address="9 Survives Road"),
         )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "already exists")
         self.silom.refresh_from_db()
         self.assertEqual(self.silom.name, "Silom")
         # The rest of the edit survives the rejection, so the fix is one field.
-        self.assertContains(response, "021234567")
+        self.assertContains(response, "9 Survives Road")
 
     def test_a_branch_can_be_edited_without_renaming_it(self):
         self.client.post(
             reverse("backoffice:branch_detail", args=[self.silom.id]),
-            self._form(phone="0644184887"),
+            self._form(address="1 Silom Road"),
         )
         self.silom.refresh_from_db()
-        self.assertEqual(self.silom.phone, "0644184887")
+        self.assertEqual(self.silom.address, "1 Silom Road")
         self.assertEqual(self.silom.name, "Silom")
 
     def test_a_nameless_branch_is_refused_rather_than_saved(self):

@@ -90,9 +90,9 @@ export function useStarPrinter() {
       // decode.  Race the logo wait against a 2s timeout as a safety net.
       await new Promise((r) => setTimeout(r, LAYOUT_SETTLE_MS));
       if (cancelled) return;
-      // The packer slip carries no logo, so there is nothing to wait for.
+      // The packer and CS kitchen slips carry no logo: nothing to wait for.
       await Promise.race([
-        active.order.doc_type === "packer"
+        active.order.doc_type === "packer" || active.order.doc_type === "cs_slip"
           ? Promise.resolve()
           : logoReadyRef.current?.promise ?? Promise.resolve(),
         new Promise<void>((r) => setTimeout(r, 2000)),
@@ -231,7 +231,7 @@ export function useStarPrinter() {
       const cfg = await loadLocalPrinterConfig();
       // A reprinted packer slip goes where the original did: the packer
       // printer when one is set up, else the customer printer.
-      const target = order.doc_type === "packer"
+      const target = order.doc_type === "packer" || order.doc_type === "cs_slip"
         ? printerForSlip("packer", cfg, await loadPackerPrinterConfig())
         : cfg;
       return printReceipt(target, order, shop);

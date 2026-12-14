@@ -158,6 +158,56 @@ def normalize(value: str) -> str:
         return ''
 
 
+# ─── Till thumbnails ─────────────────────────────────────────────────────────
+# The till's product list (``GET /api/products``) carries every photo inline,
+# and the Sale screen waits for all of it: 1.6 MB at Test Branch (IND), about
+# 30 s on a shop connection (2026-12-09).  The grid tile is ~270 px on the
+# tablets, so the till gets a small copy; the stored photo stays full size for
+# the self-order menu and the marketplace uploads, which need it.
+
+THUMB_DIM = 256
+THUMB_QUALITY = 72
+
+# Made once per photo per worker, keyed by the photo's content hash, so a
+# re-uploaded photo is a new key and never served stale.  A shop has a few
+# hundred distinct photos (copies across branches share a hash); the cap only
+# stops a runaway.
+_THUMBS: dict[str, str] = {}
+_THUMBS_MAX = 5000
+
+
+def thumbnail(value: str) -> str:
+    """A small copy of a ``data:`` image for the till's product grid.
+
+    Hosted URLs, '' and photos already that small come back unchanged, and so
+    does anything that cannot be decoded: the till shows what it always did.
+    """
+    if not is_data_uri(value):
+        return value
+    key = digest(value)
+    hit = _THUMBS.get(key)
+    if hit is not None:
+        return hit
+    out = value
+    decoded = decode(value)
+    if decoded is not None:
+        try:
+            img = Image.open(io.BytesIO(decoded[0]))
+            img.load()
+            if max(img.size) > THUMB_DIM:
+                img = _flatten_rgb(ImageOps.exif_transpose(img))
+                img.thumbnail((THUMB_DIM, THUMB_DIM), Image.LANCZOS)
+                small = f'data:image/jpeg;base64,{base64.b64encode(_to_jpeg(img, THUMB_QUALITY)).decode("ascii")}'
+                if len(small) < len(value):
+                    out = small
+        except Exception:
+            out = value
+    if len(_THUMBS) >= _THUMBS_MAX:
+        _THUMBS.clear()
+    _THUMBS[key] = out
+    return out
+
+
 # ─── Stock document photos ──────────────────────────────────────────────────
 # Unlike a product thumbnail these are evidence — a damaged box, a signed
 # delivery note — so they keep enough resolution to read handwriting.  The

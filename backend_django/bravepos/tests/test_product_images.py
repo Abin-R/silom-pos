@@ -217,3 +217,47 @@ class ProductImageEndpointTests(TestCase):
         Product.objects.filter(pk=self.product.pk).update(
             image_url='https://cdn.example.com/a.jpg', image_base64='')
         self.assertEqual(Client().get(self.url).status_code, 404)
+
+
+class TillThumbnailTests(TestCase):
+    """The till's product list carries small photos so the Sale screen opens
+    quickly; the stored photo stays full size for the self-order menu and the
+    marketplace uploads."""
+
+    def setUp(self):
+        from bravepos.tests.test_staff_permissions import make_staff, till_login
+        from rest_framework.test import APIClient
+        self.branch = make_branch()
+        self.client = APIClient()
+        staff = make_staff(self.branch, 'admin', 'Admin1', '1234')
+        till_login(self.client, self.branch, staff, '1234')
+
+    def test_a_big_photo_is_sent_small_and_stays_big_in_the_database(self):
+        big = images.normalize(data_uri(512, 512))
+        product = make_product(self.branch)
+        Product.objects.filter(pk=product.pk).update(image_url=big)
+        row = next(p for p in self.client.get('/api/products').json() if p['id'] == str(product.id))
+        sent = row['image_url']
+        self.assertTrue(sent.startswith('data:image/jpeg;base64,'))
+        self.assertLess(len(sent), len(big))
+        raw, _ = images.decode(sent)
+        self.assertLessEqual(max(Image.open(io.BytesIO(raw)).size), images.THUMB_DIM)
+        product.refresh_from_db()
+        self.assertEqual(product.image_url, big)
+
+    def test_hosted_and_small_photos_are_sent_as_they_are(self):
+        small = data_uri(100, 80)
+        self.assertEqual(images.thumbnail(small), small)
+        self.assertEqual(images.thumbnail('https://cdn.example.com/a.jpg'), 'https://cdn.example.com/a.jpg')
+        self.assertEqual(images.thumbnail(''), '')
+
+    def test_a_broken_photo_is_sent_unchanged(self):
+        junk = 'data:image/jpeg;base64,bm90IGFuIGltYWdl'
+        self.assertEqual(images.thumbnail(junk), junk)
+
+    def test_the_favourite_star_still_saves(self):
+        product = make_product(self.branch)
+        response = self.client.patch(f'/api/products/{product.id}', {'is_favorite': True}, format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        product.refresh_from_db()
+        self.assertTrue(product.is_favorite)

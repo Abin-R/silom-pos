@@ -106,7 +106,8 @@ def apply_categories(source, target, ctx):
 
 # ── Products ────────────────────────────────────────────────────────────────
 def preview_products(source, target, ctx):
-    return catalog.preview(source, target, ctx["catalogue"], removed=ctx["removed"])
+    return catalog.preview(source, target, ctx["catalogue"], removed=ctx["removed"],
+                           restore=ctx["retire"])
 
 
 def apply_products(source, target, ctx):
@@ -391,7 +392,7 @@ def source_promotions(branch):
 # ── Add-ons and add-on categories ───────────────────────────────────────────
 # The same rules as "Sync to all branches" on the add-on forms (add_ons.py):
 # matched by name, each category linked to the target's own copies of its
-# products (Shopster ID, then name).  A row the source has switched off is not
+# products (matched by name).  A row the source has switched off is not
 # created where it does not exist yet, as with the stock types.
 def _add_on_target_products(target, products, ctx):
     """``(found, coming, missing)`` for a category's products at ``target``:
@@ -518,7 +519,7 @@ SECTIONS = [
             preview_promotions, apply_promotions),
     Section("add_ons", "Add-ons",
             "Add-ons and add-on categories, linked to the target's own "
-            "products (Shopster ID, then name).",
+            "products (matched by name).",
             preview_add_ons, apply_add_ons),
 ]
 SECTION_KEYS = [s.key for s in SECTIONS]

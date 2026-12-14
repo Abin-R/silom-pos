@@ -15,6 +15,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Sentry from "@sentry/react-native";
 import { identifyLogRocket } from "./logrocket";
 import { getDeviceHeaders } from "./deviceHeaders";
+import { showAlert } from "./dialog";
+import { t as tr } from "./i18n";
 
 const ROOT = `${process.env.EXPO_PUBLIC_BACKEND_URL}/api`;
 const AUTH_KEY = "bravepos:auth:v1";
@@ -133,6 +135,12 @@ async function getToken(): Promise<string | null> {
   return cachedToken ?? null;
 }
 
+/** The tablet's sign-in token, for the Android background kitchen-slip
+ *  printer (lib/useCsSlipPrinting), which calls the API without the app. */
+export async function getAuthToken(): Promise<string | null> {
+  return getToken();
+}
+
 export function setAuthToken(token: string | null): void {
   cachedToken = token;
   // A fresh login re-arms the bounce for the session that just started.
@@ -141,6 +149,26 @@ export function setAuthToken(token: string | null): void {
 
 export function clearAuthToken(): void {
   cachedToken = null;
+}
+
+let readOnlyWarnedAt = 0;
+
+function isReadOnlyRefusal(body: string): boolean {
+  try {
+    return JSON.parse(body)?.code === "read_only_branch";
+  } catch {
+    return false;
+  }
+}
+
+function warnReadOnly(body: string): void {
+  // One alert, however many calls a screen had in flight.
+  const now = Date.now();
+  if (now - readOnlyWarnedAt < 10_000) return;
+  readOnlyWarnedAt = now;
+  let detail = "";
+  try { detail = JSON.parse(body)?.detail || ""; } catch {}
+  showAlert(tr("read_only.title"), detail || tr("read_only.body"));
 }
 
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
@@ -217,6 +245,13 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   if (!res.ok) {
     // Read from a clone so the caller's res.json()/res.text() still works.
     const body = await res.clone().text().catch(() => "");
+    if (res.status === 403 && isReadOnlyRefusal(body)) {
+      // The CS team branch's tablet tried to change something (see
+      // lib/readOnly.ts).  The screens hide those buttons; this is the net
+      // under anything they miss.  Expected, so not reported.
+      warnReadOnly(body);
+      return res;
+    }
     Sentry.captureException(new Error(`API ${method} ${route} → ${res.status}`), {
       level: res.status >= 500 ? "error" : "warning",
       tags: { api_route: route, api_method: method, api_status: String(res.status) },

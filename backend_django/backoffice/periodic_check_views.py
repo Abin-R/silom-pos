@@ -12,6 +12,11 @@ counted and is left alone.
 The count is kept in the browser (localStorage) while it is typed, so a
 refresh or a closed tab does not lose it; the page clears it once saved.
 
+At a branch with buying units (``dry_ice.enabled_for``) a product that has
+any gets a unit picker beside its box: 3 on KG is 12 Piece on the shelf
+(``stock_units.to_base``, the server's factor).  Whole KG only — a part-used
+bag is counted in the own unit.  The documents filed stay in the own unit.
+
 Counting a shop takes a while and the tills keep selling.  The form posts the
 on-hand each line was shown with; if any of those has moved by the time Save
 arrives, nothing is saved and the page comes back with the new figures, so
@@ -30,6 +35,7 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 
+from bravepos import dry_ice, stock_units
 from bravepos.models import (
     PERIODIC_CHECK_TYPE, PeriodicStockCheck, Product, StockDocumentItem,
 )
@@ -46,12 +52,19 @@ _SAVED_KEY = "periodic_check_saved"
 def _products(branch):
     if branch is None:
         return []
-    return list(Product.objects
-                .filter(branch=branch, active=True)
-                .select_related("category")
-                .defer("image_url", "image_base64")
-                .annotate(image_len=Length("image_url") + Length("image_base64"))
-                .order_by("name"))
+    rows = (Product.objects
+            .filter(branch=branch, active=True)
+            .select_related("category")
+            .defer("image_url", "image_base64")
+            .annotate(image_len=Length("image_url") + Length("image_base64"))
+            .order_by("name"))
+    if not dry_ice.enabled_for(branch):
+        return list(rows)
+    rows = list(rows.select_related("unit").prefetch_related("stock_units__unit"))
+    for p in rows:
+        # The row's unit picker: [{unit_id, unit, factor}], [] for none.
+        p.buy_unit_rows = stock_units.buy_units(p)
+    return rows
 
 
 def _whole(raw):
@@ -66,12 +79,23 @@ def _whole(raw):
 
 
 def _posted_counts(request, branch):
-    """``([(product, seen, counted)], error)`` from the posted triples."""
+    """``([(product, seen, counted)], error)`` from the posted triples.
+
+    At a ``dry_ice.enabled_for`` branch a parallel ``unit`` list too ("" =
+    the product's own unit); a count in a buying unit comes back in the own
+    unit (3 KG → 12)."""
     ids = request.POST.getlist("product_id")
-    products = {str(p.id): p for p in Product.objects.filter(branch=branch, active=True, id__in=ids)}
+    units = request.POST.getlist("unit") if dry_ice.enabled_for(branch) else []
+    if units and len(units) != len(ids):
+        return None, "The page was out of date. Reload it and save again."
+    units = units or [""] * len(ids)
+    rows = Product.objects.filter(branch=branch, active=True, id__in=ids)
+    if any(u.strip() for u in units):
+        rows = rows.select_related("unit").prefetch_related("stock_units__unit")
+    products = {str(p.id): p for p in rows}
     out, seen_ids = [], set()
-    for pid, raw_seen, raw_count in zip(ids, request.POST.getlist("seen"),
-                                        request.POST.getlist("count")):
+    for pid, raw_seen, raw_count, unit_id in zip(ids, request.POST.getlist("seen"),
+                                                 request.POST.getlist("count"), units):
         p = products.get(pid)
         if p is None or pid in seen_ids:
             continue
@@ -79,6 +103,11 @@ def _posted_counts(request, branch):
         counted = _whole(raw_count)
         if counted is None:
             return None, f"{p.name}: the count must be a whole number, 0 or more."
+        if unit_id.strip():
+            try:
+                counted = int(stock_units.to_base(p, unit_id, counted, count=True)[0])
+            except stock_units.StockUnitError as exc:
+                return None, f"{p.name}: {exc}"
         try:
             seen = int(raw_seen)
         except (TypeError, ValueError):
@@ -172,6 +201,7 @@ def periodic_check(request):
         "products": products,
         "categories": categories,
         "uncategorised": any(not p.category_id for p in products),
+        "buy_units_on": dry_ice.enabled_for(branch),
         "saved": request.session.pop(_SAVED_KEY, None) if request.method == "GET" else None,
         "error": error,
         "hide_dates": True,

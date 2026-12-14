@@ -1,18 +1,19 @@
 """Branch register: the master data and dated history that came over from the
 shopify_django_app BRANCH_MASTER admin (region, type, open/close dates, the
-location / manager / POS history).
+location / manager / POS history), plus the branch's phone numbers.
 
 Kept out of ``views.py`` on purpose — the branch views call in here for the
 form half (parse, validate, save) and the list half (filters, CSV).
 
 History rows are never deleted from the backoffice.  A manager who leaves or a
-POS that is replaced gets an end date; a typo is fixed by editing the row.  A
+POS or a phone number that is replaced gets an end date; a typo is fixed by editing the row.  A
 row the form no longer posts is left exactly as it is.
 """
 from __future__ import annotations
 
 import csv
 from datetime import date
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
@@ -21,9 +22,10 @@ from django.http import HttpResponse
 from django.utils import timezone
 
 from bravepos.models import (
-    BRANCH_DELIVERY_CHOICES, BRANCH_LOCATION_TYPE_CHOICES, BRANCH_POS_TYPE_CHOICES,
-    BRANCH_REGION_CHOICES, BRANCH_STATUS_CHOICES, BRANCH_TYPE_CHOICES,
-    Branch, BranchLocation, BranchManager, BranchPosHistory, current_history_q,
+    BRANCH_DELIVERY_CHOICES, BRANCH_LOCATION_TYPE_CHOICES, BRANCH_PHONE_TYPE_CHOICES,
+    BRANCH_POS_TYPE_CHOICES, BRANCH_REGION_CHOICES, BRANCH_STATUS_CHOICES, BRANCH_TYPE_CHOICES,
+    Branch, BranchLocation, BranchManager, BranchPhone, BranchPosHistory,
+    current_branch_phone, current_history_q,
 )
 
 # ── Register fields on Branch ───────────────────────────────────────────────
@@ -44,6 +46,27 @@ def _parse_date(raw):
         return date.fromisoformat(raw), True
     except ValueError:
         return None, False
+
+
+# (field, label, largest value the column holds)
+GP_FIELDS = (
+    ("gp_rate", "GP rate", Decimal("100")),
+    ("gp_fix", "GP fix", Decimal("9999999999.99")),
+)
+
+
+def _parse_amount(raw):
+    """``(Decimal|None, ok)`` from a number box; blank is None."""
+    raw = (raw or "").strip().replace(",", "")
+    if not raw:
+        return None, True
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        return None, False
+    if not value.is_finite():
+        return None, False
+    return value.quantize(Decimal("0.01")), True
 
 
 def apply_register_form(b: Branch, post) -> list[str]:
@@ -67,6 +90,12 @@ def apply_register_form(b: Branch, post) -> list[str]:
         value, ok = _parse_date(post.get(field))
         if not ok:
             errors.append(f"{label} is not a valid date.")
+            continue
+        setattr(b, field, value)
+    for field, label, top in GP_FIELDS:
+        value, ok = _parse_amount(post.get(field))
+        if not ok or (value is not None and not (0 <= value <= top)):
+            errors.append(f"{label} must be a number from 0 to {top:,}.")
             continue
         setattr(b, field, value)
     return errors
@@ -99,8 +128,10 @@ def register_errors(b: Branch) -> list[str]:
 
 # ── History tables ──────────────────────────────────────────────────────────
 # One entry per history table: the POST prefix, the model, its editable fields
-# and how each is read.  The template renders the three tables explicitly; this
-# is the one place that knows how a posted row becomes a model row.
+# and how each is read.  The template renders the tables explicitly; this is
+# the one place that knows how a posted row becomes a model row.
+# "preset" fields carry a value on a freshly added row (the phone type select
+# starts on "Shop phone"), so they alone don't make a row count as filled in.
 HISTORY = {
     "loc": {
         "model": BranchLocation,
@@ -123,7 +154,17 @@ HISTORY = {
         "dates": ("start_date", "end_date"),
         "related": "pos_history",
     },
+    "phone": {
+        "model": BranchPhone,
+        "label": "Phone numbers",
+        "fields": ["phone_number", "phone_type", "start_date", "end_date"],
+        "dates": ("start_date", "end_date"),
+        "related": "phones",
+        "preset": ("phone_type",),
+    },
 }
+PHONE_TYPES = {c[0] for c in BRANCH_PHONE_TYPE_CHOICES}
+PHONE_MAX = BranchPhone._meta.get_field("phone_number").max_length
 
 
 def history_rows(b: Branch) -> dict:
@@ -134,7 +175,7 @@ def history_rows(b: Branch) -> dict:
 
 
 def parse_history(b: Branch, post) -> tuple[dict, list[str]]:
-    """Read the three history tables from the POST.
+    """Read the history tables from the POST.
 
     Returns ``(rows, errors)``: ``rows`` maps each table to the model instances
     to show back on the form, in posted order, each with ``is_new`` set; only
@@ -160,8 +201,10 @@ def parse_history(b: Branch, post) -> tuple[dict, list[str]]:
         columns = {f: post.getlist(f"{key}__{f}") for f in fields}
         saved = {str(r.pk): r for r in model.objects.filter(branch=b)} if existing_ids else {}
         out = []
+        preset = spec.get("preset", ())
         for i, row_id in enumerate(ids):
             values = {f: (columns[f][i] if i < len(columns[f]) else "").strip() for f in fields}
+            filled = any(v for f, v in values.items() if f not in preset)
             row_id = (row_id or "").strip()
             label = f"{spec['label']}, row {i + 1}"
             if row_id:
@@ -170,13 +213,13 @@ def parse_history(b: Branch, post) -> tuple[dict, list[str]]:
                     continue
                 obj = saved[row_id]
                 obj.is_new = False
-                if not any(values.values()):
+                if not filled:
                     # Emptying a saved row would wipe it — the same as deleting.
                     errors.append(f"{label} can't be emptied. Set an end date to close it instead.")
                     out.append(obj)
                     continue
             else:
-                if not any(values.values()):
+                if not filled:
                     continue  # an added row left blank
                 obj = model(branch=b)
                 obj.is_new = True
@@ -199,9 +242,32 @@ def parse_history(b: Branch, post) -> tuple[dict, list[str]]:
                     errors.append(f"{label}: \"{obj.manager_email}\" is not a valid email.")
             if key == "pos" and obj.pos_type and obj.pos_type not in {c[0] for c in BRANCH_POS_TYPE_CHOICES}:
                 errors.append(f"{label}: \"{obj.pos_type}\" is not a POS type.")
+            if key == "phone":
+                if not obj.phone_number:
+                    errors.append(f"{label}: the phone number is missing.")
+                elif len(obj.phone_number) > PHONE_MAX:
+                    errors.append(f"{label}: the phone number is longer than {PHONE_MAX} characters.")
+                if obj.phone_type not in PHONE_TYPES:
+                    errors.append(f"{label}: \"{obj.phone_type}\" is not a phone type.")
             out.append(obj)
         rows[key] = out
     return rows, errors
+
+
+def shop_phone_after_save(b: Branch, rows: dict, today=None) -> str:
+    """The shop phone ``b`` will have once ``rows`` (from ``parse_history``)
+    are saved, for ``Branch.phone``.  Worked out before the branch is saved so
+    the change lands in that one audited save.  A saved row the form did not
+    post still counts, as it is left in place.  A branch with no phone history
+    at all keeps the phone it has, as the nightly refresh does."""
+    today = today or timezone.localdate()
+    phones = list(rows.get("phone", []))
+    if b.pk is not None and not b._state.adding:
+        posted = {r.pk for r in phones}
+        phones += [r for r in BranchPhone.objects.filter(branch=b) if r.pk not in posted]
+    if not phones:
+        return b.phone
+    return current_branch_phone(phones, today)
 
 
 def save_history(b: Branch, rows: dict) -> None:
@@ -302,7 +368,7 @@ def directory_csv(rows) -> HttpResponse:
     writer.writerow(["Branch code", "Name", "Short code", "Region", "Type", "Location type",
                      "Delivery", "Open date", "Close date", "Status", "Active",
                      "Floor", "Zone", "Manager", "Manager email", "Manager phone",
-                     "POS name", "POS type", "Silom branch ID"])
+                     "POS name", "POS type", "Silom branch ID", "GP rate (%)", "GP fix (THB)"])
     for r in rows:
         m, p, loc = r.manager_now, r.pos_now, r.location_now
         writer.writerow([
@@ -312,11 +378,12 @@ def directory_csv(rows) -> HttpResponse:
             loc.floor if loc else "", loc.zone if loc else "",
             m.manager_name if m else "", m.manager_email if m else "", m.manager_phone if m else "",
             p.pos_name if p else "", p.pos_type if p else "", r.silom_branch_id,
+            "" if r.gp_rate is None else r.gp_rate, "" if r.gp_fix is None else r.gp_fix,
         ])
     return response
 
 
-# ── List page: Managers / POS history ───────────────────────────────────────
+# ── List page: Managers / POS history / Phone numbers ──────────────────────
 def history_list(request, key):
     """Every row of one history table across branches, for its list tab."""
     today = timezone.localdate()
@@ -324,7 +391,8 @@ def history_list(request, key):
     model = spec["model"]
     start_f, end_f = spec["dates"]
     get = request.GET
-    f = {k: (get.get(k) or "").strip() for k in ("branch", "current", "q", "manager", "pos_type")}
+    f = {k: (get.get(k) or "").strip()
+         for k in ("branch", "current", "q", "manager", "pos_type", "phone_type")}
     qs = model.objects.select_related("branch")
     if f["branch"]:
         qs = qs.filter(branch_id=f["branch"]) if _is_uuid(f["branch"]) else qs.none()
@@ -336,6 +404,12 @@ def history_list(request, key):
         if f["q"]:
             qs = qs.filter(Q(manager_name__icontains=f["q"]) | Q(manager_email__icontains=f["q"])
                            | Q(manager_phone__icontains=f["q"]) | Q(branch__name__icontains=f["q"])
+                           | Q(branch__branch_code__icontains=f["q"]))
+    elif key == "phone":
+        if f["phone_type"]:
+            qs = qs.filter(phone_type=f["phone_type"])
+        if f["q"]:
+            qs = qs.filter(Q(phone_number__icontains=f["q"]) | Q(branch__name__icontains=f["q"])
                            | Q(branch__branch_code__icontains=f["q"]))
     else:
         if f["pos_type"]:
@@ -358,6 +432,7 @@ def history_list(request, key):
         "all_branches": Branch.objects.order_by("name"),
         "managers": managers,
         "pos_types": BRANCH_POS_TYPE_CHOICES,
+        "phone_types": BRANCH_PHONE_TYPE_CHOICES,
     }
 
 
@@ -368,6 +443,12 @@ def history_csv(key, rows) -> HttpResponse:
         for r in rows:
             writer.writerow([r.branch.branch_code, r.branch.name, r.manager_name, r.manager_email,
                              r.manager_phone, r.start_date or "", r.end_date or ""])
+    elif key == "phone":
+        response, writer = _csv("branch_phone_numbers")
+        writer.writerow(["Branch code", "Branch", "Phone number", "Type", "Start date", "End date"])
+        for r in rows:
+            writer.writerow([r.branch.branch_code, r.branch.name, r.phone_number,
+                             r.get_phone_type_display(), r.start_date or "", r.end_date or ""])
     else:
         response, writer = _csv("branch_pos_history")
         writer.writerow(["Branch code", "Branch", "POS name", "POS type", "Start date", "End date"])

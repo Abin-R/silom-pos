@@ -3,7 +3,7 @@ existing frontend already sends and expects."""
 from django.db import transaction
 from rest_framework import serializers
 
-from . import add_ons, images, inventory_history, loyalty
+from . import add_ons, dry_ice, images, inventory_history, loyalty, stock_units
 from .customers import to_e164
 from .models import (
     Branch, Category, Product, StockMovement, Customer,
@@ -47,9 +47,11 @@ class BranchSerializer(serializers.ModelSerializer):
         # rather than a request that is politely declined.
         fields = ['id', 'name', 'code', 'address', 'phone', 'tax_id', 'pos_id',
                   'peak_account_code', 'active', 'created_at', 'cashier_email',
-                  'self_order_enabled', 'crm_loyalty_enabled']
+                  'self_order_enabled', 'crm_loyalty_enabled', 'is_cs']
+        # ``is_cs``: a till signed in to the customer-service branch prints
+        # that branch's kitchen slips (bravepos.cs_orders.claim_due_slips).
         read_only_fields = ['created_at', 'cashier_email', 'self_order_enabled',
-                            'crm_loyalty_enabled']
+                            'crm_loyalty_enabled', 'is_cs']
         # The other half of that: from the same constraint DRF also builds a
         # serializer-level UniqueTogetherValidator, and that one forces every
         # field it covers to be *required* on create — a new branch normally has
@@ -103,6 +105,11 @@ class CategorySerializer(serializers.ModelSerializer):
 class ProductSerializer(serializers.ModelSerializer):
     id = serializers.UUIDField(read_only=False, required=False)
     category_id = serializers.UUIDField(required=False, allow_null=True)
+    # Read-only, for the till's stock in: the product's own unit, and the
+    # units it is bought in (``stock_units.buy_units``) — ``[]`` unless its
+    # branch has buying units (``dry_ice.enabled_for``).
+    unit_name = serializers.SerializerMethodField()
+    buy_units = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -112,7 +119,19 @@ class ProductSerializer(serializers.ModelSerializer):
             'image_url', 'image_base64',
             'is_favorite', 'tax_type',
             'active', 'sort_order',
+            'unit_name', 'buy_units',
         ]
+
+    def get_unit_name(self, obj):
+        return obj.unit.name if obj.unit_id else ''
+
+    def get_buy_units(self, obj):
+        # ProductViewSet decides once for the whole list (its branch); a
+        # caller that does not ask per product.
+        enabled = self.context.get('buy_units_enabled')
+        if enabled is None:
+            enabled = dry_ice.enabled_for(obj.branch) if obj.branch_id else False
+        return stock_units.buy_units(obj) if enabled else []
 
     # Both image fields are unbounded TextFields holding base64 ``data:`` URIs.
     # The app resizes before sending, but that is the *client's* promise —
@@ -123,6 +142,16 @@ class ProductSerializer(serializers.ModelSerializer):
     # image, which is not a trade the cashier asked for.  See bravepos.images.
     def validate_image_url(self, value):
         return images.normalize(value)
+
+    # The till's product list asks for small photos (``till_thumbnails`` in
+    # the context, set by ProductViewSet); the stored photo is untouched.
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if self.context.get('till_thumbnails'):
+            for field in ('image_url', 'image_base64'):
+                if data.get(field):
+                    data[field] = images.thumbnail(data[field])
+        return data
 
     def validate_image_base64(self, value):
         return images.normalize(value)
@@ -167,6 +196,22 @@ class ProductSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'barcode': [
                     f'Shopster product ID {barcode} is already used by '
                     f'"{other.name}" in this branch.']})
+
+        # One product per name per branch, Removed ones included
+        # (``product_name_unique_per_branch``).  Checked here so a clash is a
+        # 400 that names the holder, not a database error.
+        if 'name' in attrs:
+            attrs['name'] = catalog.normalize_name(attrs['name'])
+            if not attrs['name']:
+                raise serializers.ValidationError({'name': ['Product name is required.']})
+            if branch is not None:
+                holder = catalog.name_taken(
+                    branch, attrs['name'],
+                    exclude_pk=self.instance.pk if self.instance else None)
+                if holder is not None:
+                    where = 'on sale' if holder.active else 'under Removed'
+                    raise serializers.ValidationError({'name': [
+                        f'"{holder.name}" already exists in this branch ({where}).']})
         return attrs
 
     # The opening count is a stock change like any other, so it gets its movement:
@@ -243,8 +288,10 @@ class CustomerSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'name', 'phone', 'last_visit', 'color',
             'last_name', 'gender', 'birth_date', 'group',
-            'tax_id', 'tax_branch', 'address', 'email',
+            'tax_id', 'tax_branch', 'address', 'email', 'crm_member_id',
         ]
+        # Set only by picking a CRM member (loyalty.customer_for_member).
+        read_only_fields = ['crm_member_id']
 
     def validate_birth_date(self, value):
         return value or None
@@ -354,9 +401,18 @@ class OrderSerializer(serializers.ModelSerializer):
     # True once the bill is too old to be voided or refunded; the till hides
     # both buttons.  Worked out here because a tablet's clock can be wrong.
     cancel_closed = serializers.SerializerMethodField()
+    # The free items given with the bill (Order.free_items), for the reprint
+    # to print beside the bought ones.  Dry-ice branches only for now: other
+    # tills get [] and print the slip as before.
+    free_items = serializers.SerializerMethodField()
 
     def get_cancel_closed(self, obj):
         return inventory_history.order_is_closed(obj)
+
+    def get_free_items(self, obj):
+        if not obj.branch_id or not dry_ice.enabled_for(obj.branch):
+            return []
+        return obj.free_items or []
 
     def to_representation(self, instance):
         # Each add-on line right under the line it was added to.
@@ -394,7 +450,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'delivery_provider', 'delivery_status',
             'created_at', 'created_time', 'staff',
             'voided_by', 'voided_at', 'cancel_type', 'beam_refund_id', 'beam_refund_error',
-            'cancel_closed',
+            'cancel_closed', 'free_items',
             # Buyer details captured when a full tax invoice is issued for this
             # bill.  Exposed read-only so Transactions can tell which bills
             # already have one and prefill the form on a re-issue; writes go
@@ -475,8 +531,9 @@ class StockDocumentItemSerializer(serializers.ModelSerializer):
             'id', 'product_id', 'barcode', 'product_name',
             'qty', 'price', 'discount', 'total',
             'before_qty', 'reconcile_qty',
+            'entry_unit', 'entry_qty', 'entry_factor', 'entry_price',
         ]
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'entry_unit', 'entry_qty', 'entry_factor', 'entry_price']
 
 
 class StockDocumentSerializer(serializers.ModelSerializer):

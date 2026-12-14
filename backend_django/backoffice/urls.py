@@ -1,7 +1,7 @@
 from django.contrib.auth import views as auth_views
 from django.urls import path
 
-from . import addon_views, calendar_peak_views, periodic_check_views, production_views, views
+from . import addon_views, calendar_peak_views, cs_views, periodic_check_views, production_views, views
 
 app_name = "backoffice"
 
@@ -42,6 +42,34 @@ urlpatterns = [
     # The PEAK receipt link in Grab / SilomPOS calendar events (shopify_django_app).
     path("peak/create-receipt/<str:title>/", calendar_peak_views.calendar_peak_receipt,
          name="calendar_peak_receipt"),
+    # Customer-service orders: the take-order page's JSON API (cs_views).
+    path("cs/take-order", cs_views.take_order_page, name="cs_take_order"),
+    path("cs/take-order/<uuid:order_id>", cs_views.take_order_page, name="cs_take_order_edit"),
+    path("cs/orders", cs_views.orders_page, name="cs_orders"),
+    path("cs/orders/export-sheet", cs_views.orders_export_sheet, name="cs_orders_export_sheet"),
+    path("cs/orders/assign-driver", cs_views.orders_assign_driver, name="cs_orders_assign_driver"),
+    path("cs/drivers", cs_views.drivers_page, name="cs_drivers"),
+    path("cs/drivers/new", cs_views.driver_new, name="cs_driver_new"),
+    path("cs/drivers/<uuid:driver_id>", cs_views.driver_edit, name="cs_driver_edit"),
+    path("cs/api/options", cs_views.options, name="cs_options"),
+    path("cs/api/customer", cs_views.customer_lookup, name="cs_customer_lookup"),
+    path("cs/api/quote", cs_views.delivery_quote, name="cs_delivery_quote"),
+    path("cs/api/orders", cs_views.order_create, name="cs_order_create"),
+    path("cs/api/orders/<uuid:order_id>", cs_views.order_detail, name="cs_order_detail"),
+    path("cs/api/orders/<uuid:order_id>/place", cs_views.order_place, name="cs_order_place"),
+    path("cs/api/orders/<uuid:order_id>/cancel", cs_views.order_cancel, name="cs_order_cancel"),
+    path("cs/api/orders/<uuid:order_id>/fulfil", cs_views.order_fulfil, name="cs_order_fulfil"),
+    path("cs/api/orders/<uuid:order_id>/reprint", cs_views.order_reprint, name="cs_order_reprint"),
+    path("cs/api/orders/<uuid:order_id>/tax-invoice.pdf", cs_views.order_tax_invoice, name="cs_order_tax_invoice"),
+    path("settings/tax-invoice-signature", views.tax_invoice_signature, name="tax_invoice_signature"),
+    path("cs/api/orders/<uuid:order_id>/beam-link", cs_views.order_beam_link, name="cs_order_beam_link"),
+    path("cs/api/orders/<uuid:order_id>/slips", cs_views.order_slip_upload, name="cs_order_slip_upload"),
+    path("cs/api/orders/<uuid:order_id>/references/<uuid:slip_id>/remove", cs_views.order_reference_remove,
+         name="cs_order_reference_remove"),
+    path("cs/api/orders/<uuid:order_id>/logistics-summary", cs_views.order_logistics_summary,
+         name="cs_order_logistics_summary"),
+    path("cs/api/orders/<uuid:order_id>/slips/<uuid:slip_id>.jpg", cs_views.order_slip_image,
+         name="cs_order_slip_image"),
     path("payment-types/<uuid:type_id>/edit", views.payment_type_edit, name="payment_type_edit"),
     path("payment-types/<uuid:type_id>/toggle", views.payment_type_toggle, name="payment_type_toggle"),
     path("payment-types/<uuid:type_id>/delete", views.payment_type_delete, name="payment_type_delete"),
@@ -118,6 +146,7 @@ urlpatterns = [
     path("products/bulk-edit", views.product_bulk_edit, name="product_bulk_edit"),
     path("products/<uuid:product_id>", views.product_detail, name="product_detail"),
     path("products/<uuid:product_id>/archive", views.product_archive, name="product_archive"),
+    path("products/<uuid:product_id>/channels", views.product_channels, name="product_channels"),
     path("products/<uuid:product_id>/restore", views.product_restore, name="product_restore"),
     path("products/reorder", views.product_reorder, name="product_reorder"),
 
@@ -167,6 +196,8 @@ urlpatterns = [
     path("users/<uuid:staff_id>", views.user_detail, name="user_detail"),
     path("users/<uuid:staff_id>/reset-password", views.user_reset_password, name="user_reset_password"),
     path("users/<uuid:staff_id>/revoke", views.user_delete, name="user_delete"),
+    # Your own password — every role (middleware.EVERY_ROLE_URL_NAMES)
+    path("account/password", views.change_password, name="change_password"),
 
     # Customers
     path("customers", views.customer_list, name="customer_list"),

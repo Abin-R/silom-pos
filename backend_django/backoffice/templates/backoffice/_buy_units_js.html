@@ -1,0 +1,58 @@
+{% comment %}
+  Buying units on the backoffice stock forms — stock in / out, check stock
+  (bravepos.stock_units; dry_ice.enabled_for branches only).  A product of
+  the Add Product list may carry its own ``unit`` name and ``buy_units``
+  ([{unit_id, unit, factor}]); a line is then typed in one of them, whole
+  packages only, and the server converts with its own factor.  These helpers
+  only draw the picker and the "= 8 Piece" hint.
+{% endcomment %}
+<script>
+window.BoBuyUnits = (function () {
+  function find(p, id) {
+    return ((p && p.buy_units) || []).filter(function (u) { return u.unit_id === id; })[0];
+  }
+  return {
+    has: function (p) { return !!(p && p.buy_units && p.buy_units.length); },
+    // The factor of buying unit `id` on product `p`, or 0 for its own unit.
+    factor: function (p, id) {
+      var b = id ? find(p, id) : null;
+      return b ? b.factor : 0;
+    },
+    // A row's unit field: a <select name="unit"> (own unit, then each buying
+    // unit) for a product that has buying units, else a hidden "" — every row
+    // posts a unit so the lists stay parallel.
+    picker: function (p, unit, label) {
+      var n;
+      if (!this.has(p)) {
+        n = document.createElement("input");
+        n.type = "hidden"; n.name = "unit"; n.value = "";
+        return n;
+      }
+      n = document.createElement("select");
+      n.className = "inp ck-unit"; n.name = "unit";
+      n.setAttribute("aria-label", label || ("Unit of " + p.name));
+      var own = document.createElement("option");
+      own.value = ""; own.textContent = p.unit || "Own unit";
+      n.appendChild(own);
+      p.buy_units.forEach(function (b) {
+        var o = document.createElement("option");
+        o.value = b.unit_id; o.textContent = b.unit + " (×" + b.factor + ")";
+        n.appendChild(o);
+      });
+      if (unit && find(p, unit)) n.value = unit;
+      n.dataset.prev = n.value;
+      return n;
+    },
+    // "= 8 Piece" beside a quantity typed in a buying unit; "" otherwise.
+    conv: function (p, qty, factor) {
+      if (!factor) return "";
+      return "= " + ((parseFloat(qty) || 0) * factor) + (p && p.unit ? " " + p.unit : "");
+    },
+    // Whole packages: 1, 2, 3 — or, for a count (`count`), 0 as well.
+    whole: function (v, count) {
+      var s = String(v == null ? "" : v).trim();
+      return /^\d+(\.0*)?$/.test(s) && (count || parseFloat(s) >= 1);
+    }
+  };
+})();
+</script>

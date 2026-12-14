@@ -29,7 +29,7 @@ import os
 from decimal import Decimal
 from unittest import mock
 
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from bravepos import loyalty
 from bravepos import crm
@@ -592,7 +592,7 @@ class RecordSaleTests(ApiTestCase):
         ``crm:<id>`` type that matches no shop promotion.  The bill saves, the
         label is kept for reports, and the free item leaves stock."""
         from bravepos.models import OrderItem, Product, StockMovement
-        cookie = make_product(self.branch, price="45.00")
+        cookie = make_product(self.branch, name="Reward Cookie", price="45.00")
         stock_before = Product.objects.get(pk=cookie.pk).stock
         with mock.patch("bravepos.crm.record_order",
                         return_value={"ok": True, "order_id": 9}) as rec:
@@ -798,3 +798,265 @@ class VoidTests(ApiTestCase):
         self.assertEqual(rec.call_args.kwargs["receipt_id"], order.order_number)
         order.refresh_from_db()
         self.assertEqual(order.crm_order_id, 60001)
+
+
+class RetryTests(ApiTestCase):
+    """A CRM call that failed at the till is kept and sent again by
+    ``manage.py retry_crm_sales`` — points are not lost and a reward on the
+    bill still gets used up (2026-12-08)."""
+
+    DOWN = CrmError("Couldn't reach the CRM (ConnectTimeout).")
+
+    def _failed_sale(self, **extra):
+        with mock.patch("bravepos.crm.record_order", side_effect=self.DOWN):
+            res = self.sell(**extra)
+        self.assertEqual(res.status_code, 201)
+        return Order.objects.get(order_number=res.json()["order_number"])
+
+    def _run(self):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        call_command("retry_crm_sales", stdout=out)
+        return out.getvalue()
+
+    def test_a_failed_sale_is_kept_with_its_reward(self):
+        order = self._failed_sale(crm_reward_ids=[8812])
+        self.assertIsNone(order.crm_order_id)
+        self.assertEqual(order.crm_retry["kind"], "sale")
+        self.assertEqual(order.crm_retry["attempts"], 1)
+        self.assertEqual(order.crm_retry["reward_ids"], [8812])
+
+    def test_the_retry_files_it_with_the_same_receipt_and_reward(self):
+        order = self._failed_sale(crm_reward_ids=[8812])
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 777}) as rec:
+            out = self._run()
+        self.assertIn("done 1", out)
+        kwargs = rec.call_args.kwargs
+        self.assertEqual(kwargs["receipt_id"], order.order_number)
+        self.assertEqual(kwargs["reward_ids"], [8812])
+        order.refresh_from_db()
+        self.assertEqual(order.crm_order_id, 777)
+        self.assertIsNone(order.crm_retry)
+
+    def test_a_cs_amount_survives_the_retry(self):
+        order = self._failed_sale()
+        with mock.patch("bravepos.crm.record_order", side_effect=self.DOWN):
+            loyalty.record_sale(order, [], amount=Decimal("640.00"),
+                                amount_before_discount=Decimal("700.00"))
+        order.refresh_from_db()
+        self.assertEqual(order.crm_retry["attempts"], 2)
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 5}) as rec:
+            self._run()
+        self.assertEqual(Decimal(str(rec.call_args.kwargs["amount"])), Decimal("640.00"))
+
+    def test_still_down_counts_the_attempt(self):
+        order = self._failed_sale()
+        with mock.patch("bravepos.crm.record_order", side_effect=self.DOWN):
+            self.assertIn("failed 1", self._run())
+        order.refresh_from_db()
+        self.assertEqual(order.crm_retry["attempts"], 2)
+
+    def test_a_non_member_is_never_queued(self):
+        with mock.patch("bravepos.crm.record_order",
+                        side_effect=MemberNotFound("not a member")):
+            res = self.sell()
+        order = Order.objects.get(order_number=res.json()["order_number"])
+        self.assertIsNone(order.crm_retry)
+
+    def test_voided_before_the_retry_files_nothing(self):
+        order = self._failed_sale()
+        with mock.patch("bravepos.crm.void_order") as void:
+            self.client.put(f"/api/orders/{order.id}/status", {"status": "cancel"},
+                            content_type="application/json", **self.auth)
+        void.assert_not_called()
+        order.refresh_from_db()
+        self.assertIsNone(order.crm_retry)
+        with mock.patch("bravepos.crm.record_order") as rec:
+            self._run()
+        rec.assert_not_called()
+
+    def test_a_failed_void_is_retried(self):
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 50412}):
+            res = self.sell()
+        order = Order.objects.get(order_number=res.json()["order_number"])
+        with mock.patch("bravepos.crm.void_order", side_effect=self.DOWN):
+            self.client.put(f"/api/orders/{order.id}/status", {"status": "cancel"},
+                            content_type="application/json", **self.auth)
+        order.refresh_from_db()
+        self.assertEqual(order.crm_retry["kind"], "void")
+        with mock.patch("bravepos.crm.void_order", return_value={"ok": True}) as void:
+            self._run()
+        self.assertEqual(void.call_args.args, (50412,))
+        order.refresh_from_db()
+        self.assertIsNone(order.crm_order_id)
+        self.assertIsNone(order.crm_retry)
+
+    def test_un_voided_while_the_void_waits_keeps_the_sale_filed(self):
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 50412}):
+            res = self.sell()
+        order = Order.objects.get(order_number=res.json()["order_number"])
+        status = lambda s: self.client.put(  # noqa: E731
+            f"/api/orders/{order.id}/status", {"status": s},
+            content_type="application/json", **self.auth)
+        with mock.patch("bravepos.crm.void_order", side_effect=self.DOWN):
+            status("cancel")
+        with mock.patch("bravepos.crm.record_order") as rec:
+            status("completed")
+        rec.assert_not_called()
+        order.refresh_from_db()
+        self.assertEqual(order.crm_order_id, 50412)
+        self.assertIsNone(order.crm_retry)
+
+    def test_out_of_tries_it_gives_up_and_reports(self):
+        order = self._failed_sale()
+        order.crm_retry["attempts"] = loyalty.RETRY_LIMIT
+        order.save(update_fields=["crm_retry"])
+        with mock.patch("bravepos.crm.record_order") as rec, \
+                self.assertLogs("bravepos", level="ERROR") as logs:
+            self.assertIn("gave_up 1", self._run())
+        rec.assert_not_called()
+        self.assertIn(order.order_number, logs.output[0])
+        order.refresh_from_db()
+        self.assertTrue(order.crm_retry["gave_up"])
+        # Given up stays given up: no further tries, no further reports.
+        with mock.patch("bravepos.crm.record_order") as rec:
+            self.assertEqual(self._run(), "")
+        rec.assert_not_called()
+
+    def test_out_of_the_rollout_it_waits(self):
+        order = self._failed_sale()
+        self.leave_rollout()
+        with mock.patch("bravepos.crm.record_order") as rec:
+            self._run()
+        rec.assert_not_called()
+        order.refresh_from_db()
+        self.assertEqual(order.crm_retry["attempts"], 1)
+
+    def test_the_till_waits_at_most_four_seconds(self):
+        self.assertLessEqual(crm.ORDER_TIMEOUT, 4)
+        self.assertLessEqual(crm.MEMBER_TIMEOUT, 4)
+
+
+class MemberPickerTests(ApiTestCase):
+    """The till's customer picker lists CRM members and puts one on the bill
+    as a customer row (2026-12); it no longer creates customers itself."""
+
+    ROWS = [{"id": 41, "phone_number": "+66899990000", "name": "Somchai",
+             "tier": "Pink Bunny", "points_balance": "80.00",
+             "last_visit_at": "2026-12-10T10:00:00+07:00"}]
+
+    def members(self, q=""):
+        return self.client.get(f"/api/crm/members?q={q}", **self.auth)
+
+    def pick(self, phone):
+        return self.client.post("/api/crm/members/pick", {"phone": phone},
+                                content_type="application/json", **self.auth)
+
+    def member(self, phone="+66899990000", name="Somchai", mid=41):
+        return {"ok": True, "phone_number": phone,
+                "member": {"id": mid, "phone_number": phone, "name": name}}
+
+    def test_lists_members_from_the_crm(self):
+        with mock.patch("bravepos.crm.search_members", return_value=self.ROWS) as s:
+            res = self.members("0899")
+        self.assertEqual(res.status_code, 200)
+        s.assert_called_once_with("0899")
+        body = res.json()
+        self.assertTrue(body["enabled"])
+        self.assertEqual(body["members"][0], {
+            "id": 41, "phone": "+66899990000", "name": "Somchai", "tier": "Pink Bunny",
+            "points_balance": "80.00", "last_visit_at": "2026-12-10T10:00:00+07:00"})
+
+    def test_a_crm_outage_is_a_502_with_the_reason(self):
+        with mock.patch("bravepos.crm.search_members",
+                        side_effect=CrmError("Couldn't reach the CRM (ConnectTimeout).")):
+            res = self.members()
+        self.assertEqual(res.status_code, 502)
+        self.assertIn("Couldn't reach", res.json()["error"])
+
+    def test_outside_the_rollout_says_so_and_calls_nothing(self):
+        self.leave_rollout()
+        with mock.patch("bravepos.crm.search_members") as s:
+            res = self.members()
+        self.assertEqual(res.json(), {"enabled": False, "members": []})
+        s.assert_not_called()
+
+    def test_picking_a_new_member_creates_their_customer_row(self):
+        with mock.patch("bravepos.crm.lookup_member", return_value=self.member()):
+            res = self.pick("0899990000")
+        self.assertEqual(res.status_code, 200, res.content)
+        c = Customer.objects.get(phone="+66899990000")
+        self.assertEqual((c.name, c.crm_member_id, c.branch_id), ("Somchai", 41, self.branch.id))
+        self.assertEqual(res.json()["id"], str(c.id))
+        self.assertEqual(res.json()["crm_member_id"], 41)
+
+    def test_picking_again_reuses_the_row_and_takes_the_crm_name(self):
+        with mock.patch("bravepos.crm.lookup_member",
+                        return_value=self.member("+66812345678", "Ploy Suksan", 7)):
+            res = self.pick("+66812345678")
+        self.assertEqual(res.json()["id"], str(self.customer.id))
+        self.customer.refresh_from_db()
+        self.assertEqual((self.customer.name, self.customer.crm_member_id), ("Ploy Suksan", 7))
+        self.assertEqual(Customer.objects.filter(phone="+66812345678").count(), 1)
+
+    def test_a_tax_invoice_buyer_keeps_their_invoice_name(self):
+        self.customer.name, self.customer.tax_id = "Ploy Co., Ltd.", "0105555555555"
+        self.customer.save()
+        with mock.patch("bravepos.crm.lookup_member",
+                        return_value=self.member("+66812345678", "Ploy Suksan", 7)):
+            self.pick("+66812345678")
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.name, "Ploy Co., Ltd.")
+        self.assertEqual(self.customer.crm_member_id, 7)
+
+    def test_a_number_the_crm_does_not_know_makes_no_customer(self):
+        before = Customer.objects.count()
+        with mock.patch("bravepos.crm.lookup_member",
+                        return_value={"ok": True, "phone_number": "+66800000001", "member": None}):
+            res = self.pick("0800000001")
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(Customer.objects.count(), before)
+
+    def test_pick_when_the_crm_is_down(self):
+        with mock.patch("bravepos.crm.lookup_member", side_effect=CrmError("down")):
+            self.assertEqual(self.pick("0899990000").status_code, 502)
+
+    def test_pick_outside_the_rollout_is_refused(self):
+        self.leave_rollout()
+        self.assertEqual(self.pick("0899990000").status_code, 409)
+
+    def test_the_picked_member_earns_points_on_the_bill(self):
+        with mock.patch("bravepos.crm.lookup_member", return_value=self.member()):
+            cid = self.pick("0899990000").json()["id"]
+        with mock.patch("bravepos.crm.record_order",
+                        return_value={"ok": True, "order_id": 9}) as rec:
+            self.sell(customer_id=cid, customer_name="Somchai")
+        self.assertEqual(rec.call_args.kwargs["phone"], "+66899990000")
+
+
+class CrmSearchClientTests(SimpleTestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"CRM_API_KEY": "k"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_query_and_limit_go_in_the_query_string(self):
+        import httpx
+        with mock.patch("httpx.request", return_value=httpx.Response(
+                200, json={"ok": True, "members": [{"phone_number": "+66812345678"}, {"x": 1}]})) as req:
+            rows = crm.search_members(" 0812 ")
+        method, url = req.call_args.args
+        self.assertEqual(method, "GET")
+        self.assertTrue(url.endswith("/member-search/?q=0812&limit=50"), url)
+        self.assertEqual(rows, [{"phone_number": "+66812345678"}])
+
+    def test_a_crm_without_the_route_is_a_crm_error(self):
+        import httpx
+        with mock.patch("httpx.request", return_value=httpx.Response(404, text="<html>Not Found</html>")):
+            with self.assertRaises(CrmError):
+                crm.search_members("x")

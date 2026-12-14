@@ -555,18 +555,18 @@ class BranchFormTests(TestCase):
 
     def test_its_own_id_still_saves(self):
         self._post(self.silom, name="Grab Silom", code="", grab_merchant_id=MERCHANT,
-                   phone="0644184887")
+                   address="1 Silom Road")
         self.silom.refresh_from_db()
-        self.assertEqual(self.silom.phone, "0644184887")
+        self.assertEqual(self.silom.address, "1 Silom Road")
         self.assertEqual(self.silom.grab_merchant_id, MERCHANT)
 
     def test_a_duplicate_shows_the_form_error_not_a_500(self):
-        res = self._post(self.emq, grab_merchant_id=MERCHANT.lower(), phone="021234567")
+        res = self._post(self.emq, grab_merchant_id=MERCHANT.lower(), address="9 Survives Road")
         self.assertEqual(res.status_code, 200, "a clash must not redirect")
         self.assertContains(res, "already belongs to Grab Silom")
         self.emq.refresh_from_db()
         self.assertEqual(self.emq.grab_merchant_id, "")
-        self.assertContains(res, "021234567")
+        self.assertContains(res, "9 Survives Road")
 
     def test_a_new_branch_cannot_claim_a_taken_id(self):
         res = self.client.post(
@@ -610,10 +610,10 @@ class BranchDropdownTests(BranchFormTests):
         self.assertContains(res, f'<option value="{MERCHANT}" selected>')
 
     def test_an_unknown_id_is_refused_with_a_form_error(self):
-        res = self._post(self.emq, grab_merchant_id="3-NOTREAL", phone="021234567")
+        res = self._post(self.emq, grab_merchant_id="3-NOTREAL", address="9 Survives Road")
         self.assertEqual(res.status_code, 200, "an unknown ID must not redirect")
         self.assertContains(res, "not one of the known Grab outlets")
-        self.assertContains(res, "021234567")
+        self.assertContains(res, "9 Survives Road")
         self.emq.refresh_from_db()
         self.assertEqual(self.emq.grab_merchant_id, "")
 

@@ -273,6 +273,52 @@ class ProductSyncPageTests(TestCase):
         res = self.client.post(self.url, self._params(), follow=True)
         self.assertContains(res, "Nothing was changed")
 
+    # ── …and so does being back on sale (2026-12-03) ────────────────────
+    def _remove_at_target(self, name):
+        Product.objects.filter(branch=self.silom, name=name).update(active=False)
+
+    def test_what_the_source_sells_is_put_back_on_sale(self):
+        self.client.post(self.url, self._params(), follow=True)
+        self._remove_at_target("Brownie")
+
+        res = self.client.post(self.url, self._params(), follow=True)
+
+        self.assertTrue(Product.objects.get(branch=self.silom, name="Brownie").active)
+        self.assertContains(res, "1 product put back on sale")
+        self.assertContains(res, "BIO HOUSE sells it")
+
+    def test_the_preview_names_what_it_would_put_back(self):
+        self.client.post(self.url, self._params(), follow=True)
+        self._remove_at_target("Brownie")
+
+        res = self.client.get(self.url, self._params())
+        self.assertContains(res, "Back on sale: Brownie")
+        self.assertFalse(Product.objects.get(branch=self.silom, name="Brownie").active)
+
+    def test_unticked_a_removed_copy_stays_removed(self):
+        self.client.post(self.url, self._params(), follow=True)
+        self._remove_at_target("Brownie")
+
+        params = self._params()
+        params["retire"] = "off"
+        self.client.post(self.url, params, follow=True)
+
+        self.assertFalse(Product.objects.get(branch=self.silom, name="Brownie").active)
+
+    def test_a_taken_shopster_id_keeps_the_copy_removed(self):
+        # Give the source's Brownie an ID; the sync carries it to the copy,
+        # where a different product is already on sale under it.
+        Product.objects.filter(branch=self.source, name="Brownie").update(barcode="B-1")
+        self.client.post(self.url, self._params(), follow=True)
+        self._remove_at_target("Brownie")
+        brownie = Product.objects.get(branch=self.silom, name="Brownie")
+        Product.objects.create(branch=self.silom, name="Something Else", barcode="B-1")
+
+        res = self.client.post(self.url, self._params(), follow=True)
+
+        self.assertFalse(Product.objects.get(pk=brownie.pk).active)
+        self.assertContains(res, "Left under Removed: Brownie")
+
     def test_the_page_lists_every_branch(self):
         res = self.client.get(self.url)
         self.assertEqual(res.status_code, 200)

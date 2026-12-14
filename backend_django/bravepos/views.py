@@ -26,7 +26,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from . import audit, crm, discounts, gateways, images, loyalty, permissions, sale_windows, selforder
-from . import add_ons, inventory_history, till_devices
+from . import add_ons, dry_ice, inventory_history, stock_units, till_devices
 from . import payment_types as payment_type_rules
 from .customers import phone_search_digits
 from .orders import create_order_from_items, retake_bill_stock, return_bill_stock
@@ -125,6 +125,13 @@ def require_admin(view):
         request.session_obj = sess
         return view(request, *args, **kwargs)
     return wrapped
+
+
+def _branch_payload(branch):
+    """The branch as the sign-in answers describe it to the till.  ``is_cs``
+    tells the app it is on the CS team branch, whose till is read-only (see
+    ``bravepos_api.middleware.CsTillReadOnlyMiddleware``)."""
+    return {'id': str(branch.id), 'name': branch.name, 'is_cs': branch.is_cs}
 
 
 def perm_denied(staff, key):
@@ -232,6 +239,11 @@ def app_config(_request):
 
 
 # ─── Auth (email + password, branch-scoped session) ──────────────────────────
+# How long a till session can be silent before another tablet may take it
+# over (see _open_session). Signed-in tills call the API every minute.
+SESSION_ABANDONED_AFTER = timedelta(minutes=5)
+
+
 def _open_session(staff, branch, request):
     """Start ``staff``'s session, or refuse because they hold one elsewhere.
 
@@ -241,18 +253,49 @@ def _open_session(staff, branch, request):
     waking, tablet offline — the app forgets its token but the row stays, and
     without this the account is locked out of its own till. So a session
     opened on the device asking now is replaced rather than counted against
-    it. Returns ``(session, None)`` or ``(None, 409 response)``.
+    it.
+
+    A session that has gone quiet is replaced too. The device id lives in
+    app storage, so uninstalling the app wipes it and the reinstalled app
+    looks like a second tablet. The same happens when a tablet dies, is lost
+    or goes for repair. A signed-in till calls the API at least once a minute
+    (the refund-due poll, frontend lib/refundDue), so a session silent for
+    SESSION_ABANDONED_AFTER belongs to a tablet that is off or gone. If that
+    tablet comes back, its next call gets a 401 and it shows the PIN pad.
+    Returns ``(session, None)`` or ``(None, 409 response)``.
     """
     device_id = str((request.data or {}).get('device_id') or '').strip()[:64]
     held = BranchSession.objects.select_related('branch').filter(staff=staff)
     if device_id:
         held.filter(device_id=device_id).delete()
+    now = djtz.now()
+    stale_before = now - SESSION_ABANDONED_AFTER
+    for old in held.filter(last_seen_at__lt=stale_before):
+        # Audited by hand: BranchSession is in audit.NEVER (see
+        # backoffice.views._end_till_sessions).
+        if BranchSession.objects.filter(pk=old.pk).delete()[0]:
+            audit.record(
+                'logout',
+                model='BranchSession',
+                object_id=str(old.id),
+                object_label=f'{staff.name} at {old.branch.name}',
+                branch_id=old.branch_id,
+                note=(
+                    f'replaced by a sign-in at {branch.name}: silent since '
+                    f'{djtz.localtime(old.last_seen_at):%Y-%m-%d %H:%M}'
+                ),
+                actor=staff,
+            )
     existing = held.first()
     if existing:
+        wait = existing.last_seen_at + SESSION_ABANDONED_AFTER - now
+        minutes = max(1, -(-int(wait.total_seconds()) // 60))
         return None, Response({
             'detail': (
                 f'This account is already signed in at '
-                f'{existing.branch.name}. Sign out there first.'
+                f'{existing.branch.name}. Sign out there first. If that '
+                f'tablet is off or the app was reinstalled, try again in '
+                f'{minutes} min.'
             ),
             'code': 'user_already_signed_in',
             'occupied_branch': existing.branch.name,
@@ -316,10 +359,7 @@ def auth_login(request):
             'role': staff.role,
             'permissions': staff.effective_permissions(),
         },
-        'branch': {
-            'id': str(branch.id),
-            'name': branch.name,
-        },
+        'branch': _branch_payload(branch),
         # legacy shape so older frontend code keeps working
         'role': staff.role,
         'name': staff.name,
@@ -356,7 +396,7 @@ def auth_switch_branch(request):
             'staff': {'id': str(sess.staff.id), 'email': sess.staff.email,
                       'name': sess.staff.name, 'role': sess.staff.role,
                       'permissions': sess.staff.effective_permissions()},
-            'branch': {'id': str(branch.id), 'name': branch.name},
+            'branch': _branch_payload(branch),
         })
 
     staff = sess.staff
@@ -372,7 +412,7 @@ def auth_switch_branch(request):
         'staff': {'id': str(staff.id), 'email': staff.email,
                   'name': staff.name, 'role': staff.role,
                   'permissions': staff.effective_permissions()},
-        'branch': {'id': str(branch.id), 'name': branch.name},
+        'branch': _branch_payload(branch),
     })
 
 
@@ -412,10 +452,7 @@ def auth_me(request):
             'role': sess.staff.role,
             'permissions': sess.staff.effective_permissions(),
         },
-        'branch': {
-            'id': str(sess.branch.id),
-            'name': sess.branch.name,
-        },
+        'branch': _branch_payload(sess.branch),
     })
 
 
@@ -505,7 +542,7 @@ def auth_pin_login(request):
             'role': staff.role,
             'permissions': staff.effective_permissions(),
         },
-        'branch': {'id': str(branch.id), 'name': branch.name},
+        'branch': _branch_payload(branch),
         'role': staff.role,
         'name': staff.name,
     })
@@ -518,12 +555,53 @@ class CategoryViewSet(BranchScopedMixin, viewsets.ModelViewSet):
 
 
 class ProductViewSet(TillPermissionMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """Products, as a till sees them: read, and mark favourites.
+
+    Adding, editing and deleting products is the backoffice's alone since a
+    product became one name across every branch: adding one creates it at
+    every branch and renaming one renames it everywhere, and both ask the admin
+    first.  The till cannot ask, so it is refused here — which also covers the
+    builds already installed, whose Add and Edit buttons still show and get
+    this message back.  The favourite star stays: it changes nothing but this
+    branch's Sale screen.
+    """
     queryset = Product.objects.all()
     serializer_class = ProductSerializer
     write_permission = 'manage_products'
 
+    BACKOFFICE_ONLY = 'Products are added and edited in the backoffice.'
+    TILL_WRITABLE = {'is_favorite'}
+
+    def _refused(self):
+        return Response({'detail': self.BACKOFFICE_ONLY}, status=403)
+
+    def get_serializer_context(self):
+        # Small photos: the Sale screen waits for this whole list
+        # (images.thumbnail).  The till only reads photos, never saves them.
+        context = super().get_serializer_context()
+        context['till_thumbnails'] = True
+        sess = getattr(self.request, 'session_obj', None)
+        context['buy_units_enabled'] = dry_ice.enabled_for(sess.branch if sess else None)
+        return context
+
+    def create(self, request, *args, **kwargs):
+        return self._refused()
+
+    def destroy(self, request, *args, **kwargs):
+        return self._refused()
+
+    def update(self, request, *args, **kwargs):
+        sent = set(request.data.keys()) if hasattr(request.data, 'keys') else set()
+        if not sent or not sent <= self.TILL_WRITABLE:
+            return self._refused()
+        kwargs['partial'] = True
+        return super().update(request, *args, **kwargs)
+
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = super().get_queryset().select_related('unit')
+        sess = getattr(self.request, 'session_obj', None)
+        if dry_ice.enabled_for(sess.branch if sess else None):
+            qs = qs.prefetch_related('stock_units__unit')
         category_id = self.request.query_params.get('category_id')
         active = self.request.query_params.get('active')
         if category_id:
@@ -786,14 +864,20 @@ def discount_types(request):
     Combination and free-item discounts are sent only to a till that asks with
     ``?v=2``.  An older till reads every row as "percent, else baht off", so it
     would offer a free item as ฿0 off and a combination as a one-product
-    discount — leaving them out is what keeps it correct.
+    discount — leaving them out is what keeps it correct.  "Apply
+    automatically" free items go only to ``?v=4`` (see ``preset_feed``).
+
+    ``free_on_slip``: print the bill's free items on the slip — dry-ice
+    branches only, and False with discount types off, like everything else
+    this answers.
     """
     branch = request.session_obj.branch
     if branch is None or not branch.discount_types_enabled:
-        return Response({'enabled': False, 'discount_types': []})
+        return Response({'enabled': False, 'discount_types': [], 'free_on_slip': False})
     return Response({
         'enabled': True,
         'discount_types': discounts.preset_feed(branch, request.query_params.get('v')),
+        'free_on_slip': dry_ice.enabled_for(branch),
     })
 
 
@@ -1074,6 +1158,59 @@ def crm_member(request):
     except crm.CrmError as exc:
         return Response({'enabled': True, 'error': str(exc)},
                         status=status.HTTP_502_BAD_GATEWAY)
+
+
+@api_view(['GET'])
+@require_session
+def crm_members(request):
+    """CRM members for the till's customer picker (2026-12).
+
+    ``?q=`` is part of a name or a phone number; empty lists the most recent
+    visitors.  ``{"enabled": false}`` for a branch outside the loyalty rollout
+    — the till then falls back to its own customer book, read-only.  A CRM
+    that is down is a 502 with the reason, so the picker can say so rather
+    than show an empty list that reads as "no such member".
+    """
+    branch = request.session_obj.branch
+    if not loyalty.enabled_for(branch):
+        return Response({'enabled': False, 'members': []})
+    try:
+        rows = crm.search_members(request.query_params.get('q', ''))
+    except crm.CrmError as exc:
+        return Response({'enabled': True, 'error': str(exc), 'members': []},
+                        status=status.HTTP_502_BAD_GATEWAY)
+    return Response({'enabled': True, 'members': [{
+        'id': row.get('id'),
+        'phone': row.get('phone_number'),
+        'name': row.get('name') or '',
+        'tier': row.get('tier'),
+        'points_balance': row.get('points_balance'),
+        'last_visit_at': row.get('last_visit_at'),
+    } for row in rows]})
+
+
+@api_view(['POST'])
+@require_session
+def crm_member_pick(request):
+    """Put a CRM member on the bill: ``{"phone": "+66812345678"}`` → the
+    customer row they are rung up under (found or created), as ``/customers``
+    returns one.  See :func:`loyalty.customer_for_member`.
+    """
+    branch = request.session_obj.branch
+    if not loyalty.enabled_for(branch):
+        return Response({'detail': 'Loyalty is off at this branch.'},
+                        status=status.HTTP_409_CONFLICT)
+    phone = str((request.data or {}).get('phone') or '').strip()
+    if not phone:
+        return Response({'detail': 'A phone number is needed.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+    try:
+        customer = loyalty.customer_for_member(branch, phone)
+    except crm.MemberNotFound as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except crm.CrmError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+    return Response(CustomerSerializer(customer).data)
 
 
 @api_view(['POST'])
@@ -1978,6 +2115,7 @@ CHANNEL_LABELS = {
     'delivery': 'Delivery',
     'self_order': 'Self Order',
     'other': 'Other',
+    'cs': 'CS order',
 }
 
 
@@ -2140,6 +2278,63 @@ def find_duplicate_stock_document(branch, doc_type, arrived, created_by, header,
     return None
 
 
+def _stock_entry_lines(branch, doc_type, items):
+    """A till's stock-document lines with buying units converted to the
+    product's own unit.  Returns ``(items, entries, error)``: ``items``
+    copied, each line sent with ``entry_unit_id`` converted, and ``entries``
+    mapping a line's index to its ``entry_*`` snapshot.  The factor is
+    always the server's; the till's own converted figures are ignored.
+
+    - ``in`` / ``out``: ``entry_qty`` packages (1 or more) become ``qty``,
+      and ``price`` per package becomes per own unit.
+    - ``adjust`` / ``check``: ``entry_qty`` is the count on the shelf (0 or
+      more packages); it becomes ``reconcile_qty``, and ``qty`` is the
+      difference from the line's ``before_qty`` as the till computes it.
+
+    Call only at a ``dry_ice.enabled_for`` branch."""
+    count = doc_type in ('adjust', 'check')
+    pids = [l.get('product_id') for l in items
+            if isinstance(l, dict) and l.get('entry_unit_id') and l.get('product_id')]
+    products = {}
+    if pids:
+        try:
+            products = {str(p.id): p for p in Product.objects.filter(
+                branch=branch, id__in=pids).select_related('unit')
+                .prefetch_related('stock_units__unit')}
+        except (ValueError, DjangoValidationError):
+            products = {}
+    out, entries = [], {}
+    for idx, line in enumerate(items):
+        if not isinstance(line, dict) or not line.get('entry_unit_id'):
+            out.append(line)
+            continue
+        name = (line.get('product_name') or '').strip() or 'A product'
+        product = products.get(_uuid_key(line.get('product_id')) or '')
+        if product is None:
+            return None, None, f'{name}: this product is not at this branch.'
+        try:
+            qty, price, entry = stock_units.to_base(
+                product, line.get('entry_unit_id'), line.get('entry_qty'),
+                None if count else line.get('price'), count=count)
+        except stock_units.StockUnitError as exc:
+            return None, None, f'{product.name}: {exc}'
+        line = dict(line)
+        if count:
+            try:
+                before = Decimal(str(line.get('before_qty') if line.get('before_qty')
+                                     not in (None, '') else 0))
+            except (InvalidOperation, ValueError):
+                before = Decimal(0)
+            line['reconcile_qty'] = qty
+            line['qty'] = Decimal(qty) - before
+        else:
+            line['qty'] = qty
+            line['price'] = price
+        out.append(line)
+        entries[idx] = entry
+    return out, entries, None
+
+
 @api_view(['GET', 'POST'])
 @require_session
 def stock_documents(request):
@@ -2181,6 +2376,14 @@ def stock_documents(request):
     items = payload.get('items') or []
     if not items:
         return Response({'detail': 'At least one item is required'}, status=400)
+    # Lines typed in a buying unit ("2 KG" of Dry-Ice → 8 Piece; a count of
+    # "3 KG" → 12), at the branches that have them.  Anywhere else
+    # ``entry_*`` is ignored and the line's own figures stand, as before.
+    entries = {}
+    if dry_ice.enabled_for(branch):
+        items, entries, entry_error = _stock_entry_lines(branch, doc_type, items)
+        if entry_error:
+            return Response({'detail': entry_error}, status=400)
     photos = []
     if doc_type == 'out':
         # Photos taken with the stock-out (damage, a signed note), resized on
@@ -2271,13 +2474,14 @@ def stock_documents(request):
             .filter(id__in=[l.get('product_id') for l in items if l.get('product_id')],
                     branch=branch).order_by('id')
         }
-        for line in items:
+        for idx, line in enumerate(items):
             pid = line.get('product_id')
             product = locked.get(_uuid_key(pid)) if pid else None
             qty = _dec(line.get('qty'))           # in/out qty OR adjust update-delta
             reconcile = _dec(line.get('reconcile_qty'))
             before = _dec(line.get('before_qty'))
             StockDocumentItem.objects.create(
+                **entries.get(idx, {}),
                 document=doc,
                 product=product,
                 barcode=line.get('barcode', '') or (product.barcode if product else ''),
@@ -2324,7 +2528,7 @@ def stock_documents(request):
     return Response(StockDocumentSerializer(doc).data, status=201)
 
 
-def save_check_document(branch, name, wanted, doc=None, created_by=''):
+def save_check_document(branch, name, wanted, doc=None, created_by='', entries=None):
     """Create or rewrite a check-stock document from ``{product_id: qty}``.
 
     A check document never moves stock, so unlike in/out it may be edited
@@ -2333,7 +2537,12 @@ def save_check_document(branch, name, wanted, doc=None, created_by=''):
     line was first added (kept across edits) and ``qty`` the difference.
     Lines whose product row is gone can't be named by id, so an edit leaves
     them as saved.  Returns the document, or None when no line is valid.
+
+    ``entries`` — ``{product_id: entry_* snapshot}`` for a count typed in a
+    buying unit (`stock_units.to_base`); ``qty`` in ``wanted`` is then
+    already in the product's own unit.
     """
+    entries = entries or {}
     products = {str(p.id): p for p in Product.objects.filter(branch=branch, id__in=list(wanted))}
     orphans = doc.items.filter(product__isnull=True).exists() if doc else False
     if not products and not orphans:
@@ -2361,7 +2570,60 @@ def save_check_document(branch, name, wanted, doc=None, created_by=''):
                 document=doc, product=p,
                 barcode=p.barcode or '', product_name=p.name,
                 before_qty=on_hand, reconcile_qty=qty, qty=qty - on_hand,
+                **entries.get(pid, {}),
             )
+    return doc
+
+
+def _stock_doc_line(line):
+    """One line of ``save_stock_in_document`` / ``save_stock_out_document``:
+    ``(product, qty, price, discount[, entry])`` → ``(product, qty, price,
+    discount, entry, total)``.  ``entry`` is the ``entry_*`` snapshot of a
+    quantity typed in a buying unit (`stock_units.to_base`) — ``qty`` and
+    ``price`` are then already in the product's own unit, and the total is
+    what was typed, packages × price per package, so it is exact."""
+    product, qty, price, discount = line[:4]
+    entry = (line[4] if len(line) > 4 else None) or {}
+    if entry and entry.get('entry_price') is not None:
+        total = max(Decimal(0), entry['entry_qty'] * entry['entry_price'] - discount)
+    else:
+        total = max(Decimal(0), qty * (price or 0) - discount)
+    return product, qty, price or 0, discount, entry, total
+
+
+def _save_moving_stock_document(branch, doc_type, lines, created_by='', **header):
+    """Stock in (``doc_type='in'``, adds) or stock out (``'out'``, deducts):
+    the document, its lines, on-hand and the matching StockMovements, as a
+    till's POST does.  Lines as in `_stock_doc_line`."""
+    doc_no = _next_stock_doc_no(branch, doc_type)
+    sign = 1 if doc_type == 'in' else -1
+    label = header.get('reason') or header.get('note') or ''
+    with transaction.atomic():
+        doc = StockDocument.objects.create(
+            branch=branch, type=doc_type, document_no=doc_no, created_by=created_by, **header,
+        )
+        total = Decimal(0)
+        locked = _lock_products([line[0] for line in lines])
+        for line in lines:
+            product, qty, price, discount, entry, line_total = _stock_doc_line(line)
+            product = locked.get(product.pk, product)
+            total += line_total
+            StockDocumentItem.objects.create(
+                document=doc, product=product,
+                barcode=product.barcode or '', product_name=product.name,
+                qty=qty, price=price, discount=discount, total=line_total,
+                **entry,
+            )
+            product.stock = (product.stock or 0) + sign * int(qty)
+            product.save(update_fields=['stock'])
+            StockMovement.objects.create(
+                branch=branch, product=product, product_name=product.name,
+                type=doc_type, qty=int(qty), note=label,
+                document_no=doc_no, created_by=created_by,
+            )
+        doc.subtotal = doc.total = total
+        doc.discount = sum((line[3] for line in lines), Decimal(0))
+        doc.save(update_fields=['subtotal', 'total', 'discount'])
     return doc
 
 
@@ -2372,37 +2634,13 @@ def save_stock_out_document(branch, lines, reason, receiver='', ref_no='',
     The backoffice's Create stock out page saves through here; it does what
     ``stock_documents`` does for a till's ``type=out`` POST — deduct each
     line from on-hand and write the matching StockMovement — so a document
-    reads the same whichever side filed it.  Returns the document.
+    reads the same whichever side filed it.  A line may carry a fifth
+    element, the ``entry_*`` snapshot (`_stock_doc_line`).  Returns the
+    document.
     """
-    doc_no = _next_stock_doc_no(branch, 'out')
-    with transaction.atomic():
-        doc = StockDocument.objects.create(
-            branch=branch, type='out', document_no=doc_no,
-            ref_no=ref_no, receiver=receiver, reason=reason, note=note,
-            created_by=created_by,
-        )
-        total = Decimal(0)
-        locked = _lock_products([p for p, *_ in lines])
-        for product, qty, price, discount in lines:
-            product = locked.get(product.pk, product)
-            line_total = max(Decimal(0), qty * price - discount)
-            total += line_total
-            StockDocumentItem.objects.create(
-                document=doc, product=product,
-                barcode=product.barcode or '', product_name=product.name,
-                qty=qty, price=price, discount=discount, total=line_total,
-            )
-            product.stock = (product.stock or 0) - int(qty)
-            product.save(update_fields=['stock'])
-            StockMovement.objects.create(
-                branch=branch, product=product, product_name=product.name,
-                type='out', qty=int(qty), note=reason or note,
-                document_no=doc_no, created_by=created_by,
-            )
-        doc.subtotal = doc.total = total
-        doc.discount = sum((d for _p, _q, _pr, d in lines), Decimal(0))
-        doc.save(update_fields=['subtotal', 'total', 'discount'])
-    return doc
+    return _save_moving_stock_document(
+        branch, 'out', lines, created_by=created_by,
+        reason=reason, receiver=receiver, ref_no=ref_no, note=note)
 
 
 def save_stock_in_document(branch, lines, vendor='', ref_no='', note='',
@@ -2411,36 +2649,12 @@ def save_stock_in_document(branch, lines, vendor='', ref_no='', note='',
 
     The backoffice's Create stock in page saves through here — the mirror of
     ``save_stock_out_document``: add each line to on-hand and write the
-    matching StockMovement, as a till's ``type=in`` POST does.
+    matching StockMovement, as a till's ``type=in`` POST does.  A line may
+    carry a fifth element, the ``entry_*`` snapshot (`_stock_doc_line`).
     """
-    doc_no = _next_stock_doc_no(branch, 'in')
-    with transaction.atomic():
-        doc = StockDocument.objects.create(
-            branch=branch, type='in', document_no=doc_no,
-            ref_no=ref_no, vendor=vendor, reason=reason, note=note, created_by=created_by,
-        )
-        total = Decimal(0)
-        locked = _lock_products([p for p, *_ in lines])
-        for product, qty, price, discount in lines:
-            product = locked.get(product.pk, product)
-            line_total = max(Decimal(0), qty * price - discount)
-            total += line_total
-            StockDocumentItem.objects.create(
-                document=doc, product=product,
-                barcode=product.barcode or '', product_name=product.name,
-                qty=qty, price=price, discount=discount, total=line_total,
-            )
-            product.stock = (product.stock or 0) + int(qty)
-            product.save(update_fields=['stock'])
-            StockMovement.objects.create(
-                branch=branch, product=product, product_name=product.name,
-                type='in', qty=int(qty), note=reason or note, document_no=doc_no,
-                created_by=created_by,
-            )
-        doc.subtotal = doc.total = total
-        doc.discount = sum((d for _p, _q, _pr, d in lines), Decimal(0))
-        doc.save(update_fields=['subtotal', 'total', 'discount'])
-    return doc
+    return _save_moving_stock_document(
+        branch, 'in', lines, created_by=created_by,
+        ref_no=ref_no, vendor=vendor, reason=reason, note=note)
 
 
 def stock_document_reason_names(doc):
@@ -2508,8 +2722,15 @@ def stock_document_detail(request, doc_id):
         # moved stock, and rewriting its lines would desync on-hand.
         if doc.type != 'check':
             return Response({'detail': 'Only check stock documents can be edited'}, status=400)
-        wanted = {}
-        for line in request.data.get('items') or []:
+        items = request.data.get('items') or []
+        entries = {}
+        if dry_ice.enabled_for(branch):
+            # A count typed in a buying unit ("3 KG" → 12), as on create.
+            items, entries, entry_error = _stock_entry_lines(branch, 'check', items)
+            if entry_error:
+                return Response({'detail': entry_error}, status=400)
+        wanted, wanted_entries = {}, {}
+        for idx, line in enumerate(items):
             try:
                 qty = Decimal(str(line.get('reconcile_qty', 0) or 0))
             except (InvalidOperation, ValueError):
@@ -2518,8 +2739,12 @@ def stock_document_detail(request, doc_id):
                 return Response({'detail': "Quantities can't be negative"}, status=400)
             if line.get('product_id'):
                 wanted[str(line['product_id'])] = qty
+                if idx in entries:
+                    wanted_entries[str(line['product_id'])] = entries[idx]
+                else:
+                    wanted_entries.pop(str(line['product_id']), None)
         name = (request.data.get('document_name') or '').strip()[:200]
-        if save_check_document(branch, name, wanted, doc=doc) is None:
+        if save_check_document(branch, name, wanted, doc=doc, entries=wanted_entries) is None:
             return Response({'detail': 'At least one item is required'}, status=400)
         doc = StockDocument.objects.prefetch_related('items').get(id=doc.id)
     return Response(StockDocumentSerializer(doc).data)
@@ -3042,6 +3267,52 @@ def self_orders_pending(request):
         .prefetch_related('items')
     )
     return Response(OrderSerializer(orders, many=True).data)
+
+
+@api_view(['GET'])
+@require_session
+def cs_slips_pending(request):
+    """Kitchen slips this tablet should print for customer-service orders.
+
+    Only a till signed in to the CS branch gets any.  Like
+    :func:`self_orders_pending`, returning a slip *claims* it: a lost
+    connection means CS asks for the slip again from the backoffice, never
+    that the kitchen gets two.  See ``bravepos.cs_orders.claim_due_slips``.
+    """
+    from . import cs_orders
+    return Response(cs_orders.claim_due_slips(
+        request.session_obj.branch, request.session_obj.id,
+        confirm=request.GET.get("confirm") == "1"))
+
+
+@api_view(['POST'])
+@require_session
+def cs_slip_printed(request, order_id):
+    """The tablet printed a CS slip handed out with ``?confirm=1``:
+    ``{"claim": "<the slip's claim>"}``.  See ``cs_orders.confirm_slip_printed``."""
+    from . import cs_orders
+    try:
+        result = cs_orders.confirm_slip_printed(request.session_obj.branch, order_id,
+                                                (request.data or {}).get("claim"))
+    except cs_orders.CsOrderError as exc:
+        return Response({"detail": str(exc)}, status=400)
+    return Response({"result": result})
+
+
+@api_view(['GET'])
+@require_session
+def cs_slip_for_order(request, order_id):
+    """The kitchen slip of the CS order a sale belongs to, for Re-print on the
+    CS branch's tablet.  Read-only: the print queue is not touched.  404 when
+    the sale is not a CS order's.  See ``cs_orders.slip_for_reprint``."""
+    from . import cs_orders
+    try:
+        data = cs_orders.slip_for_reprint(request.session_obj.branch, order_id)
+    except cs_orders.CsOrderError as exc:
+        return Response({"detail": str(exc)}, status=400)
+    if data is None:
+        return Response({"detail": "This bill is not a CS order."}, status=404)
+    return Response(data)
 
 
 # ─── Order history filter choices ────────────────────────────────────────────

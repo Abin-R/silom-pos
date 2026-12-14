@@ -37,3 +37,13 @@ SENTRY_DSN = None
 SENTRY_SELFORDER_DSN = None
 GA_SELFORDER_ID = None
 PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
+
+# No test may reach the live CRM (crm.rollingpinn.com).  Creating a branch
+# copies it to the CRM, so a test run that picked up a real CRM_API_KEY (from a
+# .env or the shell) filed its fixture branches there: 252 "Brand New" /
+# "Reg Bio" / ... branches were found in the live CRM on 2026-12-08.  Assigned,
+# not setdefault, so a key in the environment is overridden.  The address is a
+# reserved name that never resolves, so even a test that patches a key back in
+# without mocking httpx fails to connect instead of writing to the CRM.
+os.environ['CRM_API_KEY'] = ''
+os.environ['CRM_API_BASE_URL'] = 'http://crm.invalid/api'

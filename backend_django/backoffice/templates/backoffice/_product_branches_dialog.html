@@ -1,0 +1,184 @@
+{% comment %}
+  The pop-ups a product save shows before it writes to the other branches.
+
+  Include with:
+    form_id   — the id of the <form> being saved
+    kind      — "new": a product is being created (single form or Quick Add);
+                "edit": the name may be changing (product form)
+    branch_names — the branches it reaches (`_product_branch_names`)
+    branch_list  — for "new": those branches as rows (`_product_branch_rows`)
+    picked_ids   — for "new": ids ticked when a refused save came back, or
+                   None for "everything ticked"
+    is_test   — the current branch is a test branch
+
+  "new": Save opens a pop-up saying the product will be created at every
+  other branch, with a searchable list of them and a tick per branch (and an
+  "All branches" tick over them).  Ticked branches get it on sale; unticked
+  ones get it under Removed.  The ticks are real form inputs
+  (``on_sale_branch``, via ``form=``), all ticked by default, and
+  ``on_sale_picked`` says the list was sent — so an empty list means "none
+  ticked", and a browser without the script still sends the default.
+
+  "edit": if any input marked ``data-saved-name`` no longer holds its saved
+  name, Save first says the rename reaches every branch.  The server renames
+  everywhere either way (catalog.fanout_rename); this only says so first.
+
+  No pop-up when there is no other branch: there is nothing to say.
+{% endcomment %}
+{% with n=branch_names|length %}
+{% if n %}
+<dialog class="pb-dlg" id="pbDlg" data-form="{{ form_id }}" data-kind="{{ kind }}"
+        aria-labelledby="pbDlgTitle">
+  <div class="pb-dlg-h">
+    <b id="pbDlgTitle">{% if kind == "new" %}This product will be added to every branch{% else %}This renames the product at every branch{% endif %}</b>
+    <button type="button" class="ico-btn" data-dlg-close aria-label="Close"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <div class="pb-dlg-b">
+    {% if kind == "new" %}
+      <input type="hidden" name="on_sale_picked" value="1" form="{{ form_id }}">
+      <p>It is created automatically at the other {{ n }} branch{{ n|pluralize:"es" }}{% if is_test %} (test branches only){% endif %},
+        so every branch knows it by the same name. Stock starts at 0 there.</p>
+      <p class="pb-sub"><b>Put it on sale at:</b></p>
+      <label class="check pb-all">
+        <input type="checkbox" id="pbAll">
+        <span><b>All branches</b> <span class="pb-count" id="pbCount"></span></span>
+      </label>
+      <input type="search" class="inp pb-search" id="pbSearch" placeholder="Search branches…"
+             aria-label="Search branches" autocomplete="off">
+      <div class="pb-rows" id="pbRows">
+        {% for b in branch_list %}
+        <label class="check pb-row" data-name="{{ b.name|lower }}">
+          <input type="checkbox" name="on_sale_branch" value="{{ b.id }}" form="{{ form_id }}"
+                 {% if picked_ids is None or b.id|stringformat:"s" in picked_ids %}checked{% endif %}>
+          <span class="pb-name">{{ b.name }}</span>
+          {% if not b.active %}<span class="tag pb-tag">closed</span>{% endif %}
+          {% if b.is_test %}<span class="tag pb-tag">test</span>{% endif %}
+          <span class="pb-off">under Removed</span>
+        </label>
+        {% endfor %}
+        <div class="pb-none" id="pbNone" hidden>No branch matches.</div>
+      </div>
+      <p class="pb-note">Unticked branches still get it, but under <b>Removed</b>, off their tills
+        until each branch restores it. A ticked branch that already has a removed product with
+        this name gets it restored. A branch already selling it keeps its own price and stock.</p>
+    {% else %}
+      <p>Product names are the same at every branch. Saving renames it at all
+        {{ n }} other branch{{ n|pluralize:"es" }} too, including where it is under Removed:</p>
+      <ul class="pb-list" id="pbRenames"></ul>
+      <p class="pb-note">Only the name changes there. Each branch keeps its own price, cost and stock.</p>
+    {% endif %}
+  </div>
+  <div class="pb-dlg-f">
+    <button type="button" class="btn" data-dlg-close>Cancel</button>
+    <button type="button" class="btn btn-blue" id="pbGo">
+      <svg><use href="#i-check"/></svg> {% if kind == "new" %}Create{% else %}Rename everywhere{% endif %}</button>
+  </div>
+</dialog>
+<style>
+  dialog.pb-dlg {
+    border: 0; border-radius: 14px; padding: 0; width: min(560px, calc(100vw - 32px));
+    box-shadow: 0 24px 60px rgba(16, 42, 99, .25); background: var(--card); color: var(--txt);
+  }
+  dialog.pb-dlg::backdrop { background: rgba(17, 24, 39, .45); }
+  .pb-dlg-h { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+  .pb-dlg-h b { font-size: 16px; flex: 1; }
+  .pb-dlg-b { padding: 6px 20px; font-size: 13.5px; line-height: 1.55; }
+  .pb-dlg-b p { margin: 10px 0; }
+  .pb-sub { margin-bottom: 4px !important; }
+  .pb-all { margin: 4px 0 8px; }
+  .pb-count { color: var(--mut); font-weight: 400; font-size: 12.5px; margin-left: 4px; }
+  .pb-search { width: 100%; height: 36px; margin-bottom: 6px; }
+  .pb-rows { max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; padding: 4px 0; }
+  .pb-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; margin: 0; }
+  .pb-row:hover { background: var(--sunk); }
+  .pb-name { flex: 1; min-width: 0; }
+  .pb-tag { font-size: 11px; }
+  .pb-off { color: var(--mut2); font-size: 12px; display: none; }
+  .pb-row input:not(:checked) ~ .pb-off { display: inline; }
+  .pb-none { padding: 10px 12px; color: var(--mut2); font-size: 13px; }
+  .pb-note { color: var(--mut); font-size: 12.5px; }
+  .pb-list { margin: 6px 0; padding-left: 18px; }
+  .pb-dlg-f { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--line); }
+</style>
+<script>
+(function () {
+  var dlg = document.getElementById("pbDlg");
+  if (!dlg || !dlg.showModal) return;
+  var form = document.getElementById(dlg.dataset.form);
+  if (!form) return;
+  var kind = dlg.dataset.kind;
+  var confirmed = false;
+
+  function clean(v) { return (v || "").replace(/\s+/g, " ").trim(); }
+  function renames() {
+    var out = [];
+    document.querySelectorAll('[data-saved-name][form="' + form.id + '"], #' + form.id + " [data-saved-name]")
+      .forEach(function (inp) {
+        var was = inp.dataset.savedName, now = clean(inp.value);
+        if (now && now !== was) out.push([was, now]);
+      });
+    return out;
+  }
+
+  // ── "new": the branch list ────────────────────────────────────────────
+  var all = document.getElementById("pbAll");
+  var search = document.getElementById("pbSearch");
+  var rows = Array.prototype.slice.call(dlg.querySelectorAll(".pb-row"));
+  var boxes = rows.map(function (r) { return r.querySelector("input"); });
+
+  function refresh() {
+    if (!all) return;
+    var on = boxes.filter(function (b) { return b.checked; }).length;
+    all.checked = on === boxes.length;
+    all.indeterminate = on > 0 && on < boxes.length;
+    document.getElementById("pbCount").textContent = "(" + on + " of " + boxes.length + ")";
+  }
+  if (all) {
+    all.addEventListener("change", function () {
+      boxes.forEach(function (b) { b.checked = all.checked; });
+      refresh();
+    });
+    boxes.forEach(function (b) { b.addEventListener("change", refresh); });
+    search.addEventListener("input", function () {
+      var q = search.value.trim().toLowerCase(), shown = 0;
+      rows.forEach(function (r) {
+        var hit = !q || r.dataset.name.indexOf(q) !== -1;
+        r.hidden = !hit;
+        if (hit) shown++;
+      });
+      document.getElementById("pbNone").hidden = shown > 0;
+    });
+    // Enter in the search box must not submit the form behind the dialog.
+    search.addEventListener("keydown", function (e) { if (e.key === "Enter") e.preventDefault(); });
+    refresh();
+  }
+
+  form.addEventListener("submit", function (e) {
+    if (confirmed) return;
+    if (kind === "edit") {
+      var list = renames();
+      if (!list.length) return;
+      var ul = document.getElementById("pbRenames");
+      ul.textContent = "";
+      list.forEach(function (r) {
+        var li = document.createElement("li");
+        li.textContent = "“" + r[0] + "” → “" + r[1] + "”";
+        ul.appendChild(li);
+      });
+    }
+    e.preventDefault();
+    dlg.showModal();
+  });
+
+  dlg.querySelectorAll("[data-dlg-close]").forEach(function (b) {
+    b.addEventListener("click", function () { dlg.close(); });
+  });
+  document.getElementById("pbGo").addEventListener("click", function () {
+    confirmed = true;
+    dlg.close();
+    form.submit();
+  });
+})();
+</script>
+{% endif %}
+{% endwith %}

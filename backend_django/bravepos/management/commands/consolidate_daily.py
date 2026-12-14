@@ -61,6 +61,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Prefetch, Q
 from django.utils import timezone as djtz
 
+from bravepos import cs_peak
 from bravepos.models import Branch, ConsolidatedReceipt, Order, OrderItem
 from bravepos.peak import (
     CONSOLIDATION_CONTACT_ID_ENV,
@@ -70,6 +71,7 @@ from bravepos.peak import (
     create_consolidation_contact,
     issue_consolidated_receipt,
     poll_consolidated_receipt,
+    retail_payment_account,
     retire_consolidated_receipt,
 )
 
@@ -326,11 +328,11 @@ class Command(BaseCommand):
         return found
 
     # ── consolidation ────────────────────────────────────────────────────
-    def _consolidate(self, day: date_cls, branches: list[Branch] | None) -> dict:
+    def _orders(self, branches: list[Branch] | None, **when):
         orders = (
             Order.objects
-            .filter(created_at__date=day)
-            .select_related("branch")
+            .filter(**when)
+            .select_related("branch", "cs_order")
             .prefetch_related(Prefetch("items", queryset=OrderItem.objects.all()))
             .order_by("created_at")
         )
@@ -344,40 +346,103 @@ class Command(BaseCommand):
                 .exclude(branch__name__in=EXCLUDED_BRANCH_NAMES)
                 .exclude(branch__is_test=True)
             )
+        return orders
 
+    def _consolidate(self, day: date_cls, branches: list[Branch] | None) -> dict:
+        """One payload per branch-day — per branch, day and *channel* for the
+        CS branch (see bravepos.cs_peak).  On a month's last day the CS
+        branch's monthly HR receipt is added."""
         # One pass over the day, cancelled and already-invoiced bills
         # included, so the report can say what it left out instead of
         # quietly reporting a smaller number than the till did.
-        buckets: dict[str, dict] = {}
-        for order in orders:
-            bucket = buckets.setdefault(
-                str(order.branch_id or ""), self._new_bucket(order.branch),
-            )
-
+        buckets: dict[tuple, dict] = {}
+        not_filed: dict[tuple, dict] = {}
+        for order in self._orders(branches, created_at__date=day):
+            cs = cs_peak._cs_order(order)
+            if cs is None and order.source != "cs":
+                self._take_retail(buckets, order)
+                continue
+            # A CS sale.  A voided one is no longer linked to its CS order
+            # (an edit links the corrected sale instead), so it is counted
+            # before the CS order is needed.
             if order.status == "cancel":
-                bucket["cancelled_count"] += 1
-                bucket["cancelled_total"] += order.total or ZERO
+                self._note(not_filed, order, "cancelled")
                 continue
             if order.peak_queue_id:
-                bucket["own_receipt_count"] += 1
-                bucket["own_receipt_total"] += order.total or ZERO
+                self._note(not_filed, order, "has its own Peak receipt")
                 continue
+            if cs is None:
+                # Rung at the CS branch without a CS order: file it like a till.
+                self._take_retail(buckets, order)
+                continue
+            channel = cs_peak.channel_for(cs)
+            if channel is None:
+                self._note(not_filed, order, "not filed (No Receipt / Advance Corporate)")
+                continue
+            if channel == cs_peak.INTERNAL_MONTHLY:
+                # Filed on the month's last day (below), not today.
+                self._note(not_filed, order, "on this month's HR receipt")
+                continue
+            self._take_cs(buckets, order, cs, channel)
 
-            self._add_order(bucket, order)
+        if day == cs_peak.month_end(day):
+            start, end = cs_peak.month_window(day)
+            for order in self._orders(branches, created_at__gte=start, created_at__lt=end,
+                                      source="cs", cs_order__source="hr"):
+                cs = order.cs_order
+                if order.status == "cancel" or order.peak_queue_id:
+                    continue
+                if cs_peak.channel_for(cs) == cs_peak.INTERNAL_MONTHLY:
+                    self._take_cs(buckets, order, cs, cs_peak.INTERNAL_MONTHLY)
 
         day_payload = {
             "date": day.isoformat(),
             "branches": [
                 self._branch_payload(b)
-                for b in sorted(buckets.values(), key=lambda b: b["branch_name"])
+                for b in sorted(buckets.values(), key=lambda b: (b["branch_name"], b["channel"]))
+            ],
+            "not_filed": [
+                {"branch_name": n["branch_name"], "reason": n["reason"], "count": n["count"],
+                 "total": _f(n["total"])}
+                for n in sorted(not_filed.values(), key=lambda n: (n["branch_name"], n["reason"]))
             ],
         }
         return day_payload
 
-    def _new_bucket(self, branch: Branch | None) -> dict:
+    def _take_retail(self, buckets: dict, order: Order) -> None:
+        bucket = buckets.setdefault(
+            (str(order.branch_id or ""), ""), self._new_bucket(order.branch),
+        )
+        if order.status == "cancel":
+            bucket["cancelled_count"] += 1
+            bucket["cancelled_total"] += order.total or ZERO
+            return
+        if order.peak_queue_id:
+            bucket["own_receipt_count"] += 1
+            bucket["own_receipt_total"] += order.total or ZERO
+            return
+        self._add_order(bucket, order)
+
+    def _take_cs(self, buckets: dict, order: Order, cs, channel: str) -> None:
+        bucket = buckets.setdefault(
+            (str(order.branch_id), channel), self._new_bucket(order.branch, channel),
+        )
+        self._add_order(bucket, order, cs=cs, channel=channel)
+
+    @staticmethod
+    def _note(not_filed: dict, order: Order, reason: str) -> None:
+        name = order.branch.name if order.branch else "(no branch)"
+        n = not_filed.setdefault((name, reason), {"branch_name": name, "reason": reason,
+                                                  "count": 0, "total": ZERO})
+        n["count"] += 1
+        n["total"] += order.total or ZERO
+
+    def _new_bucket(self, branch: Branch | None, channel: str = "") -> dict:
         return {
             "branch": branch,
             "branch_name": (branch.name if branch else "(no branch)"),
+            "channel": channel,
+            "peak_payments": {},
             "items": {},
             "payments": {},
             "order_numbers": [],
@@ -394,37 +459,54 @@ class Command(BaseCommand):
             "own_receipt_total": ZERO,
         }
 
-    def _add_order(self, bucket: dict, order: Order) -> None:
+    def _add_order(self, bucket: dict, order: Order, cs=None, channel: str = "") -> None:
+        """Add one bill.  A CS bill (``cs`` given) is filed at what
+        ``cs_peak`` says — the whole of it, or 60% for an internal order — to
+        its channel's revenue account and its payment account."""
+        rate = cs is not None and cs_peak.is_internal(channel)
+        filed = cs_peak.filed_amount(order, channel) if cs is not None else (order.total or ZERO)
         bucket["order_numbers"].append(order.order_number)
         bucket["order_ids"].append(str(order.id))
-        bucket["discount_total"] += order.discount_amount or ZERO
+        share = cs_peak.INTERNAL_RATE if rate else Decimal("1")
+        bucket["discount_total"] += (order.discount_amount or ZERO) * share
         bucket["vat_amount"] += order.vat_amount or ZERO
         bucket["processing_fee"] += order.processing_fee or ZERO
         bucket["processing_fee_vat"] += order.processing_fee_vat or ZERO
-        bucket["grand_total"] += order.total or ZERO
+        bucket["grand_total"] += filed
 
         method = order.payment_method or "cash"
         pay = bucket["payments"].setdefault(method, {"count": 0, "amount": ZERO})
         pay["count"] += 1
-        pay["amount"] += order.total or ZERO
+        pay["amount"] += filed
+        account = None
+        if cs is not None:
+            to = cs_peak.payment_account(cs, channel)
+            account = cs_peak.revenue_account(cs)
+        else:
+            to = retail_payment_account(bucket["branch"], method)
+        bucket["peak_payments"][to] = bucket["peak_payments"].get(to, ZERO) + filed
 
         for item in order.items.all():
             qty = Decimal(item.qty or 0)
             price = item.price or ZERO
             if qty <= 0:
                 continue
+            name = item.name
+            if cs is not None:
+                name, price = cs_peak.line_for_peak(item, channel)
 
             # Product id when we still have one, otherwise the snapshot name:
             # an item whose product was deleted (product FK is SET_NULL) must
             # still consolidate under its own line rather than vanish.
-            ident = str(item.product_id) if item.product_id else f"name:{item.name}"
-            key = (ident, price)
+            ident = str(item.product_id) if item.product_id else f"name:{name}"
+            key = (ident, price, account)
             row = bucket["items"].setdefault(key, {
                 "product_id": str(item.product_id) if item.product_id else None,
                 "sku": (item.product.sku if item.product_id and item.product else ""),
-                "name": item.name,
+                "name": name,
                 "category": item.category_name,
                 "unit_price": price,
+                "account_code": account,
                 "qty": ZERO,
                 "discount": ZERO,
             })
@@ -445,6 +527,7 @@ class Command(BaseCommand):
                 "gross": _f(row["qty"] * row["unit_price"]),
                 "discount": _f(row["discount"]),
                 "net": _f(row["qty"] * row["unit_price"] - row["discount"]),
+                "account_code": row["account_code"],
             }
             for row in bucket["items"].values()
         ]
@@ -459,11 +542,24 @@ class Command(BaseCommand):
         variance = bucket["grand_total"] - (
             goods_total + bucket["processing_fee"] + bucket["processing_fee_vat"]
         )
+        if cs_peak.is_internal(bucket["channel"]):
+            # Filed at 60% with the delivery fee whole: not comparable.
+            variance = ZERO
 
         numbers = bucket["order_numbers"]
+        channel = bucket["channel"]
         return {
             "branch_id": str(branch.id) if branch else None,
             "branch_name": bucket["branch_name"],
+            "channel": channel,
+            "channel_label": cs_peak.channel_label(channel) if channel else "",
+            # Where each part of the money is filed: Beam to the Beam
+            # receivable, the rest to the branch's account (and for the CS
+            # branch, the accounts in bravepos.cs_peak).
+            "peak_payments": [
+                {"account": a, "amount": _f(v)}
+                for a, v in sorted(bucket["peak_payments"].items())
+            ],
             "branch_code": (branch.code if branch else ""),
             # Carried through for the eventual Peak step: a branch left on the
             # default "BSV003" is sent as a payment-method code, a branch with
@@ -518,7 +614,7 @@ class Command(BaseCommand):
         self.stdout.write(self.style.MIGRATE_HEADING(f"issuing {day}"))
 
         for bp in day_payload["branches"]:
-            label = bp["branch_name"]
+            label = self._label(bp)
             if not bp["branch_id"]:
                 # Nothing to bill against: no branch means no Peak account
                 # code and no identity for the receipt's remark.
@@ -559,6 +655,12 @@ class Command(BaseCommand):
                 continue
 
             self._report_issued(label, cr, action, bp)
+
+    @staticmethod
+    def _label(bp: dict) -> str:
+        if bp.get("channel"):
+            return f"{bp['branch_name']} · {bp['channel_label']}"
+        return bp["branch_name"]
 
     def _report_issued(self, label: str, cr, action: str, bp: dict) -> None:
         """Say plainly whether the branch-day ended up filed.
@@ -618,7 +720,7 @@ class Command(BaseCommand):
             f"confirming {len(pending)} unconfirmed receipt(s)"
         ))
         for cr in pending:
-            label = f"{cr.date} {cr.branch.name}"
+            label = f"{cr.date} {cr.branch.name}{' · ' + cr.channel if cr.channel else ''}"
             try:
                 code = poll_consolidated_receipt(cr, attempts=1)
             except Exception as e:
@@ -670,7 +772,7 @@ class Command(BaseCommand):
 
         for cr in stale:
             branch = cr.branch
-            label = f"{cr.date} {branch.name}"
+            label = f"{cr.date} {branch.name}{' · ' + cr.channel if cr.channel else ''}"
 
             if _never_billed(branch):
                 # These are never billed, so they should have no receipt to go
@@ -688,7 +790,7 @@ class Command(BaseCommand):
             day_payload = self._consolidate(cr.date, [branch])
             bp = next(
                 (b for b in day_payload["branches"]
-                 if b["branch_id"] == str(branch.id)),
+                 if b["branch_id"] == str(branch.id) and b["channel"] == cr.channel),
                 None,
             )
 
@@ -739,13 +841,13 @@ class Command(BaseCommand):
         )
         for day in payload["days"]:
             self.stdout.write(self.style.MIGRATE_HEADING(day["date"]))
-            if not day["branches"]:
+            if not day["branches"] and not day.get("not_filed"):
                 self.stdout.write("  no orders")
                 continue
 
             for b in day["branches"]:
                 self.stdout.write(
-                    f"  {b['branch_name']} ({b['order_count']} bills "
+                    f"  {self._label(b)} ({b['order_count']} bills "
                     f"{b['first_order_number']}–{b['last_order_number']}) "
                     f"→ {b['grand_total']:,.2f} THB"
                 )
@@ -776,3 +878,11 @@ class Command(BaseCommand):
                         f"    variance {b['variance']:,.2f} — order totals "
                         f"disagree with their line items"
                     ))
+                if b["peak_payments"]:
+                    self.stdout.write("    paid to: " + "  ".join(
+                        f"{p['account']} {p['amount']:,.2f}" for p in b["peak_payments"]))
+            for n in day.get("not_filed", []):
+                self.stdout.write(
+                    f"  {n['branch_name']}: {n['count']} bill(s) {n['reason']} "
+                    f"({n['total']:,.2f})"
+                )

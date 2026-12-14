@@ -105,23 +105,23 @@ class BranchPosIdBackofficeTests(TestCase):
     def test_pasting_another_branchs_pos_id_does_not_save(self):
         response = self.client.post(
             reverse("backoffice:branch_detail", args=[self.emq.id]),
-            self._form(pos_id="E020140003A1363", phone="021234567"),
+            self._form(pos_id="E020140003A1363", address="9 Survives Road"),
         )
         self.assertEqual(response.status_code, 200, "a clash must not redirect")
         self.assertContains(response, "already belongs to Pos ID Bio")
         self.emq.refresh_from_db()
         self.assertEqual(self.emq.pos_id, "")
         # The rest of the edit survives the rejection, so the fix is one field.
-        self.assertContains(response, "021234567")
+        self.assertContains(response, "9 Survives Road")
 
     def test_its_own_pos_id_still_saves(self):
         self.client.post(
             reverse("backoffice:branch_detail", args=[self.bio.id]),
             self._form(name="Pos ID Bio", code="", pos_id="E020140003A1363",
-                       phone="0644184887"),
+                       address="1 Bio Road"),
         )
         self.bio.refresh_from_db()
-        self.assertEqual(self.bio.phone, "0644184887")
+        self.assertEqual(self.bio.address, "1 Bio Road")
         self.assertEqual(self.bio.pos_id, "E020140003A1363")
 
     def test_a_free_pos_id_saves(self):

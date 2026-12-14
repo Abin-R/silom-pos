@@ -28,7 +28,7 @@ from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
-from bravepos import crm, loyalty
+from bravepos import crm, crm_branch_sync, loyalty
 from bravepos.crm import CrmError
 from bravepos.models import Branch, Settings, Staff
 
@@ -201,6 +201,20 @@ class BranchSaveSyncsCrmTests(TestCase):
         b = Branch.objects.get(name="Siam Paragon")
         self.assertEqual(b.crm_branch_id, 17)
         self.assertFalse(loyalty.enabled_for(b))
+
+
+class TestsCannotReachTheLiveCrmTests(SimpleTestCase):
+    """settings_test cuts the CRM off, whatever key the environment carries."""
+
+    def test_no_key_and_an_address_that_never_resolves(self):
+        self.assertFalse(crm.is_configured())
+        self.assertEqual(crm._base_url(), "http://crm.invalid/api")
+
+    def test_a_new_branch_is_not_sent_anywhere(self):
+        with mock.patch("httpx.request") as req:
+            self.assertEqual(crm_branch_sync.after_save(
+                Branch(name="Brand New"), created=True), "")
+        req.assert_not_called()
 
 
 class CrmBranchClientTests(SimpleTestCase):

@@ -7,6 +7,12 @@
 
   The price column starts at the product's cost, like the till's form.
 
+  Buying units (test branches, bravepos.stock_units): a product with any gets
+  a unit picker beside its quantity — its own unit, or e.g. "KG (×4)".  The
+  quantity and price are then per KG, whole KG only, and the server takes
+  qty × 4 off stock.  Every row posts a ``unit`` ("" = own unit) so the lists
+  stay parallel.
+
   Images: optional photos (damage, a signed note). The page shrinks each one
   in the browser before upload — phone originals would trip nginx's 10 MB
   request cap — and the server re-encodes whatever arrives. Only the saved
@@ -26,6 +32,8 @@
 {% block extra_head %}
 <style>
   .ck-qty { width: 100px; height: 36px; text-align: right; font-family: var(--mono); }
+  .ck-unit { height: 36px; margin-right: 6px; }
+  .ck-conv { display: block; font-size: 12px; color: var(--mut); margin-top: 3px; }
   .ck-empty { padding: 48px 20px; text-align: center; color: var(--mut2); font-size: 15px; }
   .so-manage { font-size: 12.5px; font-weight: 600; margin-top: 6px; display: inline-flex; gap: 5px;
                align-items: center; color: var(--blue); text-decoration: none; }
@@ -121,7 +129,7 @@
       <thead>
         <tr>
           <th style="width:44px">#</th><th class="ck-hide-sm">Barcode</th><th>Product</th>
-          <th class="r ck-hide-sm">On hand</th><th class="r" style="width:120px">Quantity</th>
+          <th class="r ck-hide-sm">On hand</th><th class="r" style="min-width:120px">Quantity</th>
           <th class="r" style="width:120px">Price</th><th class="r ck-hide-sm">Total</th><th style="width:48px"></th>
         </tr>
       </thead>
@@ -166,6 +174,7 @@
 {% endblock %}
 
 {% block extra_scripts %}
+{% include "backoffice/_buy_units_js.html" %}
 <script>
 (function () {
   var form = document.getElementById("ckForm");
@@ -211,6 +220,8 @@
     trs.forEach(function (tr, i) {
       tr.querySelector(".ck-n").textContent = i + 1;
       var q = parseFloat(tr.querySelector("[name=qty]").value) || 0;
+      var conv = tr.querySelector(".ck-conv");
+      if (conv) conv.textContent = BoBuyUnits.conv(byId[tr.dataset.pid], q, factorOf(tr));
       var pr = parseFloat(tr.querySelector("[name=price]").value) || 0;
       tr.querySelector(".ck-line").textContent = "฿" + money.format(q * pr);
       sum += q * pr;
@@ -220,7 +231,13 @@
     foot.hidden = trs.length === 0;
   }
 
-  function addRow(p, qty, price) {
+  // The chosen buying unit's factor on a row, or 0 for the product's own unit.
+  function factorOf(tr) {
+    var sel = tr.querySelector("select[name=unit]");
+    return sel ? BoBuyUnits.factor(byId[tr.dataset.pid], sel.value) : 0;
+  }
+
+  function addRow(p, qty, price, unit) {
     var tr = el("tr", { "data-pid": p.id });
     tr.appendChild(el("td", { "class": "money ck-n", style: "color:var(--mut)" }));
     tr.appendChild(el("td", { "class": "money ck-hide-sm", style: "color:var(--mut)" }, p.barcode || "—"));
@@ -236,8 +253,10 @@
     tr.appendChild(el("td", { "class": "r money ck-hide-sm" }, String(p.stock)));
     var q = el("td", { "class": "r" });
     q.appendChild(el("input", { type: "hidden", name: "product_id", value: p.id }));
+    q.appendChild(BoBuyUnits.picker(p, unit));
     q.appendChild(el("input", { "class": "inp ck-qty", type: "number", name: "qty", min: "1", step: "1",
                                 required: "", value: qty || "1", "aria-label": "Quantity of " + p.name }));
+    if (BoBuyUnits.has(p)) q.appendChild(el("span", { "class": "ck-conv" }));
     tr.appendChild(q);
     var pr = el("td", { "class": "r" });
     pr.appendChild(el("input", { "class": "inp ck-qty", type: "number", name: "price", min: "0", step: "any",
@@ -259,6 +278,20 @@
     recalc();
   });
   rows.addEventListener("input", recalc);
+  // Switching a line between its own unit and a buying unit: the price typed
+  // is per the unit shown, so it follows (฿50 a Piece ↔ ฿200 a KG).
+  rows.addEventListener("change", function (e) {
+    var sel = e.target.closest("select[name=unit]");
+    if (!sel) return;
+    var tr = sel.closest("tr");
+    var p = byId[tr.dataset.pid];
+    function f(id) { return BoBuyUnits.factor(p, id) || 1; }
+    var pr = tr.querySelector("[name=price]");
+    var v = parseFloat(pr.value);
+    if (!isNaN(v)) pr.value = Math.round(v / f(sel.dataset.prev || "") * f(sel.value) * 100) / 100;
+    sel.dataset.prev = sel.value;
+    recalc();
+  });
 
   function shown() {
     var q = search.value.trim().toLowerCase();
@@ -448,7 +481,7 @@
     });
   });
 
-  posted.forEach(function (l) { if (byId[l.id]) addRow(byId[l.id], l.qty, l.price); });
+  posted.forEach(function (l) { if (byId[l.id]) addRow(byId[l.id], l.qty, l.price, l.unit); });
   recalc();
 })();
 </script>

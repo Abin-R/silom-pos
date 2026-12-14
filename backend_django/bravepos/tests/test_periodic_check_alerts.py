@@ -95,6 +95,19 @@ class DeadlineTests(TestCase):
         self.assertFalse(PeriodicCheckWatch.objects.filter(branch__name="test branch (TH)").exists())
 
 
+class CsBranchTests(TestCase):
+    """The CS team branch takes orders but keeps no shelf: stock checks do not
+    apply to it (owner, 2026-12-09)."""
+
+    def test_a_cs_branch_is_not_watched(self):
+        shop = branch("Siam Paragon", "BKK")
+        cs = branch("BIO HOUSE CS Team", "BKK", is_cs=True)
+        # Both watched since long ago and never checked: only the shop is late.
+        for b in (shop, cs):
+            PeriodicCheckWatch.objects.create(branch=b, since=date(2026, 1, 1))
+        self.assertEqual(late_names(TODAY + timedelta(days=400)), [shop.name])
+
+
 class NoSalesTests(TestCase):
     """A shop that took no order since its clock started is not reported."""
 

@@ -201,20 +201,93 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
   // (gross item subtotal − net total) if the caller forgot to pass
   // discount_amount.  This keeps old call sites working.
   const itemsGross = order.items.reduce(
-    (sum, it) => sum + (Number(it.price) || 0) * (Number(it.qty) || 0),
+    (sum, it) => (it.free ? sum : sum + (Number(it.price) || 0) * (Number(it.qty) || 0)),
     0,
   );
   const grossSubtotal = Number(order.subtotal) || itemsGross;
   const discountAmount =
     Number(order.discount_amount) || Math.max(0, grossSubtotal - grandTotal);
   const hasDiscount = discountAmount > 0;
-  // Add-ons are extras on an item, not items.
+  // Add-ons are extras on an item, not items; free items weren't bought, so
+  // "จำนวน N ชิ้น" counts what the customer paid for.
   const itemCount = order.items.reduce(
-    (sum, it) => sum + (it.addon ? 0 : Number(it.qty) || 0),
+    (sum, it) => sum + (it.addon || it.free ? 0 : Number(it.qty) || 0),
     0,
   );
   const paid = Number(order.paid_amount ?? order.total) || 0;
   const change = Number(order.change) || 0;
+
+  // ─── CS kitchen slip ─────────────────────────────────────────────────
+  // A customer-service order, printed 48 h before it goes out: when, the
+  // reference, what to make (add-ons indented under their product), the
+  // notes, then where it goes.  A REPRINT replaces the earlier slip; a
+  // CANCELLED one tells the kitchen to stop.  No logo, prices or payment.
+  const cs = order.doc_type === "cs_slip" ? order.cs_slip : undefined;
+  // Shopster's slip, kept as the kitchen knows it (owner, 2026-12-08): the
+  // server sends the lines and they are printed as they are, one font, left
+  // aligned, like the old POS app's printOriginalText.
+  if (cs && cs.lines && cs.lines.length) {
+    return (
+      <View
+        ref={ref}
+        collapsable={false}
+        style={[s.root, typeof rightPad === "number" ? { paddingRight: rightPad } : null]}
+      >
+        {cs.lines.map((text, i) => (
+          <Text key={i} style={s.packerText} textBreakStrategy="simple">{text === "" ? " " : text}</Text>
+        ))}
+      </View>
+    );
+  }
+  if (cs) {
+    const banner = cs.kind === "cancelled" ? "ยกเลิก / CANCELLED"
+      : cs.kind === "reprint" ? "พิมพ์ใหม่ / REPRINT — replaces earlier slip" : "";
+    return (
+      <View
+        ref={ref}
+        collapsable={false}
+        style={[s.root, typeof rightPad === "number" ? { paddingRight: rightPad } : null]}
+      >
+        {!!banner && <Text style={s.voidMark}>{banner}</Text>}
+        <Text style={s.orderType}>{cs.is_delivery ? "ส่ง / DELIVERY" : "รับเอง / PICKUP"}</Text>
+        <Text style={s.queue} numberOfLines={1}>{cs.reference}</Text>
+        <Text style={[s.packerText, s.bold, { textAlign: "center" }]}>{cs.when}</Text>
+        <Dash />
+
+        {cs.items.map((it, i) => (
+          <View key={i} style={s.packerRow}>
+            <Text style={[s.packerText, s.itemName]} textBreakStrategy="simple">{it.addon ? `   + ${it.name}` : it.name}</Text>
+            <Text style={[s.packerText, s.packerQty]} numberOfLines={1}>{it.qty}</Text>
+          </View>
+        ))}
+
+        {!!cs.customer_note && (
+          <>
+            <Dash />
+            <Text style={[s.packerText, s.bold]}>Note: {cs.customer_note}</Text>
+          </>
+        )}
+        {!!cs.internal_note && <Text style={s.line}>Internal: {cs.internal_note}</Text>}
+
+        <Dash />
+        {cs.is_delivery ? (
+          <>
+            <Text style={s.line}>{cs.address}</Text>
+            {!!cs.address_info && <Text style={s.line}>{cs.address_info}</Text>}
+            {!!cs.recipient && <Text style={s.line}>To: {cs.recipient}</Text>}
+            {!!cs.driver && <Text style={s.line}>Driver: {cs.driver}</Text>}
+          </>
+        ) : (
+          <Text style={s.line}>Pickup at: {cs.pickup_branch}</Text>
+        )}
+        <Text style={s.line}>Customer: {cs.customer}</Text>
+        <Text style={s.line}>
+          {cs.source}{cs.tags.length ? ` · ${cs.tags.join(", ")}` : ""}
+        </Text>
+        <Text style={s.line}>Printed: {order.created_at_local ?? ""}</Text>
+      </View>
+    );
+  }
 
   // ─── Packer slip ──────────────────────────────────────────────────────
   // What whoever packs the bag needs and nothing else: order type, queue
@@ -345,7 +418,9 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
         return (
           <View key={i} style={s.row}>
             <Text style={[s.line, s.itemName]}>{slipLineText(it)}</Text>
-            <Text style={[s.line, s.amount]} numberOfLines={1}>{thb(lineTotal)}</Text>
+            <Text style={[s.line, s.amount]} numberOfLines={1}>
+              {it.free ? lbl("ฟรี", "Free") : thb(lineTotal)}
+            </Text>
           </View>
         );
       })}

@@ -132,6 +132,9 @@ MIDDLEWARE = [
     # both directions and without dropping a POST body — the job APPEND_SLASH
     # below only half does. See bravepos_api/middleware.py.
     'bravepos_api.middleware.SlashTolerantMiddleware',
+    # A tablet signed in to the CS team branch (Branch.is_cs) may read and
+    # print but not change anything. See bravepos_api/middleware.py.
+    'bravepos_api.middleware.CsTillReadOnlyMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     # Custom Staff-aware auth middleware. Django's default
     # AuthenticationMiddleware hydrates request.user by int-coercing the
@@ -327,3 +330,42 @@ LOGGING = {
         },
     },
 }
+
+# ── Customer-service orders (bravepos/cs_orders.py) ──────────────────────────
+# Lalamove quotes for CS deliveries: secrets in env, the dispatch point (BIO
+# HOUSE) here.  Quotes are refused with a clear message when the keys are unset.
+LALAMOVE_API_KEY = os.environ.get('LALAMOVE_API_KEY', '')
+LALAMOVE_API_SECRET = os.environ.get('LALAMOVE_API_SECRET', '')
+LALAMOVE_BASE_URL = os.environ.get('LALAMOVE_BASE_URL', 'https://rest.lalamove.com')
+CS_DISPATCH_LAT = '13.7372332'
+CS_DISPATCH_LNG = '100.5713647'
+CS_DISPATCH_ADDRESS = 'Biohouse, 55 ซ. สุขุมวิท 39 แขวงคลองตันเหนือ เขตวัฒนา กรุงเทพมหานคร 10110'
+# Where a CS transfer is paid: the company PromptPay (QR in the summary) and
+# K-Bank account.  Not secrets — they are sent to every transfer customer.
+CS_PROMPTPAY_ID = '0105563083534'
+CS_BANK_NAME = 'K-Bank'
+CS_BANK_ACCOUNT_NAME = 'Brave Brand Co. Ltd.'
+CS_BANK_ACCOUNT_NUMBER = '070-8-50990-6'
+# The browser key for the take-order page's address search and map pin.
+GOOGLE_MAPS_BROWSER_KEY = os.environ.get('GOOGLE_MAPS_BROWSER_KEY', '')
+
+# The logistics sheet (bravepos.logistics_sheet): a new tab of "Schedule
+# Delivery Man" from the Customer orders page, written as GOOGLE_SHEETS_USER
+# through the service account whose JSON key is GOOGLE_SERVICE_ACCOUNT_FILE.
+GOOGLE_SERVICE_ACCOUNT_FILE = os.environ.get('GOOGLE_SERVICE_ACCOUNT_FILE', '')
+GOOGLE_SHEETS_USER = os.environ.get('GOOGLE_SHEETS_USER', 'tech@therollingpinn.com')
+LOGISTICS_SHEET_ID = os.environ.get('LOGISTICS_SHEET_ID', '1g2WRKc8v1uGkLSfFisZzfHJpTejon_GIc7rCef_-xGE')
+
+# Creating products on Grab and TikTok Shop from the product form
+# (bravepos.channels).  Grab goes through its merchant portal with the session
+# shopify_django_app keeps fresh in ``home_grabtoken`` (shared DB), so it needs
+# nothing here.  TikTok Shop's app credentials are the ones instamator and
+# shopify_django_app already use.  Grab requires an English and a Chinese name
+# on every item; the Chinese is machine-translated with this key (instamator
+# did the same) and falls back to the English text when it is unset.
+TIKTOKSHOP_APP_KEY = os.environ.get('TIKTOKSHOP_APP_KEY', '')
+TIKTOKSHOP_APP_SECRET = os.environ.get('TIKTOKSHOP_APP_SECRET', '')
+TIKTOKSHOP_SHOP_ID = os.environ.get('TIKTOKSHOP_SHOP_ID', '')
+TIKTOKSHOP_SHOP_CIPHER = os.environ.get('TIKTOKSHOP_SHOP_CIPHER', '')
+TIKTOKSHOP_REFRESH_TOKEN = os.environ.get('TIKTOKSHOP_REFRESH_TOKEN', '')
+GOOGLE_TRANSLATE_API_KEY = os.environ.get('GOOGLE_TRANSLATE_API_KEY', '')

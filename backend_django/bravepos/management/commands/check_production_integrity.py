@@ -10,10 +10,10 @@ from datetime import date
 from uuid import UUID
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Q
 from django.db.models.functions import Lower, Trim
 
 from bravepos.models import Product, ProductionRequestItem
+from bravepos.production import match_key
 
 
 CATALOGUE_LOOKUP_LIMIT = 10000
@@ -21,9 +21,20 @@ CATALOGUE_KEY_LIMIT = 10000
 CATALOGUE_KEY_CHUNK = 500
 
 
-def _current_product_key(barcode, name):
-    barcode = (barcode or "").strip()
-    return f"b:{barcode}" if barcode else f"n:{(name or '').strip().lower()}"
+def _current_product_key(name):
+    """A product's key: its name (see ``production.match_key``)."""
+    return match_key(name)
+
+
+def _saved_key(item):
+    """What a saved line's key means now.  A line saved before names became
+    the key holds ``b:<barcode>``; like ``production.item_key`` it is read as
+    its product's name, or the name it was saved with when the product is gone.
+    """
+    key = item["match_key"] or ""
+    if not key.startswith("b:"):
+        return key
+    return match_key(item["product__name"] if item["product_id"] else item["product_name"])
 
 
 class Command(BaseCommand):
@@ -51,7 +62,7 @@ class Command(BaseCommand):
         # production service helpers are resolved here.
         items = list(queryset.order_by("id").values(
             "id", "request_id", "product_id", "match_key", "requested_qty", "packed_qty",
-            "request__branch_id", "product__branch_id", "product__barcode", "product__name",
+            "request__branch_id", "product__branch_id", "product__name", "product_name",
         )[:limit + 1])
         truncated = len(items) > limit
         items = items[:limit]
@@ -68,6 +79,7 @@ class Command(BaseCommand):
         snapshot_keys = defaultdict(list)
         current_keys = {}
         for item in items:
+            item["match_key"] = _saved_key(item)
             if item["product_id"]:
                 by_request_product[(item["request_id"], item["product_id"])].append(item)
             by_request_key[(item["request_id"], item["match_key"])].append(item)
@@ -86,7 +98,7 @@ class Command(BaseCommand):
                     )
                 )
             if item["product_id"]:
-                current_key = _current_product_key(item["product__barcode"], item["product__name"])
+                current_key = _current_product_key(item["product__name"])
                 current_keys[item["id"]] = current_key
                 if current_key != item["match_key"]:
                     findings += 1
@@ -140,17 +152,14 @@ class Command(BaseCommand):
                 catalogue_truncated = True
                 break
             chunk = snapshot_key_list[start:start + CATALOGUE_KEY_CHUNK]
-            barcodes = [key[2:] for _branch, key in chunk if key.startswith("b:")]
             names = [key[2:] for _branch, key in chunk if key.startswith("n:")]
             candidates = Product.objects.filter(
                 active=True, branch_id__in={branch for branch, _key in chunk},
             ).annotate(
-                production_barcode=Trim("barcode"),
                 production_name=Lower(Trim("name")),
             ).filter(
-                Q(production_barcode__in=barcodes)
-                | Q(production_barcode="", production_name__in=names)
-            ).order_by("id").values("id", "branch_id", "barcode", "name")[:
+                production_name__in=names,
+            ).order_by("id").values("id", "branch_id", "name")[:
                 CATALOGUE_LOOKUP_LIMIT + 1 - len(catalogue)
             ]
             catalogue.extend(candidates)
@@ -170,7 +179,7 @@ class Command(BaseCommand):
             ))
         reported_replacements = set()
         for product in catalogue:
-            product_key = _current_product_key(product["barcode"], product["name"])
+            product_key = _current_product_key(product["name"])
             for saved in snapshot_keys[(product["branch_id"], product_key)]:
                 # The saved item is already linked to this exact product, so
                 # it is ordinary history, not a replacement collision.

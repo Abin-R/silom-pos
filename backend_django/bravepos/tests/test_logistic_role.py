@@ -1,4 +1,5 @@
-"""The "logistic" role: the Ninja delivery windows page in the backoffice, never a till.
+"""The "logistic" role: Ninja windows, Delivery dates and the CS Customer orders pages
+in the backoffice, never a till.
 
 Run:
     python manage.py test bravepos.tests.test_logistic_role \
@@ -49,7 +50,23 @@ class LogisticBackofficeTests(TestCase):
                      "report_daily_export"):
             with self.subTest(name=name):
                 response = self.client.get(reverse(f"backoffice:{name}"))
-                self.assertContains(response, "Ninja windows and Delivery dates only", status_code=403)
+                self.assertContains(response, "Logistics and Customer orders only", status_code=403)
+
+    def test_customer_orders_pages_open(self, _get):
+        for name in ("cs_orders", "cs_take_order", "cs_drivers", "cs_driver_new"):
+            with self.subTest(name=name):
+                self.assertEqual(self.client.get(reverse(f"backoffice:{name}")).status_code, 200)
+
+    def test_has_the_same_customer_orders_access_as_cs(self, _get):
+        from backoffice.middleware import (CS_URL_NAMES, CS_WRITE_URL_NAMES,
+                                           LOGISTIC_URL_NAMES, LOGISTIC_WRITE_URL_NAMES)
+        self.assertLessEqual(CS_URL_NAMES, LOGISTIC_URL_NAMES)
+        self.assertLessEqual(CS_WRITE_URL_NAMES, LOGISTIC_WRITE_URL_NAMES)
+
+    def test_rail_shows_customer_orders(self, _get):
+        response = self.client.get(reverse("backoffice:ninja_windows"))
+        for name in ("cs_take_order", "cs_orders", "cs_drivers"):
+            self.assertContains(response, reverse(f"backoffice:{name}") + '"')
 
     def test_writes_elsewhere_refused(self, _get):
         self.assertEqual(self.client.post(reverse("backoffice:product_new")).status_code, 403)

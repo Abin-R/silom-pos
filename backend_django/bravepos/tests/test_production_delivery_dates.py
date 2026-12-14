@@ -242,7 +242,7 @@ class DeliveryDatesPageTests(TestCase):
         response = self.client.get(reverse("backoffice:ninja_windows"))
         self.assertContains(response, reverse("backoffice:production_delivery_dates") + '"')
         self.assertContains(self.client.get(reverse("backoffice:production_request")),
-                            "Ninja windows and Delivery dates only", status_code=403)
+                            "Logistics and Customer orders only", status_code=403)
 
 
 class DeliveryDatesAccessTests(TestCase):

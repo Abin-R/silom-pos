@@ -18,14 +18,14 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { StatusBar } from "expo-status-bar";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
-import PhoneInput from "../components/PhoneInput";
 import Modal from "../components/Modal";
 import { redactProps } from "../lib/logrocket";
-import { phoneMatchKey } from "../lib/phone";
 import { usePrinter } from "../lib/printerHost";
 import { setBusy } from "../lib/otaAutoUpdate";
 import { holdLock } from "../lib/appLock";
 import { useSelfOrderPrinting } from "../lib/useSelfOrderPrinting";
+import { useCsSlipPrinting } from "../lib/useCsSlipPrinting";
+import { useReadOnly } from "../lib/readOnly";
 import { useSuggestions, type Suggestion } from "../lib/useSuggestions";
 import {
   addOnSlipLines, baseProductId, canAddIn, categoriesByProduct, cleanPicks, lineGross, lineKey,
@@ -40,11 +40,12 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Sentry from "@sentry/react-native";
 import qrcode from "qrcode-generator";
 import { C, MONO, R } from "../lib/theme";
-import { showAlert, confirmDialog, showToast } from "../lib/dialog";
+import { showAlert, showToast, isDialogOpen } from "../lib/dialog";
 import { Btn, Empty, Money, SearchField, Tag } from "../lib/ui";
 import { FALLBACK_CUSTOM_TYPES, customTypeNames, methodLabel } from "../lib/payments";
 import {
   useLoyalty,
+  freeItemCategoryId,
   meetsMinimum,
   rewardDiscount,
   rewardsBelowMinimum,
@@ -60,6 +61,7 @@ import {
   freeProductFor,
   isCombo,
   isFree,
+  isAuto,
   isFreeLine,
   freeQtyFor,
   picksFree,
@@ -138,6 +140,17 @@ type CartItem = {
   // Stored on the bill for audit (lib/discountRules): a promotion's free
   // item, and how the promotion applied to this line in words.
   is_free?: boolean;
+  // A free line the till put on by itself (a preset with "Apply
+  // automatically", e.g. dry ice): it uses no line's discount slot, and the
+  // cashier can neither change its quantity nor take it off.
+  auto?: boolean;
+  // On a line that qualifies for an automatic free item: the promotions the
+  // customer said no to (lib/discountRules — reconcile leaves their free
+  // line off), and the ones the till has already asked about, so adding the
+  // same product again follows the first answer. Till-only; dropped from
+  // the order POST.
+  auto_off?: string[];
+  auto_asked?: string[];
   discount_logic?: string;
   // On a line earning a category free item: the product the cashier picked.
   free_pick?: string;
@@ -153,6 +166,26 @@ type CartItem = {
 // The dropdown's last entry: a hand-typed ฿/% discount that needs a reason.
 // The label is what the backend keys the SeaTalk alert on.
 const DISCOUNT_OTHER = "other";
+
+/**
+ * A line's answers to automatic free items, updated: each preset id in
+ * `asked` now counts as asked, and is off exactly when it is in `off`. Ids
+ * not in `asked` keep their earlier answer. Empty lists are left off the line.
+ */
+function autoAnswers(
+  l: { auto_off?: string[]; auto_asked?: string[] },
+  asked: string[],
+  off: string[],
+): { auto_off?: string[]; auto_asked?: string[] } {
+  const askedNow = Array.from(new Set([...(l.auto_asked || []), ...asked]));
+  const offNow = Array.from(
+    new Set([...(l.auto_off || []).filter((id) => !asked.includes(id)), ...off.filter((id) => asked.includes(id))]),
+  );
+  return {
+    auto_asked: askedNow.length ? askedNow : undefined,
+    auto_off: offNow.length ? offNow : undefined,
+  };
+}
 const DISCOUNT_OTHER_LABEL = "Other";
 type DiscountChoice = {
   discount_type_id?: string;
@@ -216,6 +249,13 @@ export default function POS() {
   // Gated on the branch's self_order_enabled flag inside the hook — a branch
   // that doesn't use self-ordering never polls and never prints.
   const highVolumeBranch = useSelfOrderPrinting(printReceipt, activeBranchName, authLoaded, activeBranchId);
+  // The customer-service branch's tablet prints the kitchen slips for orders
+  // taken in the backoffice.  Gated on the branch's is_cs flag inside the hook.
+  useCsSlipPrinting(printReceipt, authLoaded, activeBranchId);
+  // That tablet is read-only (lib/readOnly.ts): no selling, so the screen
+  // below is a notice instead of the menu and cart.  The slip poller above
+  // keeps running regardless.
+  const readOnly = useReadOnly();
 
   useEffect(() => {
     (async () => {
@@ -319,6 +359,9 @@ export default function POS() {
   useEffect(() => {
     presetsRef.current = discountPresets;
   }, [discountPresets]);
+  // Whether the customer slip lists the bill's free items (at ฿0, "ฟรี").
+  // Off unless the discount feed says so, so other branches print as before.
+  const [freeOnSlip, setFreeOnSlip] = useState(false);
   // Every cart change goes through here so combinations and free items are
   // recomputed from what is actually in the cart (lib/discountRules).
   const commitCart = useCallback((fn: (c: CartItem[]) => CartItem[]) => {
@@ -458,14 +501,18 @@ export default function POS() {
       // v=2: this build understands combinations and free items; an older
       // till asks without it and is never sent either.
       // v3: also free items the cashier picks from a category.
-      const res = await apiFetch(`${API}/discount-types?v=3`);
-      if (!res.ok) { setDiscountPresets(null); return; }
+      // v4: also free items the till adds by itself (auto_apply), and
+      // free_on_slip.
+      const res = await apiFetch(`${API}/discount-types?v=4`);
+      if (!res.ok) { setDiscountPresets(null); setFreeOnSlip(false); return; }
       const body = await safeJson<any>(res, null);
       setDiscountPresets(
         body?.enabled && Array.isArray(body.discount_types) ? body.discount_types : null,
       );
+      setFreeOnSlip(body?.free_on_slip === true);
     } catch {
       setDiscountPresets(null);
+      setFreeOnSlip(false);
     }
   }, []);
   // Re-read whenever a line is opened, so a preset added in the backoffice
@@ -581,9 +628,10 @@ export default function POS() {
   const discountAmount = lineDiscountAmount + crmDiscount;
   // One promotion per bill: a shop promotion (any line discount, including a
   // hand-typed one, or a promotion's free item) and a CRM reward never share a
-  // bill. Checked where either is chosen.
+  // bill. Checked where either is chosen. A free item the till adds by itself
+  // (dry ice) is not a promotion the customer chose, so it doesn't count.
   const shopPromotionOn = cart.some(
-    (i) => isFreeLine(i) || (i.discount || 0) > 0 || !!i.discount_type_id,
+    (i) => !i.auto && (isFreeLine(i) || (i.discount || 0) > 0 || !!i.discount_type_id),
   );
   // Rounding lives on the bill, not on the discount. Folding it into the
   // discount changed a typed ฿10.50 into ฿10.00 and would have distorted
@@ -674,6 +722,9 @@ export default function POS() {
         qty: line.qty,
         ...(picks.length ? { base_product_id: pid, add_ons: picks } : {}),
         ...(line.suggested ? { suggested: true } : {}),
+        // Same product, other picks: the customer's free-item answers stand.
+        ...(line.auto_off?.length ? { auto_off: line.auto_off } : {}),
+        ...(line.auto_asked?.length ? { auto_asked: line.auto_asked } : {}),
       };
       const out = [...rest];
       out.splice(Math.min(idx, out.length), 0, next);
@@ -693,16 +744,19 @@ export default function POS() {
   const updateQty = (pid: string, delta: number) => {
     commitCart((c) =>
       c
-        .map((i) => (i.product_id === pid ? { ...i, qty: i.qty + delta } : i))
+        .map((i) => (i.product_id === pid && !i.auto ? { ...i, qty: i.qty + delta } : i))
         .filter((i) => i.qty > 0)
     );
   };
 
   // Removing a free item also takes the free-item discount off the line that
   // earned it — otherwise the next reconcile would put the free line back.
+  // A free line the till added by itself can't be taken off: it follows the
+  // lines that earn it, and reconcile would only put it back.
   const removeItem = (pid: string) =>
     commitCart((c) => {
       const gone = c.find((i) => i.product_id === pid);
+      if (gone?.auto) return c;
       return c
         .filter((i) => i.product_id !== pid)
         .map((i) =>
@@ -719,7 +773,15 @@ export default function POS() {
     });
 
   // Apply qty/discount edits from the cart-item modal. A zero qty removes the line.
-  const applyItemEdit = (pid: string, qty: number, discount: number, choice: DiscountChoice = {}) => {
+  // `auto` is the modal's automatic free-item toggles: the ones switched off
+  // (`off`) out of those it showed (`shown`) — all of them count as asked.
+  const applyItemEdit = (
+    pid: string,
+    qty: number,
+    discount: number,
+    choice: DiscountChoice = {},
+    auto?: { off: string[]; shown: string[] },
+  ) => {
     // A combination or free item can sit on a line at ฿0 of its own (the
     // free product carries the ฿0; a combination is priced by reconcile), so
     // a picked preset keeps its label even when this line's amount is zero.
@@ -747,12 +809,71 @@ export default function POS() {
                 discount_reason: on ? choice.discount_reason : undefined,
                 discount_logic: undefined,
                 free_pick: on && isFree(preset) ? choice.free_pick : undefined,
+                // Not a promotion the customer chose, so a CRM reward on
+                // the bill doesn't stop it either way.
+                ...(auto ? autoAnswers(i, auto.shown, auto.off) : {}),
               }
             : i
         )
         .filter((i) => i.qty > 0)
     );
   };
+
+  // ── Automatic free items: ask as they appear ─────────────────────────
+  // A product that earns one (dry ice) gets it in the cart straight away;
+  // the till then asks whether the customer wants it, once per line and
+  // promotion. Yes keeps it — its qty follows the product's from then on;
+  // No takes it off that line (`auto_off`, lib/discountRules). Driven off the
+  // cart, so every way a line arrives is covered (a retrieved parked order
+  // is marked asked in onRetrieve). One prompt at a time: the next pending
+  // one comes up when the answer's cart change runs this again.
+  const autoAskRef = useRef<{ at: number } | null>(null);
+  const [autoAskRetry, setAutoAskRetry] = useState(0);
+  useEffect(() => {
+    const busy = autoAskRef.current;
+    // Ours is up. (A dialog raised over it replaces it and its answer never
+    // comes: once no dialog is open, the line is asked about again.)
+    if (busy && (isDialogOpen() || Date.now() - busy.at < 1500)) return;
+    const free = cart.find((f) => {
+      if (!f.auto || !f.discount_type_id) return false;
+      const by = cart.find((l) => l.product_id === f.free_of);
+      return !!by && !by.auto_asked?.includes(f.discount_type_id);
+    });
+    if (!free) {
+      autoAskRef.current = null;
+      return;
+    }
+    // Somebody else's dialog is up: don't replace it, look again shortly.
+    if (isDialogOpen()) {
+      const id = setTimeout(() => setAutoAskRetry((n) => n + 1), 800);
+      return () => clearTimeout(id);
+    }
+    const token = { at: Date.now() };
+    autoAskRef.current = token;
+    const linePid = free.free_of!;
+    const presetId = free.discount_type_id!;
+    const product = cart.find((l) => l.product_id === linePid)?.name || "";
+    void new Promise<boolean>((resolve) =>
+      showAlert(
+        tr("pos.auto_free_ask_title", { name: free.name }),
+        tr("pos.auto_free_ask", { name: free.name, product }),
+        [
+          { text: tr("pos.auto_free_no"), style: "cancel", onPress: () => resolve(false) },
+          { text: tr("pos.auto_free_yes"), onPress: () => resolve(true) },
+        ],
+      ),
+    ).then((yes) => {
+      if (autoAskRef.current !== token) return; // asked again since
+      autoAskRef.current = null;
+      commitCart((c) =>
+        c.map((l) =>
+          l.product_id === linePid
+            ? { ...l, ...autoAnswers(l, [presetId], yes ? [] : [presetId]) }
+            : l,
+        ),
+      );
+    });
+  }, [cart, commitCart, autoAskRetry]);
 
   const clearCart = () => {
     setCart([]);
@@ -775,7 +896,7 @@ export default function POS() {
    * without a word, so letting this through means the reward is handed across
    * the counter with nothing recording it.
    */
-  const startPayment = (afterClose?: () => void) => {
+  const startPayment = async (afterClose?: () => void) => {
     // A free-item reward is not on the bill until the cashier says which
     // product the customer is taking.
     if (loyalty.reward?.kind === "free" && !loyalty.freePick) {
@@ -838,7 +959,7 @@ export default function POS() {
         body: JSON.stringify({
           // A line with add-ons goes back to its real product, its picks in
           // `add_ons` (lib/addOns `toOrderItem`).
-          items: billLines.map(({ free_pick, ...i }, k) =>
+          items: billLines.map(({ free_pick, auto_off, auto_asked, ...i }, k) =>
             toOrderItem(
               rewardShares && rewardShares[k] > 0
                 ? {
@@ -928,11 +1049,24 @@ export default function POS() {
           // the cashier's actually-selected branch.  Override with the
           // active branch so receipts carry the correct location.
           if (activeBranchName) shop.branch = activeBranchName;
-          // A line, then its add-ons indented under it (lib/addOns).
+          // A line, then its add-ons indented under it (lib/addOns). A free
+          // line prints "ฟรี" where its amount would be.
           const slipLines = (c: (typeof cart)[number]) => [
-            { name: c.name, qty: c.qty, price: isFreeLine(c) ? 0 : c.price },
+            {
+              name: c.name,
+              qty: c.qty,
+              price: isFreeLine(c) ? 0 : c.price,
+              ...(isFreeLine(c) ? { free: true } : {}),
+            },
             ...addOnSlipLines(c),
           ];
+          // The bill's free items — promotions' (dry ice included) and a CRM
+          // reward's. On the customer slip only where the feed says
+          // free_on_slip; otherwise it prints exactly as before.
+          const crmFreeSlip = crmFree.map((f) => ({ name: f.name, qty: f.qty, price: 0, free: true }));
+          const freeSlip = freeOnSlip
+            ? [...cart.filter(isFreeLine).flatMap(slipLines), ...crmFreeSlip]
+            : [];
           const receipt = {
             order_number: order.order_number,
             // Server-assigned, per branch per day.  Previously the receipt
@@ -943,7 +1077,7 @@ export default function POS() {
             source: order.receipt_order_type,
             // This branch's RD machine number; blank omits the POS ID line.
             branch_pos_id: order.branch_pos_id || "",
-            items: cart.filter((c) => !isFreeLine(c)).flatMap(slipLines),
+            items: [...cart.filter((c) => !isFreeLine(c)).flatMap(slipLines), ...freeSlip],
             subtotal,
             discount_amount: discountAmount,
             vat_amount: Number(order.vat_amount) || 0,
@@ -958,8 +1092,14 @@ export default function POS() {
           };
           const results = [await printReceipt(cfg, receipt, shop)];
           // High-volume branches get the packer's copy as well, the same as a
-          // self-order.  It lists the free items the customer slip leaves off,
-          // because they still have to go in the bag.
+          // self-order.  It always lists the free items, because they have to
+          // go in the bag; marked "ฟรี" only where the feed says free_on_slip
+          // (test branches) — elsewhere it prints exactly as before (฿0.00).
+          const packerLine = (l: { name: string; qty: number; price: number; addon?: true; free?: boolean }) => {
+            if (freeOnSlip) return l;
+            const { free: _free, ...rest } = l;
+            return rest;
+          };
           if (highVolumeBranch) {
             const packerCfg = await loadPackerPrinterConfig();
             results.push(await printReceipt(
@@ -967,10 +1107,7 @@ export default function POS() {
               {
                 ...receipt,
                 doc_type: "packer" as const,
-                items: [
-                  ...cart.flatMap(slipLines),
-                  ...crmFree.map((f) => ({ name: f.name, qty: f.qty, price: 0 })),
-                ],
+                items: [...cart.flatMap(slipLines), ...crmFreeSlip].map(packerLine),
               },
               shop,
             ));
@@ -1180,6 +1317,49 @@ export default function POS() {
       }
     />
   );
+
+  if (readOnly) {
+    return (
+      <AppShell
+        nav={navProps}
+        drawerOpen={sidebarOpen}
+        onDrawerChange={setSidebarOpen}
+        railCollapsed={railCollapsed}
+        onToggleRail={toggleRail}
+        testID="pos-screen"
+      >
+        <StatusBar style="dark" />
+        {/* The burger is the only way into the menu on a phone (and folds
+            the rail on a tablet), so the notice keeps the top bar. */}
+        <TopBar
+          title={tr("nav.sale")}
+          subtitle={activeBranchName || undefined}
+          onMenu={() => (isWide ? toggleRail() : setSidebarOpen(true))}
+          menuOpen={isWide ? !railCollapsed : sidebarOpen}
+        />
+        <View style={styles.readOnlyWrap} testID="pos-read-only">
+          <View style={styles.readOnlyCard}>
+            <Ionicons name="print-outline" size={44} color={C.brand} />
+            <Text style={styles.readOnlyTitle}>{tr("read_only.panel_title")}</Text>
+            <Text style={styles.readOnlyBody}>{tr("read_only.panel_body")}</Text>
+            <Text style={styles.readOnlyHint}>{tr("read_only.panel_printer")}</Text>
+            {queuedPrints > 0 && (
+              <Btn
+                label={tr("pos.n_queued", { count: queuedPrints }) + " · " + tr("pos.print_now")}
+                icon="print-outline"
+                onPress={async () => {
+                  await retryQueuedNow();
+                  const jobs = await listJobs().catch(() => []);
+                  setQueuedPrints(jobs.length);
+                }}
+                testID="read-only-print-now"
+              />
+            )}
+          </View>
+        </View>
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell
@@ -1661,8 +1841,8 @@ export default function POS() {
           });
         }}
         onClose={() => setEditItem(null)}
-        onSave={(pid, qty, discount, choice) => {
-          applyItemEdit(pid, qty, discount, choice);
+        onSave={(pid, qty, discount, choice, auto) => {
+          applyItemEdit(pid, qty, discount, choice, auto);
           setEditItem(null);
         }}
         onRemove={(pid) => {
@@ -1708,7 +1888,11 @@ export default function POS() {
         currentCart={cart}
         onPark={parkCurrentOrder}
         onRetrieve={(items) => {
-          commitCart(() => items);
+          // Decided when the order was rung up: never asked again.
+          const autoIds = (presetsRef.current || []).filter(isAuto).map((p) => p.id);
+          commitCart(() =>
+            items.map((i) => (isFreeLine(i) ? i : { ...i, ...autoAnswers(i, autoIds, i.auto_off || []) })),
+          );
           setShowParked(false);
         }}
       />
@@ -2340,14 +2524,19 @@ function FreeItemPicker({
     const used = new Set(products.map((p) => p.category_id));
     return [...categories].filter((c) => used.has(c.id)).sort((a, b) => a.order - b.order);
   }, [categories, products]);
+  // A reward titled after a category ("Free Small Cookie") opens on that
+  // category alone, with no chips: the customer is choosing a flavour, not a
+  // product line. A title naming no category offers them all, as before.
+  const locked = useMemo(() => freeItemCategoryId(title, cats), [title, cats]);
+  const shownCat = locked ?? cat;
   const list = useMemo(() => {
     const s = q.trim().toLowerCase();
     return products.filter(
       (p) =>
-        (cat === "all" || p.category_id === cat) &&
+        (shownCat === "all" || p.category_id === shownCat) &&
         (!s || p.name.toLowerCase().includes(s) || !!p.name_th?.includes(q.trim())),
     );
-  }, [products, q, cat]);
+  }, [products, q, shownCat]);
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
       <View style={styles.overlay}>
@@ -2370,7 +2559,7 @@ function FreeItemPicker({
               testID="free-item-search"
             />
           </View>
-          {cats.length > 1 && (
+          {!locked && cats.length > 1 && (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -2712,6 +2901,13 @@ function CartSidebar({
             </TouchableOpacity>
 
             <View style={stacked ? styles.crowControls : styles.crowControlsInline}>
+            {/* A free line the till added by itself follows the lines that
+                earn it: its quantity shows, but there is nothing to press. */}
+            {item.auto ? (
+            <View style={styles.qtyAuto} testID={`qty-auto-${item.product_id}`}>
+              <Money style={[styles.qtyText, styles.qtyTextAuto]}>{item.qty}</Money>
+            </View>
+            ) : (
             <View style={styles.qty}>
               <TouchableOpacity
                 style={styles.qtyBtn}
@@ -2729,6 +2925,7 @@ function CartSidebar({
                 <Ionicons name="add" size={17} color={C.ink2} />
               </TouchableOpacity>
             </View>
+            )}
 
             {stacked && <View style={{ flex: 1 }} />}
 
@@ -2738,6 +2935,10 @@ function CartSidebar({
                 : THB(lineGross(item) - (item.discount || 0))}
             </Money>
 
+            {item.auto ? (
+              // Holds the remove button's column so the totals stay aligned.
+              <View style={styles.crowRm} />
+            ) : (
             <TouchableOpacity
               onPress={() => onRemove(item.product_id)}
               style={styles.crowRm}
@@ -2746,6 +2947,7 @@ function CartSidebar({
             >
               <Ionicons name="close" size={17} color={C.ink3} />
             </TouchableOpacity>
+            )}
             </View>
           </View>
         )}
@@ -4268,7 +4470,13 @@ function CartItemModal({
   addOnCats?: AddOnCategory[];
   onEditAddOns: (line: CartItem) => void;
   onClose: () => void;
-  onSave: (pid: string, qty: number, discount: number, choice: DiscountChoice) => void;
+  onSave: (
+    pid: string,
+    qty: number,
+    discount: number,
+    choice: DiscountChoice,
+    auto?: { off: string[]; shown: string[] },
+  ) => void;
   onRemove: (pid: string) => void;
 }) {
   useT(); // re-render this screen when the language changes
@@ -4282,10 +4490,14 @@ function CartItemModal({
   const [presetQuery, setPresetQuery] = useState("");
   // A free item from a category: which of its products the customer gets.
   const [freePick, setFreePick] = useState("");
+  // Automatic free items (dry ice) switched off for this line. A toggle of
+  // its own beside the line's promotion: picking one never touches the other.
+  const [autoOff, setAutoOff] = useState<string[]>([]);
 
   useEffect(() => {
     if (item) {
       setFreePick(item.free_pick || "");
+      setAutoOff(item.auto_off || []);
       setQty(item.qty);
       setDisc(item.discount ? String(item.discount) : "");
       // Percent is what a cashier is normally given ("10% off"), so that is
@@ -4325,9 +4537,15 @@ function CartItemModal({
               <Text style={styles.modalTitle} numberOfLines={1}>
                 {item.name}
               </Text>
+              {/* A free line the till added by itself is read-only: it can't
+                  be taken off, only looked at. */}
+              {item.auto ? (
+                <View style={{ width: 22 }} />
+              ) : (
               <TouchableOpacity onPress={() => onRemove(item.product_id)} testID="item-modal-remove">
                 <Ionicons name="trash-outline" size={22} color={C.danger} />
               </TouchableOpacity>
+              )}
             </View>
             <View style={styles.discReasonWrap}>
               <Text style={styles.itemRowLabel}>
@@ -4337,7 +4555,14 @@ function CartItemModal({
                   product: earnedBy?.name || "",
                 })}
               </Text>
-              <Text style={styles.discOptionDetail}>{tr("pos.discount_free_line_remove")}</Text>
+              <Text style={styles.discOptionDetail} testID={item.auto ? "item-modal-auto-note" : undefined}>
+                {item.auto
+                  ? `${tr("pos.auto_free_by", { discount: item.discount_label || "" })}\n${tr(
+                      "pos.auto_free_change",
+                      { product: earnedBy?.name || "" },
+                    )}`
+                  : tr("pos.discount_free_line_remove")}
+              </Text>
             </View>
             <TouchableOpacity style={styles.doneBtn} onPress={onClose} testID="item-modal-save">
               <Text style={styles.doneBtnText}>{tr("admin.close")}</Text>
@@ -4354,6 +4579,8 @@ function CartItemModal({
   const cartNow = cart.map((c) => (c.product_id === item.product_id ? { ...c, qty } : c));
   const bill = billBeforeDiscounts(cartNow);
   const offered = (presets || []).filter((p) => {
+    // Applied by the till on its own (dry ice): never the cashier's pick.
+    if (isAuto(p)) return false;
     // Not offered until the bill (before discounts) reaches the minimum.
     if (!meetsPromoMinimum(p, bill)) return false;
     if (isCombo(p)) {
@@ -4366,6 +4593,16 @@ function CartItemModal({
     }
     return p.all_products || p.product_ids.includes(baseProductId(item));
   });
+  // The automatic free items this line qualifies for: on unless switched off.
+  const autoOffered = (presets || []).filter(
+    (p) =>
+      isAuto(p) &&
+      meetsPromoMinimum(p, bill) &&
+      (p.all_products || p.product_ids.includes(baseProductId(item))),
+  );
+  const autoOn = autoOffered.filter((p) => !autoOff.includes(p.id));
+  const toggleAuto = (id: string) =>
+    setAutoOff((off) => (off.includes(id) ? off.filter((x) => x !== id) : [...off, id]));
   const preset = offered.find((p) => p.id === choiceId);
   // The search narrows the presets only: "No discount" and "Other" stay put,
   // so a cashier can never search their way out of either.
@@ -4411,11 +4648,15 @@ function CartItemModal({
     !!preset && picksFree(preset) && !preset.free_choices!.some((c) => c.id === freePick);
   const cantSave = reasonMissing || pickMissing;
 
-  const choiceLabel = !choiceId
-    ? tr("pos.discount_none")
-    : choiceId === DISCOUNT_OTHER
-      ? tr("pos.discount_other")
-      : preset?.name || item.discount_label || tr("pos.discount_other");
+  const choiceLabel = [
+    !choiceId
+      ? tr("pos.discount_none")
+      : choiceId === DISCOUNT_OTHER
+        ? tr("pos.discount_other")
+        : preset?.name || item.discount_label || tr("pos.discount_other"),
+    // The automatic free items that are on ride along: "Staff 20% + Dry ice ✓".
+    ...autoOn.map((p) => `${p.name} ✓`),
+  ].join(" + ");
 
   const presetValue = (p: DiscountPreset) => {
     if (isFree(p)) {
@@ -4445,7 +4686,10 @@ function CartItemModal({
         };
       }
     }
-    onSave(item.product_id, qty, discAmount, choice);
+    onSave(item.product_id, qty, discAmount, choice, {
+      off: autoOff,
+      shown: autoOffered.map((p) => p.id),
+    });
   };
 
   const pick = (id: string) => {
@@ -4633,6 +4877,37 @@ function CartItemModal({
                     />
                   )}
                   <ScrollView keyboardShouldPersistTaps="handled">
+                    {/* Automatic free items: ticks of their own, kept
+                        alongside whatever promotion is picked below. */}
+                    {autoOffered.map((p) => {
+                      const on = !autoOff.includes(p.id);
+                      return (
+                        <TouchableOpacity
+                          key={`auto-${p.id}`}
+                          style={[styles.discOption, on && styles.discOptionOn]}
+                          onPress={() => toggleAuto(p.id)}
+                          testID={`item-discount-auto-${p.id}`}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: on }}
+                        >
+                          <Ionicons
+                            name={on ? "checkbox" : "square-outline"}
+                            size={20}
+                            color={on ? C.brand : C.ink3}
+                            style={{ marginRight: 10 }}
+                          />
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={[styles.discOptionText, on && { color: C.brand }]} numberOfLines={1}>
+                              {p.name}
+                            </Text>
+                            <Text style={styles.discOptionSub} numberOfLines={1}>
+                              {on ? tr("pos.auto_free_on") : tr("pos.auto_free_off")}
+                            </Text>
+                          </View>
+                          <Text style={styles.discOptionDetail}>{presetValue(p)}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
                     {option("", tr("pos.discount_none"), null, "item-discount-none")}
                     {shown.map((p) =>
                       option(
@@ -4724,6 +4999,14 @@ function CartItemModal({
               </Text>
             </View>
           )}
+          {!pickerOpen &&
+            autoOn.map((p) => (
+              <View key={`auto-${p.id}`} style={styles.itemDiscSummaryRow} testID={`item-auto-on-${p.id}`}>
+                <Text style={styles.itemDiscSummaryText}>
+                  {`+ ${p.free_product!.name} ×${freeQtyFor(p, qty)} ${tr("pos.discount_free")} ✓`}
+                </Text>
+              </View>
+            ))}
           {discAmount > 0 && (
             <View style={styles.itemDiscSummaryRow}>
               <Text style={styles.itemDiscSummaryText}>
@@ -4752,11 +5035,32 @@ function CartItemModal({
 }
 
 // ---------- Customer Modal ----------
-// How many customers the picker pulls at a time. The book is shop-wide, so
-// "all of them" is no longer a sane request: the list shows a screenful and
-// the search box reaches the rest through the server.
+// How many customers the picker pulls at a time from the till's own book (the
+// fallback below). The book is shop-wide, so "all of them" is not a sane
+// request: the list shows a screenful and the search box reaches the rest.
 const CUSTOMER_PAGE = 200;
 
+/** One CRM member as /api/crm/members lists them. */
+type CrmMemberRow = {
+  id: number | null;
+  phone: string;
+  name: string;
+  tier?: string | null;
+  points_balance?: string | null;
+  last_visit_at?: string | null;
+};
+
+/**
+ * The sales page's customer picker (2026-12): it lists the CRM's members, and
+ * a cashier cannot create a customer here any more — a customer joins through
+ * the CRM's own app. Picking a member asks the server for the customer row
+ * they are rung up under (found or made on their phone number), so the bill,
+ * receipt and points work exactly as before. Tax-invoice buyers are still
+ * created from Orders → Receipt / Tax Invoice.
+ *
+ * A branch outside the loyalty rollout gets `enabled: false` and the picker
+ * falls back to the till's own customer book, read-only.
+ */
 function CustomerModal({
   visible,
   onClose,
@@ -4767,23 +5071,22 @@ function CustomerModal({
   onSelect: (c: Customer) => void;
 }) {
   useT(); // re-render this screen when the language changes
+  // "crm" lists members; "book" is the read-only fallback; null = not known yet.
+  const [mode, setMode] = useState<"crm" | "book" | null>(null);
+  const [members, setMembers] = useState<CrmMemberRow[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
-  // The query the page on screen was fetched for, so the local filter below
-  // knows when the server has already done the filtering.
-  const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [q, setQ] = useState("");
-  const [showAdd, setShowAdd] = useState(false);
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [phoneValid, setPhoneValid] = useState(true);  // true when empty or well-formed
-  // Why the number was rejected, straight from PhoneInput. Kept so the save
-  // button can answer "why won't this work?" instead of just refusing.
-  const [phoneReason, setPhoneReason] = useState<string | undefined>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+  // One pick at a time: a second tap while the first is still on its way
+  // would put whichever answer lands last on the bill.
+  const [picking, setPicking] = useState<string | null>(null);
 
   useEffect(() => {
     if (visible) {
-      setShowAdd(false);
       setQ("");
+      setError(null);
     }
   }, [visible]);
 
@@ -4791,156 +5094,70 @@ function CustomerModal({
     if (!visible) return;
     let live = true;
     const needle = q.trim();
-    // Debounced: a cashier types a phone number a digit at a time, and every
-    // keystroke would otherwise be its own round trip. Opening the picker is
-    // not debounced — the first list should be there when the modal is.
+    // Debounced: a cashier types a phone number a digit at a time. Opening
+    // the picker is not — the first list should be there with the modal.
     const timer = setTimeout(async () => {
-      const search = needle ? `&q=${encodeURIComponent(needle)}` : "";
-      const res = await apiFetch(`${API}/customers?limit=${CUSTOMER_PAGE}${search}`);
-      // `null` means the body was missing or unparseable. Keep what is on
-      // screen: a picker that empties itself on one bad response mid-sale is
-      // worse than one showing a slightly stale list.
-      const page = await safeJson<Customer[] | null>(res, null);
-      if (live && page) {
-        setCustomers(page);
-        setLoadedFor(needle);
+      setLoading(true);
+      try {
+        const res = await apiFetch(`${API}/crm/members?q=${encodeURIComponent(needle)}`);
+        const body = await safeJson<any>(res, null);
+        if (!live) return;
+        if (body && body.enabled === false) {
+          // Loyalty is off here: the till's own book, to pick from only.
+          const r = await apiFetch(
+            `${API}/customers?limit=${CUSTOMER_PAGE}${needle ? `&q=${encodeURIComponent(needle)}` : ""}`,
+          );
+          const page = await safeJson<Customer[] | null>(r, null);
+          if (!live) return;
+          setMode("book");
+          if (page) setCustomers(page);
+          setError(null);
+        } else if (res.ok && body && Array.isArray(body.members)) {
+          setMode("crm");
+          setMembers(body.members);
+          setError(null);
+        } else {
+          setMode("crm");
+          setError(body?.error || tr("pos.crm_unreachable"));
+        }
+      } catch {
+        if (live) setError(tr("pos.crm_unreachable"));
+      } finally {
+        if (live) setLoading(false);
       }
-    }, needle ? 250 : 0);
+    }, needle ? 300 : 0);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [visible, q]);
+  }, [visible, q, retryTick]);
 
-  const filtered = useMemo(() => {
-    const needle = q.trim();
-    // The page on screen was fetched for exactly this query, so the server has
-    // already filtered it — on more than this side can see, since the till's
-    // Customer type carries no last_name. Filtering again would drop rows the
-    // server just went and found.
-    if (!needle || loadedFor === needle) return customers;
-    // Otherwise a request is still in flight, and this keeps the list moving
-    // under the cashier's fingers. Phones are compared on `phoneMatchKey` so a
-    // number typed as 0644184887 still finds one stored as +66644184887.
-    const lower = needle.toLowerCase();
-    const digits = phoneMatchKey(needle);
-    return customers.filter((c) => {
-      if (c.name.toLowerCase().includes(lower)) return true;
-      if (!c.phone) return false;
-      return (
-        c.phone.toLowerCase().includes(lower) ||
-        (!!digits && phoneMatchKey(c.phone).includes(digits))
-      );
-    });
-  }, [customers, q, loadedFor]);
-
-  const canSaveCustomer = !!name.trim() && phoneValid;
-  // Nothing stopped a second tap from firing a second POST, and each one makes
-  // its own customer row. Two rows on one phone number is now two customers
-  // fighting over one loyalty account, so the repeated press this exists to
-  // absorb is exactly the one that used to cause the damage. A ref, not state:
-  // two taps in a frame would both read the same stale state value.
-  const savingRef = useRef(false);
-
-  const addCustomer = async () => {
-    if (savingRef.current) return;
-    // Claimed here rather than just before the POST: the duplicate check below
-    // is a round trip now, and a second tap landing inside it would run its own
-    // check, see no clash yet, and post a second row on the same number — the
-    // exact thing this guard exists to stop.
-    savingRef.current = true;
+  const pickMember = async (m: CrmMemberRow) => {
+    if (picking) return;
+    setPicking(m.phone);
     try {
-      await saveCustomer();
-    } finally {
-      savingRef.current = false;
-    }
-  };
-
-  const saveCustomer = async () => {
-    if (!name.trim()) {
-      showAlert(tr("pos.cant_save_customer"), tr("pos.customer_needs_a_name"));
-      return;
-    }
-    if (!phoneValid) {
-      // `phoneReason` is PhoneInput's own wording — "Too long (max 9 digits)",
-      // "Invalid Thailand mobile number". Nearly always the country picker
-      // still sitting on Thailand under a foreign number, so say that too.
-      showAlert(
-        tr("pos.cant_save_customer"),
-        `${phoneReason ?? tr("pos.check_the_phone_number")}\n\n${tr("pos.check_country_code")}`,
-      );
-      return;
-    }
-
-    // The same number on two customer rows used to be harmless — the phone was
-    // a note on a card. It decides who earns the points now: the CRM keys a
-    // membership on the number and never renames an existing one, so a second
-    // row quietly rings up against the first row's member, under the first
-    // row's name. The database holds one customer to a number now, so this is
-    // the courteous half of a refusal rather than a warning: it names who has
-    // the number and offers them, which is nearly always the customer the
-    // cashier was about to register a second time.
-    //
-    // Asked of the server, not of the list on screen: that list is one page of
-    // a shop-wide book, so the row already holding this number usually is not
-    // in it. Compared on `phoneMatchKey` rather than as a string, because the
-    // same number is stored both as E.164 and in the local form.
-    const key = phoneMatchKey(phone.trim());
-    let clash: Customer | undefined;
-    if (key) {
-      const hits = await apiFetch(
-        `${API}/customers?limit=20&q=${encodeURIComponent(phone.trim())}`,
-      ).then((r) => safeJson<Customer[]>(r, []));
-      clash = hits.find((x) => x.phone && phoneMatchKey(x.phone) === key);
-    }
-    if (clash) {
-      const use = await confirmDialog(
-        tr("pos.number_already_used"),
-        tr("pos.number_already_used_body", { name: clash.name }),
-        tr("pos.use_this_customer", { name: clash.name }),
-        false,
-      );
-      // No second row either way. Cancel leaves the form as it was, so a
-      // mistyped digit — the other reason to land here — can be corrected.
-      if (use) {
-        setName("");
-        setPhone("");
-        setPhoneReason(undefined);
-        setShowAdd(false);
-        onSelect(clash);
-      }
-      return;
-    }
-
-    let c: Customer | null = null;
-    try {
-      const res = await apiFetch(`${API}/customers`, {
+      const res = await apiFetch(`${API}/crm/members/pick`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), phone: phone.trim() || null }),
+        body: JSON.stringify({ phone: m.phone }),
       });
-      // The sentence, not the JSON around it: the refusal that lands here
-      // ("Somchai already uses this number") is one the cashier can act on,
-      // but only if they can read it.
       if (!res.ok) throw new Error(await apiErrorMessage(res));
-      c = await res.json();
+      const c = await safeJson<Customer | null>(res, null);
+      // Never select an object the cart can't render (it reads customer.name[0]).
+      if (!c || !c.id || !c.name) throw new Error(tr("common.unexpected_response_from_server"));
+      onSelect(c);
     } catch (e: any) {
-      showAlert(tr("common.couldnt_save_customer"), e?.message || tr("pos.please_try_again"));
-      return;
+      showAlert(tr("pos.crm_unreachable"), e?.message || tr("pos.please_try_again"));
+    } finally {
+      setPicking(null);
     }
-    // Guard against a success response missing the required field — never select
-    // an object the cart can't render (it reads customer.name[0]).
-    if (!c || !c.name) {
-      showAlert(tr("common.couldnt_save_customer"), tr("common.unexpected_response_from_server"));
-      return;
-    }
-    setCustomers((list) => [c!, ...list]);
-    setName("");
-    setPhone("");
-    setPhoneReason(undefined);
-    setShowAdd(false);
-    onSelect(c);
   };
+
+  const avatar = (name: string, color?: string) => (
+    <View style={[styles.custAvatar, { backgroundColor: color || "#94A3B8" }]}>
+      <Text style={styles.custAvatarText}>{name[0]?.toUpperCase() || "?"}</Text>
+    </View>
+  );
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -4951,100 +5168,99 @@ function CustomerModal({
               <Text style={styles.cancelText}>{tr("pos.cancel")}</Text>
             </TouchableOpacity>
             <Text style={styles.modalTitle}>
-              {showAdd ? tr("pos.new_customer") : tr("pos.search_customer")}
+              {mode === "book" ? tr("pos.search_customer") : tr("pos.crm_members")}
             </Text>
-            <TouchableOpacity onPress={() => setShowAdd((s) => !s)} testID="toggle-add-customer">
-              <Ionicons
-                name={showAdd ? "close" : "create-outline"}
-                size={22}
-                color={C.brand}
-              />
-            </TouchableOpacity>
+            <View style={{ width: 22, alignItems: "flex-end" }}>
+              {loading && <ActivityIndicator size="small" color={C.brand} />}
+            </View>
           </View>
 
-          {showAdd ? (
-            <View style={{ padding: 20, gap: 14 }}>
-              <TextInput
-                placeholder={tr("common.name")}
-                placeholderTextColor={C.ink3}
-                style={styles.textInput}
-                value={name}
-                onChangeText={setName}
-                testID="new-cust-name"
-              />
-              <PhoneInput
-                value={phone}
-                onChange={(e164, valid, reason) => {
-                  setPhone(e164);
-                  setPhoneValid(valid);
-                  setPhoneReason(reason);
-                }}
-                placeholder={tr("common.phone_optional")}
-                defaultCountryCode="TH"
-                testID="new-cust-phone"
-              />
-              <TouchableOpacity
-                // Deliberately NOT `disabled`. A dimmed button that swallows
-                // taps is how a cashier ends up pressing Save half a dozen
-                // times at a counter and concluding the till is broken — the
-                // reason it won't save is on screen, but never where they are
-                // looking. It stays dimmed to signal it won't go through, and
-                // says why when pressed.
-                style={[styles.saveCustBtn, !canSaveCustomer && { opacity: 0.4 }]}
-                onPress={addCustomer}
-                testID="save-customer"
-              >
-                <Text style={styles.saveCustText}>{tr("pos.save_and_select")}</Text>
+          <View style={styles.searchBox}>
+            <Ionicons name="search" size={18} color={C.ink3} />
+            <TextInput
+              placeholder={tr("pos.crm_member_search_hint")}
+              placeholderTextColor={C.ink3}
+              style={styles.searchInput2}
+              value={q}
+              onChangeText={setQ}
+              testID="cust-search"
+            />
+          </View>
+
+          {error ? (
+            <View style={styles.empty}>
+              <Text style={styles.emptyText}>{error}</Text>
+              <TouchableOpacity onPress={() => setRetryTick((t) => t + 1)} testID="cust-retry">
+                <Text style={[styles.cancelText, { marginTop: 10 }]}>{tr("pos.loyalty_retry")}</Text>
               </TouchableOpacity>
             </View>
-          ) : (
-            <>
-              <View style={styles.searchBox}>
-                <Ionicons name="search" size={18} color={C.ink3} />
-                <TextInput
-                  placeholder={tr("common.search")}
-                  placeholderTextColor={C.ink3}
-                  style={styles.searchInput2}
-                  value={q}
-                  onChangeText={setQ}
-                  testID="cust-search"
-                />
-              </View>
-              <FlatList
-                data={filtered}
-                keyExtractor={(i) => i.id}
-                ItemSeparatorComponent={() => <View style={styles.sep} />}
-                renderItem={({ item }) => (
-                  <TouchableOpacity
-                    style={styles.custRow}
-                    onPress={() => onSelect(item)}
-                    testID={`cust-${item.id}`}
-                  >
-                    <View style={[styles.custAvatar, { backgroundColor: item.color }]}>
-                      <Text style={styles.custAvatarText}>
-                        {item.name[0]?.toUpperCase() || "?"}
+          ) : mode === "book" ? (
+            <FlatList
+              data={customers}
+              keyExtractor={(i) => i.id}
+              ItemSeparatorComponent={() => <View style={styles.sep} />}
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={styles.custRow}
+                  onPress={() => onSelect(item)}
+                  testID={`cust-${item.id}`}
+                >
+                  {avatar(item.name, item.color)}
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.custRowName} numberOfLines={1}>{item.name}</Text>
+                    {item.phone && <Text style={styles.custRowPhone}>{item.phone}</Text>}
+                    {item.last_visit && (
+                      <Text style={styles.custRowLast}>
+                        {tr("pos.last_visit")} {item.last_visit}
                       </Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.custRowName} numberOfLines={1}>
-                        {item.name}
-                      </Text>
-                      {item.phone && <Text style={styles.custRowPhone}>{item.phone}</Text>}
-                      {item.last_visit && (
-                        <Text style={styles.custRowLast}>
-                          {tr("pos.last_visit")} {item.last_visit}
-                        </Text>
-                      )}
-                    </View>
-                  </TouchableOpacity>
-                )}
-                ListEmptyComponent={
-                  <View style={styles.empty}>
-                    <Text style={styles.emptyText}>{tr("common.no_customers")}</Text>
+                    )}
                   </View>
-                }
-              />
-            </>
+                </TouchableOpacity>
+              )}
+              ListEmptyComponent={
+                <View style={styles.empty}>
+                  <Text style={styles.emptyText}>{tr("common.no_customers")}</Text>
+                </View>
+              }
+            />
+          ) : (
+            <FlatList
+              data={members}
+              keyExtractor={(m) => m.phone}
+              keyboardShouldPersistTaps="handled"
+              ItemSeparatorComponent={() => <View style={styles.sep} />}
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={[styles.custRow, !!picking && picking !== item.phone && { opacity: 0.5 }]}
+                  onPress={() => pickMember(item)}
+                  disabled={!!picking}
+                  testID={`crm-member-${item.phone}`}
+                >
+                  {avatar(item.name || item.phone)}
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.custRowName} numberOfLines={1}>
+                      {item.name || item.phone}
+                    </Text>
+                    <Text style={styles.custRowPhone}>{item.phone}</Text>
+                    {(!!item.tier || !!item.points_balance) && (
+                      <Text style={styles.custRowLast}>
+                        {[item.tier, item.points_balance != null
+                          ? tr("pos.crm_points", { points: Math.floor(Number(item.points_balance) || 0) })
+                          : null].filter(Boolean).join(" · ")}
+                      </Text>
+                    )}
+                  </View>
+                  {picking === item.phone && <ActivityIndicator size="small" color={C.brand} />}
+                </TouchableOpacity>
+              )}
+              ListEmptyComponent={
+                mode === "crm" && !loading ? (
+                  <View style={styles.empty}>
+                    <Text style={styles.emptyText}>{tr("pos.no_members_found")}</Text>
+                  </View>
+                ) : undefined
+              }
+            />
           )}
         </View>
       </View>
@@ -5518,6 +5734,14 @@ function PrintStatusPill({ status }: { status: PrintStatus }) {
 const MARGIN_TOP_AUTO = { marginTop: "auto" as any };
 
 const styles = StyleSheet.create({
+  readOnlyWrap: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
+  readOnlyCard: {
+    maxWidth: 520, width: "100%", alignItems: "center", gap: 12, padding: 28,
+    backgroundColor: C.surface, borderRadius: R.card, borderWidth: 1, borderColor: C.line,
+  },
+  readOnlyTitle: { fontSize: 22, fontWeight: "700", color: C.ink, textAlign: "center" },
+  readOnlyBody: { fontSize: 15, lineHeight: 22, color: C.ink2, textAlign: "center" },
+  readOnlyHint: { fontSize: 13, color: C.ink3, textAlign: "center" },
   root: { flex: 1, backgroundColor: C.bg },
 
   // ── Sale floor ─────────────────────────────────────────────────────────
@@ -5758,6 +5982,10 @@ const styles = StyleSheet.create({
     color: C.ink,
   },
   crowRm: { width: 22, alignItems: "center" },
+  // An automatic free line's quantity: as wide as the −/+ pill (buttons
+  // 32 + 44 + 32, plus its border) so the column lines up, with no buttons.
+  qtyAuto: { width: 110, alignItems: "center" },
+  qtyTextAuto: { borderLeftWidth: 0, borderRightWidth: 0 },
 
   totals: {
     paddingHorizontal: 24,
@@ -7337,13 +7565,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: C.ink,
   },
-  saveCustBtn: {
-    backgroundColor: C.brand,
-    padding: 14,
-    borderRadius: 10,
-    alignItems: "center",
-  },
-  saveCustText: { color: C.surface, fontSize: 15, fontWeight: "700" },
 
   // Order Hub
   orderHub: {

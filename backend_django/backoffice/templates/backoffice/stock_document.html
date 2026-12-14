@@ -118,7 +118,7 @@
             </div>
           </td>
           <td>{% if it.product and it.product.unit %}{{ it.product.unit.name }}{% else %}—{% endif %}</td>
-          <td class="r money" style="font-weight:650">{{ it.qty|floatformat:"-2"|intcomma }}</td>
+          <td class="r money" style="font-weight:650">{% if it.entry_text %}{{ it.entry_text }}{% else %}{{ it.qty|floatformat:"-2"|intcomma }}{% endif %}</td>
           <td class="r money">฿{{ it.price|floatformat:2|intcomma }}</td>
           <td class="r money">฿{{ it.discount|floatformat:2|intcomma }}</td>
           <td class="r money" style="font-weight:660">฿{{ it.total|floatformat:2|intcomma }}</td>

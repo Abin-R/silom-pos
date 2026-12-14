@@ -469,6 +469,54 @@ def beam_create_card_link(
     }
 
 
+def beam_create_link(
+    amount_total: Decimal,
+    reference_id: str,
+    method: str,
+    description: str = '',
+    redirect_url: str | None = None,
+    branch=None,
+) -> dict:
+    """A payment link for an exact amount, paid by PromptPay QR (``method``
+    ``"qr"``) or card (``"card"``).
+
+    Unlike :func:`beam_create_card_link`, nothing is added: the caller has
+    already worked out what the customer pays (a CS order's total includes its
+    card fee; a top-up is exactly what is outstanding).
+    """
+    if method not in ('qr', 'card'):
+        raise GatewayError(f'Unknown Beam link method {method!r}.', 400)
+    cfg = resolve_payment_config(branch)
+    payload = {
+        'order': {
+            'netAmount': to_satang(Decimal(str(amount_total))),
+            'currency': 'THB',
+            'referenceId': reference_id,
+            'description': description or f"Order {reference_id}",
+        },
+        'linkSettings': {
+            'card': {'isEnabled': method == 'card'},
+            'cardInstallments': {'isEnabled': False},
+            'buyNowPayLater': {'isEnabled': False},
+            'eWallets': {'isEnabled': False},
+            'mobileBanking': {'isEnabled': False},
+            'qrPromptPay': {'isEnabled': method == 'qr'},
+        },
+        'redirectUrl': redirect_url or django_settings.BRAVEPOS.get(
+            'PUBLIC_BASE_URL', 'https://pos.rollingpinn.com',
+        ),
+    }
+    data = _beam_request(
+        'POST', '/api/v1/payment-links', cfg=cfg, json=payload, timeout=BEAM_POST_TIMEOUT_S,
+    )
+    link_id = data.get('paymentLinkId') or data.get('id') or ''
+    payment_uri = data.get('url') or data.get('paymentLinkUrl') or ''
+    if not link_id or not payment_uri:
+        raise GatewayError('Beam response did not include a payment link id / URL.', 502)
+    return {'link_id': link_id, 'payment_uri': payment_uri,
+            'amount_total': Decimal(str(amount_total)), 'raw': data}
+
+
 def beam_disable_link(link_id: str, branch=None) -> None:
     """Stop an unpaid link being paid.  Beam only allows this while it is ACTIVE."""
     cfg = resolve_payment_config(branch)

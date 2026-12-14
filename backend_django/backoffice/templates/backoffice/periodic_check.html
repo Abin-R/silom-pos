@@ -5,6 +5,10 @@
   files the ups as one Stock In and the downs as one Stock Out
   (periodic_check_views).  The count is kept in localStorage as it is typed,
   so a refresh or a closed tab picks up where it left off.
+
+  Buying units (test branches): a product with any has a unit picker beside
+  its box — 3 on KG (×4) is 12 on the shelf.  The box takes digits only, so
+  it is whole KG; the server converts with its own factor.
 {% endcomment %}
 
 {% block title %}Periodic stock check{% endblock %}
@@ -20,6 +24,8 @@
   .pc-bar select.inp { flex: 0 1 220px; min-width: 160px; }
   .pc-count { width: 110px; height: 36px; text-align: right; font-family: var(--mono); }
   .pc-count.typed { border-color: var(--blue); }
+  .pc-unit { height: 36px; margin-right: 6px; }
+  .pc-conv { display: block; font-size: 12px; color: var(--mut); margin-top: 3px; }
   .pc-diff { font-family: var(--mono); font-weight: 620; }
   .pc-up { color: var(--green); }
   .pc-dn { color: var(--red); }
@@ -85,12 +91,12 @@
       <thead>
         <tr>
           <th style="width:44px">#</th><th class="pc-hide-sm">Barcode</th><th>Product</th>
-          <th class="r">On hand</th><th class="r" style="width:130px">In shop</th><th class="r" style="width:100px">Difference</th>
+          <th class="r">On hand</th><th class="r" style="{% if buy_units_on %}min-width{% else %}width{% endif %}:130px">In shop</th><th class="r" style="width:100px">Difference</th>
         </tr>
       </thead>
       <tbody id="pcRows">
         {% for p in products %}
-        <tr data-pid="{{ p.id }}" data-stock="{{ p.stock|default:0 }}"
+        <tr data-pid="{{ p.id }}" data-stock="{{ p.stock|default:0 }}"{% if p.buy_unit_rows %} data-own="{{ p.unit.name|default:'' }}"{% endif %}
             data-cat="{{ p.category_id|default:'none' }}"
             data-find="{{ p.name|lower }} {{ p.barcode|default:''|lower }} {{ p.category.name|default:''|lower }}">
           <td class="money" style="color:var(--mut)">{{ forloop.counter }}</td>
@@ -107,10 +113,17 @@
           </td>
           <td class="r money">{{ p.stock|default:0 }}</td>
           <td class="r">
+            {% if p.buy_unit_rows %}
+            <select class="inp pc-unit" aria-label="Unit of {{ p.name }}">
+              <option value="" data-factor="0">{{ p.unit.name|default:"Own unit" }}</option>
+              {% for b in p.buy_unit_rows %}<option value="{{ b.unit_id }}" data-factor="{{ b.factor }}" data-unit="{{ b.unit }}">{{ b.unit }} (×{{ b.factor }})</option>{% endfor %}
+            </select>
+            {% endif %}
             {# Text, not type=number: that one accepts "e", "+", "-" and "." and #}
             {# then reports an empty value.  Only digits get past the script.   #}
             <input class="inp pc-count" type="text" inputmode="numeric" pattern="[0-9]*"
                    maxlength="6" autocomplete="off" aria-label="In shop: {{ p.name }}">
+            {% if p.buy_unit_rows %}<span class="pc-conv"></span>{% endif %}
           </td>
           <td class="r pc-diff"></td>
         </tr>
@@ -151,6 +164,7 @@
   var saveBtn = document.getElementById("pcSave");
   if (!saveBtn) return;
   var KEY = "bo-periodic-check:{{ branch.id }}";
+  var unitsOn = {{ buy_units_on|yesno:"true,false" }};
   var trs = rows ? Array.prototype.slice.call(rows.querySelectorAll("tr")) : [];
   var progress = document.getElementById("pcProgress");
 
@@ -163,16 +177,32 @@
     try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { return null; }
   }
   function store() {
-    var counts = {};
+    var counts = {}, units = {};
     trs.forEach(function (tr) {
       var v = tr.querySelector(".pc-count").value.trim();
       if (v !== "") counts[tr.dataset.pid] = v;
+      var sel = tr.querySelector(".pc-unit");
+      if (sel && sel.value) units[tr.dataset.pid] = sel.value;
     });
     try {
-      if (Object.keys(counts).length) localStorage.setItem(KEY, JSON.stringify({ at: Date.now(), counts: counts }));
-      else localStorage.removeItem(KEY);
+      if (Object.keys(counts).length) {
+        var draft = { at: Date.now(), counts: counts };
+        if (Object.keys(units).length) draft.units = units;
+        localStorage.setItem(KEY, JSON.stringify(draft));
+      } else localStorage.removeItem(KEY);
     } catch (e) {}
   }
+  // A row's buying unit: its factor (0 = the product's own unit) and name.
+  function factor(tr) {
+    var sel = tr.querySelector(".pc-unit");
+    return sel ? parseInt(sel.options[sel.selectedIndex].dataset.factor, 10) || 0 : 0;
+  }
+  function unitName(tr) {
+    var sel = tr.querySelector(".pc-unit");
+    return sel && sel.value ? sel.options[sel.selectedIndex].dataset.unit : "";
+  }
+  // The typed count in the product's own unit: 3 KG → 12.
+  function inOwn(tr, v) { return parseInt(v, 10) * (factor(tr) || 1); }
   function whole(v) { return /^\d+$/.test(v); }
   function fmt(n) { return (n > 0 ? "+" : "") + n; }
 
@@ -182,8 +212,13 @@
     var v = inp.value.trim();
     inp.classList.toggle("typed", v !== "");
     cell.className = "r pc-diff";
+    var conv = tr.querySelector(".pc-conv");
+    if (conv) {
+      conv.textContent = v !== "" && whole(v) && factor(tr)
+        ? "= " + inOwn(tr, v) + (tr.dataset.own ? " " + tr.dataset.own : "") : "";
+    }
     if (v === "" || !whole(v)) { cell.textContent = v === "" ? "" : "?"; return; }
-    var d = parseInt(v, 10) - parseInt(tr.dataset.stock, 10);
+    var d = inOwn(tr, v) - parseInt(tr.dataset.stock, 10);
     cell.textContent = d === 0 ? "0" : fmt(d);
     cell.classList.add(d > 0 ? "pc-up" : d < 0 ? "pc-dn" : "pc-eq");
   }
@@ -197,6 +232,9 @@
   if (draft && draft.counts) {
     var any = false;
     trs.forEach(function (tr) {
+      var sel = tr.querySelector(".pc-unit");
+      var u = draft.units && draft.units[tr.dataset.pid];
+      if (sel && u && sel.querySelector('option[value="' + u + '"]')) sel.value = u;
       var v = draft.counts[tr.dataset.pid];
       if (v != null) { tr.querySelector(".pc-count").value = v; any = true; }
     });
@@ -222,6 +260,11 @@
     count();
     store();
   });
+  if (rows) rows.addEventListener("change", function (e) {
+    if (!e.target.classList.contains("pc-unit")) return;
+    paint(e.target.closest("tr"));
+    store();
+  });
   // Enter moves to the next box, so a count can be keyed straight down the list.
   if (rows) rows.addEventListener("keydown", function (e) {
     if (e.key !== "Enter" || !e.target.classList.contains("pc-count")) return;
@@ -233,7 +276,12 @@
 
   document.getElementById("pcClear").addEventListener("click", function () {
     if (!confirm("Clear every count typed on this page?")) return;
-    trs.forEach(function (tr) { tr.querySelector(".pc-count").value = ""; paint(tr); });
+    trs.forEach(function (tr) {
+      tr.querySelector(".pc-count").value = "";
+      var sel = tr.querySelector(".pc-unit");
+      if (sel) sel.value = "";
+      paint(tr);
+    });
     store();
     count();
     document.getElementById("pcRestored").hidden = true;
@@ -282,7 +330,8 @@
       var tr = el("tr");
       tr.appendChild(el("td", null, l.name));
       tr.appendChild(el("td", { "class": "r money" }, String(l.stock)));
-      tr.appendChild(el("td", { "class": "r money" }, String(l.count)));
+      tr.appendChild(el("td", { "class": "r money" },
+                        l.unitName ? l.typed + " " + l.unitName + " (= " + l.count + ")" : String(l.count)));
       tr.appendChild(el("td", { "class": "r pc-diff " + (l.diff > 0 ? "pc-up" : l.diff < 0 ? "pc-dn" : "pc-eq") },
                         l.diff ? fmt(l.diff) : "0"));
       b.appendChild(tr);
@@ -305,8 +354,10 @@
         return;
       }
       var stock = parseInt(tr.dataset.stock, 10);
-      var c = parseInt(v, 10);
-      typed.push({ pid: tr.dataset.pid, name: name, stock: stock, count: c, diff: c - stock });
+      var c = inOwn(tr, v);
+      typed.push({ pid: tr.dataset.pid, name: name, stock: stock, count: c, diff: c - stock,
+                   typed: parseInt(v, 10), unit: unitName(tr) ? tr.querySelector(".pc-unit").value : "",
+                   unitName: unitName(tr) });
     }
     if (!typed.length) { alert("Type a count for at least one product."); return; }
 
@@ -343,7 +394,10 @@
     typed.forEach(function (l) {
       post.appendChild(el("input", { type: "hidden", name: "product_id", value: l.pid }));
       post.appendChild(el("input", { type: "hidden", name: "seen", value: String(l.stock) }));
-      post.appendChild(el("input", { type: "hidden", name: "count", value: String(l.count) }));
+      // A count in a buying unit goes as typed (3) with its unit; the
+      // server converts with its own factor.
+      post.appendChild(el("input", { type: "hidden", name: "count", value: String(l.unit ? l.typed : l.count) }));
+      if (unitsOn) post.appendChild(el("input", { type: "hidden", name: "unit", value: l.unit }));
     });
     post.submit();
   });
