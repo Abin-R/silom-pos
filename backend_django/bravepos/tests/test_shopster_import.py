@@ -338,6 +338,11 @@ class OrderTests(ShopsterTestCase):
                            order_source_url="https://shopster.ai/en/app/orders/take-order/?x=1")
         self.assertEqual((cs.source, cs.source_name, cs.chat_url), ("shop", "NAMTAN (Silom Addict)", ""))
 
+    def test_shopsters_shipping_distance_and_duration_come_over(self):
+        cs = self.imported(shipping_distance=6419, shipping_duration=64)
+        self.assertEqual((cs.shipping_distance, cs.shipping_duration), (6419, 64))
+        self.assertIn("Shipping distance: 6.419km", cs_orders.logistics_summary(cs)["text"])
+
     def test_an_unknown_product_still_shows_by_its_shopster_name(self):
         cs = self.imported(cart_chat=[{"items": [{"id": "77777", "itemType": "product", "price": 100, "quantity": 1}]}])
         self.assertEqual((cs.items[0]["product_id"], cs.items[0]["name"]), (None, "Shopster product 77777"))

@@ -3148,6 +3148,11 @@ class CsOrder(models.Model):
     internal_note = models.TextField(blank=True, default="")
     # Buyer details for a tax invoice, when the customer asks for one (PDF).
     tax_invoice = models.JSONField(null=True, blank=True)
+    # Road distance (metres) and travel time (minutes: driving plus the
+    # vehicle's buffer) from the dispatch point to the pin, as Shopster kept
+    # them (bravepos.distance).  Empty for a pickup or when Google could not say.
+    shipping_distance = models.PositiveIntegerField(null=True, blank=True)
+    shipping_duration = models.PositiveIntegerField(null=True, blank=True)
 
     # Kitchen slip: printed once it is due; an edit or cancel asks for a reprint.
     printed_at = models.DateTimeField(null=True, blank=True)
