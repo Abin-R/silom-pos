@@ -90,9 +90,16 @@ class ExportTests(SheetTestCase):
             url, name, count = logistics_sheet.export([cs], day, day)
         self.assertEqual((url, name, count),
                          ("https://docs.google.com/spreadsheets/d/sheet-1/edit#gid=4242", f"BravePOS {day:%d-%m-%Y} (2)", 1))
-        added = session.post.call_args.kwargs["json"]["requests"][0]["addSheet"]["properties"]
+        added = session.post.call_args_list[0].kwargs["json"]["requests"][0]["addSheet"]["properties"]
         self.assertEqual(added["title"], name)
         self.assertEqual(session.put.call_args.kwargs["json"]["values"][3], logistics_sheet.COLUMNS)
+        # NOTES clipped and the order rows one line high, like the add-on's.
+        clip, height = session.post.call_args_list[-1].kwargs["json"]["requests"]
+        self.assertEqual(clip["repeatCell"]["cell"]["userEnteredFormat"]["wrapStrategy"], "CLIP")
+        self.assertEqual(clip["repeatCell"]["range"]["startColumnIndex"], logistics_sheet.COLUMNS.index("NOTES"))
+        self.assertEqual((height["updateDimensionProperties"]["range"]["startIndex"],
+                          height["updateDimensionProperties"]["range"]["endIndex"],
+                          height["updateDimensionProperties"]["properties"]["pixelSize"]), (4, 5, 21))
 
     def test_the_button_sends_the_lists_filters_and_opens_the_sheet(self):
         mine = cs_orders.place(self.draft(delivery_at=at(1, 10), driver_id=str(self.navee.id),
