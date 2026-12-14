@@ -62,3 +62,43 @@ test('a minimum is met by the bill before the reward comes off', async () => {
   assert.ok(!meetsMinimum(r, 499.99));
   assert.ok(meetsMinimum({ min_order_amount: null }, 0));
 });
+
+// A free-item reward names its category only in its title ("Free Small
+// Cookie"); the picker opens on just that category (2026-12).
+const CATS = [
+  { id: 'c1', name: 'Cake' }, { id: 'c2', name: 'Cookie Cake' },
+  { id: 'c3', name: 'Small Cookie' }, { id: 'c4', name: 'Large Cookie' },
+  { id: 'c5', name: 'Choco Gems' }, { id: 'c6', name: 'Choco Gems Pop' },
+  { id: 'c7', name: 'Mousse Cake' }, { id: 'c8', name: 'Cookies' },
+  { id: 'c9', name: 'Mini Cake' }, { id: 'c10', name: 'Emergency Cake' },
+];
+
+test('a free-item reward finds the category its title names', async () => {
+  const { freeItemCategoryId } = await load();
+  assert.equal(freeItemCategoryId('Free Small Cookie', CATS), 'c3');
+  assert.equal(freeItemCategoryId('Free Large Cookie', CATS), 'c4');
+  assert.equal(freeItemCategoryId('Free Mini Cake', CATS), 'c9');
+  assert.equal(freeItemCategoryId('Free Emergency Cake', CATS), 'c10');
+  assert.equal(freeItemCategoryId('Free 1 of Mousse Cake', CATS), 'c7');
+});
+
+test('the longest category in the title wins', async () => {
+  const { freeItemCategoryId } = await load();
+  assert.equal(freeItemCategoryId('Free Cookie Cake', CATS), 'c2');
+  assert.equal(freeItemCategoryId('Free Choco Gems Pop', CATS), 'c6');
+});
+
+test('whole words, any case or punctuation', async () => {
+  const { freeItemCategoryId } = await load();
+  assert.equal(freeItemCategoryId('FREE small-cookie!', CATS), 'c3');
+  // "Cookies" is not inside "Small Cookie", and "Cake" is not inside "Cakes".
+  assert.equal(freeItemCategoryId('Free Small Cookie', [{ id: 'x', name: 'Cookies' }]), null);
+  assert.equal(freeItemCategoryId('Free Cakes', [{ id: 'x', name: 'Cake' }]), null);
+});
+
+test('no category named: null, and the picker shows them all', async () => {
+  const { freeItemCategoryId } = await load();
+  assert.equal(freeItemCategoryId('Free gift of your choice', CATS), null);
+  assert.equal(freeItemCategoryId('', CATS), null);
+  assert.equal(freeItemCategoryId('Free Small Cookie', []), null);
+});

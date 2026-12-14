@@ -1160,6 +1160,59 @@ def crm_member(request):
                         status=status.HTTP_502_BAD_GATEWAY)
 
 
+@api_view(['GET'])
+@require_session
+def crm_members(request):
+    """CRM members for the till's customer picker (2026-12).
+
+    ``?q=`` is part of a name or a phone number; empty lists the most recent
+    visitors.  ``{"enabled": false}`` for a branch outside the loyalty rollout
+    — the till then falls back to its own customer book, read-only.  A CRM
+    that is down is a 502 with the reason, so the picker can say so rather
+    than show an empty list that reads as "no such member".
+    """
+    branch = request.session_obj.branch
+    if not loyalty.enabled_for(branch):
+        return Response({'enabled': False, 'members': []})
+    try:
+        rows = crm.search_members(request.query_params.get('q', ''))
+    except crm.CrmError as exc:
+        return Response({'enabled': True, 'error': str(exc), 'members': []},
+                        status=status.HTTP_502_BAD_GATEWAY)
+    return Response({'enabled': True, 'members': [{
+        'id': row.get('id'),
+        'phone': row.get('phone_number'),
+        'name': row.get('name') or '',
+        'tier': row.get('tier'),
+        'points_balance': row.get('points_balance'),
+        'last_visit_at': row.get('last_visit_at'),
+    } for row in rows]})
+
+
+@api_view(['POST'])
+@require_session
+def crm_member_pick(request):
+    """Put a CRM member on the bill: ``{"phone": "+66812345678"}`` → the
+    customer row they are rung up under (found or created), as ``/customers``
+    returns one.  See :func:`loyalty.customer_for_member`.
+    """
+    branch = request.session_obj.branch
+    if not loyalty.enabled_for(branch):
+        return Response({'detail': 'Loyalty is off at this branch.'},
+                        status=status.HTTP_409_CONFLICT)
+    phone = str((request.data or {}).get('phone') or '').strip()
+    if not phone:
+        return Response({'detail': 'A phone number is needed.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+    try:
+        customer = loyalty.customer_for_member(branch, phone)
+    except crm.MemberNotFound as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+    except crm.CrmError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+    return Response(CustomerSerializer(customer).data)
+
+
 @api_view(['POST'])
 @require_session
 def crm_viewer_link(request):

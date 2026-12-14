@@ -698,6 +698,11 @@ const en = {
     // CRM reward on the bill. One promotion per bill: a CRM reward or a shop
     // promotion, never both.
     crm_reward: "CRM reward",
+    crm_members: "CRM members",
+    crm_member_search_hint: "Search by name or phone",
+    crm_unreachable: "Couldn't reach the CRM",
+    crm_points: "%{points} pts",
+    no_members_found: "No members found",
     crm_pick_free_item: "Pick the free item for this reward",
     one_promo_shop_on: "One promotion per bill — remove the shop promotion first",
     one_promo_reward_on: "One promotion per bill — remove the CRM reward first",

@@ -254,6 +254,73 @@ def member_for_customer(branch, customer) -> dict[str, Any]:
     }
 
 
+def customer_for_member(branch, phone: str):
+    """The customer row a CRM member is rung up under, made if need be.
+
+    The till's customer picker lists CRM members (2026-12) instead of its own
+    customer book, and a bill still points at a :class:`Customer` row
+    (``Order.customer``) — receipts, reports, history, tax invoices and
+    :func:`record_sale` all read through it.  So picking a member finds the
+    row on that phone number, or creates it, and returns it.
+
+    The member is looked up afresh rather than trusted from the picker: the
+    phone number is the membership, and a till must not be able to mint a
+    customer row for a number the CRM does not know.
+
+    Name: a new row takes the CRM's.  An existing row is renamed to match
+    the CRM, except a tax-invoice buyer (``tax_id`` set), whose name is the
+    one printed on their invoices — often a company's.
+
+    Raises :class:`crm.MemberNotFound` for a number with no membership and
+    :class:`crm.CrmError` when the CRM cannot be asked.
+    """
+    from django.db import IntegrityError, transaction
+
+    from .customers import to_e164
+    from .models import Customer
+
+    reply = crm.lookup_member(phone)
+    member = reply.get("member") if isinstance(reply, dict) else None
+    if not member:
+        raise crm.MemberNotFound("That phone number isn't a member.")
+    e164 = to_e164(member.get("phone_number") or reply.get("phone_number") or phone)
+    if not e164:
+        raise crm.CrmError("The CRM sent back a member with no usable phone number.")
+    name = (member.get("name") or "").strip()[:200]
+    try:
+        member_id = int(member.get("id"))
+    except (TypeError, ValueError):
+        member_id = None
+
+    def _find():
+        return Customer.objects.select_for_update().filter(phone=e164).first()
+
+    with transaction.atomic():
+        customer = _find()
+        if customer is None:
+            try:
+                with transaction.atomic():
+                    return Customer.objects.create(
+                        branch=branch, phone=e164, name=name or e164,
+                        crm_member_id=member_id)
+            except IntegrityError:
+                # Another till created it in the same moment; use theirs.
+                customer = _find()
+                if customer is None:
+                    raise crm.CrmError("Couldn't save this member as a customer. Try again.")
+        fields = []
+        if member_id and customer.crm_member_id != member_id:
+            customer.crm_member_id = member_id
+            fields.append("crm_member_id")
+        full = f"{customer.name} {customer.last_name}".strip()
+        if name and not customer.tax_id and full != name:
+            customer.name, customer.last_name = name, ""
+            fields += ["name", "last_name"]
+        if fields:
+            customer.save(update_fields=fields)
+    return customer
+
+
 def viewer_link_for_customer(branch, customer) -> dict[str, Any]:
     """A link to the CRM's own page for this customer, for the till to open.
 

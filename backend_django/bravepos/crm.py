@@ -53,7 +53,7 @@ from __future__ import annotations
 import os
 from decimal import Decimal
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -305,6 +305,26 @@ def lookup_member(phone: str) -> dict[str, Any]:
     # would silently address a different route.
     return _request("GET", f"/members/{quote(phone, safe='')}/",
                     timeout=MEMBER_TIMEOUT)
+
+
+MEMBER_SEARCH_LIMIT = 50
+
+
+def search_members(query: str = "", *, limit: int = MEMBER_SEARCH_LIMIT) -> list[dict[str, Any]]:
+    """Members for the till's customer picker: ``query`` is part of a name or
+    of a phone number; with none, the most recent visitors come first.
+
+    Light rows (id, phone_number, name, tier, points_balance, last_visit_at),
+    no vouchers — the full member is :func:`lookup_member` once one is picked.
+    A CRM without this route (before its 2026-12 member-search deploy) answers
+    a 404 page, which surfaces here as a :class:`CrmError` like any other.
+    """
+    params = urlencode({"q": (query or "").strip(), "limit": int(limit)})
+    rows = _request("GET", f"/member-search/?{params}",
+                    timeout=MEMBER_TIMEOUT).get("members")
+    if not isinstance(rows, list):
+        raise CrmError("The CRM's member list came back in an unexpected shape.")
+    return [row for row in rows if isinstance(row, dict) and row.get("phone_number")]
 
 
 def register_member(phone: str, name: str, *, email: str = "",

@@ -1042,6 +1042,14 @@ class Customer(models.Model):
     address = models.TextField(blank=True, default="")
     email = models.EmailField(max_length=254, blank=True, default="")
 
+    # ── CRM membership ─────────────────────────────────────────────────
+    # The till's customer picker lists CRM members (2026-12); picking one
+    # finds or creates the customer row on that phone number and records the
+    # member's CRM id here.  Bills keep pointing at this row (Order.customer),
+    # so receipts, reports, history and tax invoices are unchanged.  Null for
+    # a customer never picked from the CRM (older rows, tax-invoice buyers).
+    crm_member_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+
     def save(self, *args, **kwargs):
         """Settle what the phone column holds, however the caller spelled it.
 

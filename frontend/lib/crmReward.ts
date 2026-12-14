@@ -64,3 +64,33 @@ export function spreadDiscount(grosses: number[], amount: number): number[] {
   }
   return out;
 }
+
+/**
+ * The menu category a free-item reward is for, when its title names one.
+ *
+ * The CRM's free-item rewards are titled after a category — "Free Small
+ * Cookie", "Free Mousse Cake", "Free 1 of Cookie Cake" — and carry no product
+ * or category of their own, so the title is the only link. The longest
+ * category name that appears in the title as whole words wins, so "Free
+ * Cookie Cake" is Cookie Cake, not Cake, and "Free Choco Gems Pop" is not
+ * Choco Gems. Case and punctuation are ignored.
+ *
+ * Null when no category matches: the picker then offers every category, as
+ * it did before.
+ */
+export function freeItemCategoryId(
+  title: string,
+  categories: { id: string; name: string }[],
+): string | null {
+  const words = (s: string) =>
+    ` ${(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  const hay = words(title);
+  let best: { id: string; len: number } | null = null;
+  for (const c of categories) {
+    const needle = words(c.name);
+    if (needle.trim() && hay.includes(needle) && (!best || needle.length > best.len)) {
+      best = { id: c.id, len: needle.length };
+    }
+  }
+  return best ? best.id : null;
+}

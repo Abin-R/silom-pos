@@ -44,7 +44,7 @@ import { C } from "./theme";
 import { whileAway } from "./appLock";
 
 import { meetsMinimum } from "./crmReward";
-export { meetsMinimum, rewardDiscount, spreadDiscount } from "./crmReward";
+export { freeItemCategoryId, meetsMinimum, rewardDiscount, spreadDiscount } from "./crmReward";
 
 export type LoyaltyReward = {
   id: number;
