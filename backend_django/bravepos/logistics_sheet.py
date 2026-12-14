@@ -26,7 +26,9 @@ from .gateways import get_shop_settings
 
 COLUMNS = ["START", "END", "DESCRIPTION", "DURATION", "NOTES", "LOCATION", "tiktok ID", "order id",
            "ชื่อ", "เบอร์โทร", "จำนวน", "products", "ที่อยู่", "ราคา", "ค่าส่ง", "vat", "ยอดชำระ",
-           "internal_url"]   # no tracking_url: BravePOS has no tracking page (owner, 2026-12-14)
+           "internal_url", "Customer note"]
+# No tracking_url: BravePOS has no tracking page.  "Customer note" last, on its
+# own, so logistics can read it without opening NOTES (owner, 2026-12-14).
 CALENDAR = "BravePOS CS"
 ROW_PIXELS = 21   # one line, as the add-on's rows (its NOTES were one line of <br>s)
 SCOPES = ["https://www.googleapis.com/auth/drive"]
@@ -73,6 +75,7 @@ def row(cs, base_url):
         sum(int(it.get("qty") or 0) for it in cs.items or []), products, address,
         _money(cs_orders.items_subtotal(cs.items or [])), _money(cs.delivery_fee), _money(vat), _money(total),
         f"{base_url}/backoffice/cs/take-order/{cs.id}",
+        cs.customer_note or "",
     ]
 
 

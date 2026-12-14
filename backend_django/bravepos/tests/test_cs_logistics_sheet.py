@@ -55,6 +55,14 @@ class LayoutTests(SheetTestCase):
         self.assertEqual(r["products"], "1x Forest Fairy Cake (Congrats sign), 2x Red Velvet Cookie")
         self.assertEqual((r["ราคา"], r["ค่าส่ง"], r["vat"], r["ยอดชำระ"]), (1440, 120, 102.06, 1560))
         self.assertTrue(r["internal_url"].endswith(f"/backoffice/cs/take-order/{cs.id}"))
+        self.assertEqual((logistics_sheet.COLUMNS[-1], r["Customer note"]), ("Customer note", ""))
+
+    def test_the_customer_note_is_the_last_column(self):
+        cs = cs_orders.place(self.draft(delivery_at=at(1, 10), payment_method="cash",
+                                        customer_note="Happy birthday Nok\nNo nuts"), self.agent)
+        r = logistics_sheet.row(cs, "https://pos.test")
+        self.assertEqual(len(r), len(logistics_sheet.COLUMNS))
+        self.assertEqual(r[-1], "Happy birthday Nok\nNo nuts")
 
     def test_a_pickup_and_an_imported_order(self):
         cs = cs_orders.place(self.draft(is_delivery=False, pickup_branch_id=str(self.bio.id),
