@@ -24,7 +24,7 @@ from django.utils import timezone
 from . import cs_orders
 from .gateways import get_shop_settings
 
-COLUMNS = ["START", "END", "DESCRIPTION", "DURATION", "NOTES", "LOCATION", "tiktok ID", "shopster id",
+COLUMNS = ["START", "END", "DESCRIPTION", "DURATION", "NOTES", "LOCATION", "tiktok ID", "order id",
            "ชื่อ", "เบอร์โทร", "จำนวน", "products", "ที่อยู่", "ราคา", "ค่าส่ง", "vat", "ยอดชำระ",
            "tracking_url", "internal_url"]
 CALENDAR = "BravePOS CS"
@@ -64,7 +64,9 @@ def row(cs, base_url):
         (start + datetime.timedelta(hours=1)).strftime("%d/%m/%Y %H:%M:%S"),
         summary["title"], 1, summary["text"], location,
         cs.channel_order_id or "null",
-        str(cs.shopster_order_id) if cs.shopster_order_id else cs.reference,
+        # "shopster id" in the add-on's layout; the order's own reference now
+        # (owner, 2026-12-14).  An imported order's Shopster number is in NOTES.
+        cs.reference,
         cs.customer_name or "", cs.phone or "",
         sum(int(it.get("qty") or 0) for it in cs.items or []), products, address,
         _money(cs_orders.items_subtotal(cs.items or [])), _money(cs.delivery_fee), _money(vat), _money(total),

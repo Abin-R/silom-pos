@@ -50,7 +50,7 @@ class LayoutTests(SheetTestCase):
         self.assertEqual(r["DESCRIPTION"], f"(LINE) (Manual Delivery) Khun Ploy #{cs.reference}")
         self.assertIn("TOTAL PRODUCTS: 3", r["NOTES"])
         self.assertEqual((r["LOCATION"], r["ที่อยู่"]), ("1 Silom Rd", "Floor 3"))
-        self.assertEqual((r["tiktok ID"], r["shopster id"]), ("null", cs.reference))
+        self.assertEqual((r["tiktok ID"], r["order id"]), ("null", cs.reference))
         self.assertEqual((r["ชื่อ"], r["เบอร์โทร"], r["จำนวน"]), ("Khun Ploy", "+66812345678", 3))
         self.assertEqual(r["products"], "1x Forest Fairy Cake (Congrats sign), 2x Red Velvet Cookie")
         self.assertEqual((r["ราคา"], r["ค่าส่ง"], r["vat"], r["ยอดชำระ"]), (1440, 120, 102.06, 1560))
@@ -62,8 +62,9 @@ class LayoutTests(SheetTestCase):
         cs.shopster_order_id, cs.channel_order_id = 329586, "582731"
         cs.save()
         r = dict(zip(logistics_sheet.COLUMNS, logistics_sheet.row(cs, "https://pos.test")))
-        self.assertEqual((r["LOCATION"], r["shopster id"], r["tiktok ID"]),
-                         ("Pick up from BIO HOUSE", "329586", "582731"))
+        self.assertEqual((r["LOCATION"], r["order id"], r["tiktok ID"]),
+                         ("Pick up from BIO HOUSE", cs.reference, "582731"))
+        self.assertIn("Shopster #329586", r["NOTES"])
 
 
 def fake_google(existing=("TESTING DO NOT DELETE",)):
