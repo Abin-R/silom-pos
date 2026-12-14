@@ -12,6 +12,9 @@ Config is env vars, all read at call time:
 * ``SEATALK_DISCOUNT_GROUP_ID`` — the group "Other" discount alerts go to.
 * ``SEATALK_BEAM_GROUP_ID`` — the group for a paid till Beam QR that no bill
   carries.  Optional: unset, those alerts go to the discount group.
+* ``SEATALK_CS_PAYMENT_GROUP_ID`` — the "Payment made by …" card for a CS
+  order's paid Beam link, as Shopster posted it.  Optional: unset, the group
+  Shopster used (``CS_PAYMENT_GROUP_ID``).
 * ``SEATALK_STOCK_GROUP_ID`` — repeat stock-in/out submission alerts
   (``stock_alerts``). Optional: unset, they go to Bot Testing.
 * ``SEATALK_MENTION_CODES`` — ``email=employee_code`` pairs, comma-separated,
@@ -68,6 +71,15 @@ def group_for(branch, group_id: str) -> str:
 
 def discount_group_id() -> str:
     return (os.environ.get("SEATALK_DISCOUNT_GROUP_ID") or "").strip()
+
+
+# The group Shopster posted "Payment made by …" to for a paid CS Beam link.
+# A group ID, not a credential.
+CS_PAYMENT_GROUP_ID = "MjQ2MjAwMzQ5NDUw"
+
+
+def cs_payment_group_id() -> str:
+    return (os.environ.get("SEATALK_CS_PAYMENT_GROUP_ID") or "").strip() or CS_PAYMENT_GROUP_ID
 
 
 def beam_group_id() -> str:
@@ -149,16 +161,62 @@ def _refresh_token() -> str:
     return token
 
 
-def _post_group(group_id: str, text: str, token: str) -> dict:
+def _post_message(group_id: str, message: dict, token: str) -> dict:
     res = httpx.post(
         f"{API_HOST}/messaging/v2/group_chat",
-        json={"group_id": group_id,
-              "message": {"tag": "text", "text": {"content": text}}},
+        json={"group_id": group_id, "message": message},
         headers={"Authorization": f"Bearer {token}"},
         timeout=TIMEOUT_S,
     )
     res.raise_for_status()
     return res.json()
+
+
+def _post_group(group_id: str, text: str, token: str) -> dict:
+    return _post_message(group_id, {"tag": "text", "text": {"content": text}}, token)
+
+
+def card(title: str, description: str, buttons=()) -> dict:
+    """An interactive card, as the Shopify app's ``seatalk`` package builds it:
+    a title, the description (in 500-character pieces, SeaTalk's limit) and
+    buttons that open a web page (``[(label, url)]``)."""
+    elements = [{"element_type": "title", "title": {"text": title[:200]}}]
+    description = fit_message(description)
+    elements += [{"element_type": "description", "description": {"text": description[i:i + 500]}}
+                 for i in range(0, len(description), 500)]
+    elements += [{"element_type": "button",
+                  "button": {"button_type": "redirect", "text": label,
+                             "mobile_link": {"type": "web", "path": url},
+                             "desktop_link": {"type": "web", "path": url}}}
+                 for label, url in buttons if url]
+    return {"tag": "interactive_message", "interactive_message": {"elements": elements}}
+
+
+def send_group_message(group_id: str, message: dict) -> bool:
+    """Post a prepared ``message`` (e.g. :func:`card`) to a SeaTalk group.
+    Same contract as :func:`send_group_text`: never raises."""
+    if not group_id or not is_configured():
+        return False
+    try:
+        token = cache.get(TOKEN_CACHE_KEY) or _refresh_token()
+        data = _post_message(group_id, message, token)
+        if data.get("code") == ACCESS_TOKEN_EXPIRED:
+            data = _post_message(group_id, message, _refresh_token())
+        if data.get("code") != OK:
+            log.error("SeaTalk group message refused: code %s", data.get("code"))
+            return False
+        return True
+    except Exception:  # noqa: BLE001 — see send_group_text
+        log.exception("SeaTalk group message failed")
+        return False
+
+
+def send_group_message_async(group_id: str, message: dict) -> Optional[threading.Thread]:
+    if not group_id or not is_configured():
+        return None
+    t = threading.Thread(target=send_group_message, args=(group_id, message), daemon=True)
+    t.start()
+    return t
 
 
 def send_group_text(group_id: str, text: str) -> bool:
