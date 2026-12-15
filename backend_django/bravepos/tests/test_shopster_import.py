@@ -63,6 +63,8 @@ class ShopsterTestCase(CsOrderTestCase):
                        side_effect=lambda ids: {i: SHOPSTER_PRODUCTS[i] for i in ids if i in SHOPSTER_PRODUCTS}),
             mock.patch("bravepos.shopster_import.read_option_names", return_value={7: "1lb"}),
             mock.patch("bravepos.shopster_import.read_bundle_names", return_value={}),
+            mock.patch("bravepos.shopster_import.read_extra_option_labels",
+                       return_value={7397: "Flavor 2: Strawberry Kiss"}),
         ]
         for p in patches:
             p.start()
@@ -221,6 +223,24 @@ class OrderTests(ShopsterTestCase):
         self.assertEqual(cs.pickup_branch, self.bio)
         self.assertEqual((cs.lat, cs.lng), (Decimal("13.720000"), Decimal("100.530000")))
         self.assertIn("Imported from Shopster order #328785", cs.internal_note)
+
+    def test_lines_taken_off_in_shopster_are_not_imported(self):
+        # Owner, 2026-12-15: Shopster keeps a removed line in its cart with
+        # quantity 0; it was coming over as quantity 1, balanced by a fake
+        # discount.  1200 + 120 delivery = 1320 paid: no discount at all.
+        cs = self.imported(total_price=Decimal("1320"), cart_chat=[{"items": [
+            {"id": "48000", "itemType": "product", "price": 1200, "quantity": 1},
+            {"id": "30893", "itemType": "product", "price": 95, "quantity": 0}]}, {}])
+        self.assertEqual([(l["name"], l["qty"]) for l in cs.items], [("Forest Fairy Cake", 1)])
+        self.assertEqual((cs.extra_discount, cs.extra_charge, cs.total), (Decimal("0.00"), Decimal("0.00"), Decimal("1320.00")))
+
+    def test_shopsters_extra_options_come_over_as_its_slip_printed_them(self):
+        cs = self.imported(cart_chat=[{"items": [
+            {"id": "48000", "itemType": "product", "price": 1200, "quantity": 1,
+             "productVariant": {"variants": [7]}, "extraVariantOptions": [7397]},
+            {"id": "30893", "itemType": "product", "price": 95, "quantity": 2}]}, {}])
+        self.assertEqual([a["name"] for a in cs.items[0]["add_ons"]], ["1lb", "Flavor 2: Strawberry Kiss"])
+        self.assertIn("  --- Flavor 2: Strawberry Kiss", cs_orders.slip_lines(cs))
 
     def test_a_slip_shopster_printed_is_not_printed_again(self):
         printed = self.imported(id=1, printed=True, delivery_datetime=soon(days=1))

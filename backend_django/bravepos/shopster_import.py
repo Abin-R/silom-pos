@@ -122,6 +122,16 @@ def read_option_names(ids):
         "SELECT id, name_en FROM instamator_app_variantoption WHERE id = ANY(%s)", [list(ids)])}
 
 
+def read_extra_option_labels(ids):
+    """Shopster's extra options (``extraVariantOptions``: a two-tier cake's
+    "Flavor 2") as its slip printed them: "Flavor 2: Strawberry Kiss"."""
+    if not ids:
+        return {}
+    return {r["id"]: f"{r['variant']}: {r['option']}" for r in _rows(
+        """SELECT o.id, o.name_en AS option, v.name AS variant FROM instamator_app_variantoption o
+           JOIN instamator_app_variant v ON v.id = o.variant_id WHERE o.id = ANY(%s)""", [list(ids)])}
+
+
 def read_bundle_names(ids):
     if not ids:
         return {}
@@ -405,10 +415,20 @@ def _cart_items(cart):
         except ValueError:
             cart = []
     first = cart[0] if isinstance(cart, list) and cart else {}
-    return (first or {}).get("items") or []
+    # A line taken off in Shopster stays in its cart with quantity 0 (its
+    # slip printed only quantity > 0): it is not part of the order (owner,
+    # 2026-12-15 — 21 imported orders had them back as quantity 1).
+    return [it for it in (first or {}).get("items") or [] if _quantity(it) > 0]
 
 
-def _lines(cs, items, names, options, bundles):
+def _quantity(item):
+    try:
+        return int(item.get("quantity") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _lines(cs, items, names, options, bundles, extras=None):
     lines = []
     for item in items:
         try:
@@ -428,9 +448,11 @@ def _lines(cs, items, names, options, bundles):
         lines.append({
             "product_id": str(product.id) if product else None,
             "name": product.name if product else name,
-            "price": str(_money(unit)), "qty": int(item.get("quantity") or 1),
+            "price": str(_money(unit)), "qty": _quantity(item),
             "add_ons": [{"add_on_id": None, "name": options[o], "price": "0.00", "qty": 1}
-                        for o in variant.get("variants") or [] if o in options],
+                        for o in variant.get("variants") or [] if o in options]
+                       + [{"add_on_id": None, "name": (extras or {})[o], "price": "0.00", "qty": 1}
+                          for o in item.get("extraVariantOptions") or [] if o in (extras or {})],
         })
     return lines
 
@@ -459,7 +481,7 @@ def _reference_files(items):
 def import_open_orders(rows, cs):
     report = {"created": [], "already there": [], "problems": []}
     all_items = {r["id"]: _cart_items(r["cart_chat"]) for r in rows}
-    product_ids, option_ids, bundle_ids = set(), set(), set()
+    product_ids, option_ids, bundle_ids, extra_ids = set(), set(), set(), set()
     for items in all_items.values():
         for item in items:
             raw = str(item.get("id") or "")
@@ -468,7 +490,9 @@ def import_open_orders(rows, cs):
             elif raw.isdigit():
                 product_ids.add(int(raw))
             option_ids.update((item.get("productVariant") or {}).get("variants") or [])
+            extra_ids.update(item.get("extraVariantOptions") or [])
     names, options, bundles = read_products(product_ids), read_option_names(option_ids), read_bundle_names(bundle_ids)
+    extras = read_extra_option_labels(extra_ids)
     pickup_default = cs_orders.default_pickup_branch()
 
     for row in rows:
@@ -480,7 +504,7 @@ def import_open_orders(rows, cs):
             report["already there"].append(row["id"])
             continue
         try:
-            lines = _lines(cs, all_items[row["id"]], names, options, bundles)
+            lines = _lines(cs, all_items[row["id"]], names, options, bundles, extras)
             cs_order = _open_order(cs, row, lines, pickup_default,
                                    _customisations(all_items[row["id"]], lines))
             CsSlip.objects.bulk_create([CsSlip(cs_order=cs_order, kind="reference", url=url[:500],
