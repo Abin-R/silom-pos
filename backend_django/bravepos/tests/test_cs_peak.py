@@ -94,16 +94,23 @@ class ChannelReceiptTests(CsPeakTestCase):
         self.assertIn("Extra charge", names)
         self.assertNotIn("Rush, call before 9", names)
 
-    def test_no_receipt_and_advance_corporate_are_not_filed_but_noted(self):
+    def test_no_corporate_order_is_filed_but_each_is_noted(self):
+        # Owner, 2026-12-15 (confirmed with CS and accounting): accounting
+        # keeps corporate orders in PEAK directly, whatever the tag.
         self.placed(source="corporate", tags=["no_receipt_corporate"], chat_url="")
         self.placed(source="corporate", tags=["advance_corporate"], chat_url="")
         self.placed(source="corporate", tags=["corporate"], chat_url="")
+        untagged = self.placed(source="corporate", tags=[], chat_url="")
+        self.assertEqual(untagged.source, "corporate")
+        self.placed(source="line")
         day = self.payload()
-        channels = [b["channel"] for b in day["branches"]]
-        self.assertEqual(channels, ["corporate"])
-        self.assertEqual(day["branches"][0]["order_count"], 1)
-        self.assertEqual({b["items"][0]["account_code"] for b in day["branches"]}, {"410105"})
-        self.assertEqual(day["not_filed"][0]["count"], 2)
+        self.assertEqual([b["channel"] for b in day["branches"]], ["line"])
+        self.assertEqual(day["not_filed"][0]["count"], 4)
+
+    def test_free_with_a_corporate_tag_is_not_filed_either(self):
+        cs = self.placed(source="line", tags=["free", "corporate"], chat_url="")
+        self.assertEqual(cs.source, "compensation")       # FREE still sets the source
+        self.assertIsNone(cs_peak.channel_for(cs))
 
     def test_a_retail_branch_is_filed_as_before(self):
         order = Order.objects.create(branch=self.bio, order_number="PS1", subtotal=Decimal("95"),

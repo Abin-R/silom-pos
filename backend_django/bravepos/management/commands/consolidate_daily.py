@@ -377,7 +377,7 @@ class Command(BaseCommand):
                 continue
             channel = cs_peak.channel_for(cs)
             if channel is None:
-                self._note(not_filed, order, "not filed (No Receipt / Advance Corporate)")
+                self._note(not_filed, order, "not filed (Corporate: kept in PEAK by accounting)")
                 continue
             if channel == cs_peak.INTERNAL_MONTHLY:
                 # Filed on the month's last day (below), not today.
