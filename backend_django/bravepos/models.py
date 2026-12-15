@@ -3148,6 +3148,14 @@ class CsOrder(models.Model):
     internal_note = models.TextField(blank=True, default="")
     # Buyer details for a tax invoice, when the customer asks for one (PDF).
     tax_invoice = models.JSONField(null=True, blank=True)
+    # Where a delivery is on the road, as Shopster's in-house driver status
+    # (owner, 2026-12-15).  Set by logistics only, from the orders list; empty
+    # until then, never set on a pickup, and separate from ``status`` — it
+    # never places, fulfils or cancels anything.
+    DELIVERY_STATUS_CHOICES = [("on_going", "On going"), ("picked_up", "Picked up"), ("completed", "Completed")]
+    delivery_status = models.CharField(max_length=12, choices=DELIVERY_STATUS_CHOICES, blank=True, default="")
+    delivery_status_at = models.DateTimeField(null=True, blank=True)
+    delivery_status_by = models.CharField(max_length=120, blank=True, default="")
     # Road distance (metres) and travel time (minutes: driving plus the
     # vehicle's buffer) from the dispatch point to the pin, as Shopster kept
     # them (bravepos.distance).  Empty for a pickup or when Google could not say.

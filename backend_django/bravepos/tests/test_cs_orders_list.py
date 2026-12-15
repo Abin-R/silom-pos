@@ -258,3 +258,100 @@ class LogisticsSummaryTests(CsOrderTestCase):
         page = Client()
         sign_in(page, self.agent)
         self.assertContains(page.get(reverse("backoffice:cs_orders"), {"to": "2099-01-01"}), "View summary")
+
+
+class DeliveryStatusAndExcludeDriverTests(CsOrderTestCase):
+    """Owner, 2026-12-15: a delivery's status on the road (On going → Picked
+    up → Completed), set by logistics alone, separate from the order's status;
+    a delivery-status filter, and a filter for every order but one driver's."""
+
+    def setUp(self):
+        super().setUp()
+        from bravepos.tests.test_user_management_and_audit import make_user
+        self.logistic = make_user(username="logi", email="logi@example.com", role="logistic")
+        self.cs_user = make_user(username="csagent", email="cs@example.com", role="cs")
+        self.packer = make_user(username="pk", email="pk@example.com", role="packer")
+        self.navee = Driver.objects.create(name="Navee Car")
+        self.client = Client()
+
+    def as_user(self, user):
+        self.client = Client()
+        sign_in(self.client, user)
+
+    def post_status(self, user, cs, value):
+        self.as_user(user)
+        return self.client.post(reverse("backoffice:cs_order_delivery_status", args=[cs.id]),
+                                {"delivery_status": value})
+
+    def test_logistics_sets_it_and_it_never_touches_the_order(self):
+        cs = cs_orders.place(self.draft(delivery_at=at(1)), self.agent)
+        bill = cs.order.order_number
+        response = self.post_status(self.logistic, cs, "picked_up")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["label"], "Picked up")
+        cs.refresh_from_db()
+        self.assertEqual((cs.delivery_status, cs.status, cs.order.order_number), ("picked_up", "placed", bill))
+        self.assertEqual(cs.delivery_status_by, "Logi")
+        self.assertIsNotNone(cs.delivery_status_at)
+        self.assertIn("Delivery status: Picked up", cs_orders.logistics_summary(cs)["text"])
+        self.post_status(self.logistic, cs, "")
+        cs.refresh_from_db()
+        self.assertEqual((cs.delivery_status, cs.delivery_status_at, cs.delivery_status_by), ("", None, ""))
+
+    def test_cs_and_packers_cannot_set_it_and_see_no_menu(self):
+        cs = self.draft(delivery_at=at(1))
+        for user in (self.cs_user, self.packer):
+            self.assertNotEqual(self.post_status(user, cs, "completed").status_code, 200)
+            cs.refresh_from_db()
+            self.assertEqual(cs.delivery_status, "")
+            page = self.client.get(reverse("backoffice:cs_orders"))
+            self.assertNotContains(page, 'class="dstatus-set"')
+        self.as_user(self.logistic)
+        self.assertContains(self.client.get(reverse("backoffice:cs_orders")), 'class="dstatus-set"')
+
+    def test_pickups_cancelled_and_unknown_values_are_refused(self):
+        pickup = self.draft(delivery_at=at(1), is_delivery=False, pickup_branch_id=str(self.bio.id))
+        gone = cs_orders.cancel(self.draft(delivery_at=at(1)), self.agent)
+        live = self.draft(delivery_at=at(1))
+        for cs, value in ((pickup, "on_going"), (gone, "on_going"), (live, "lost")):
+            self.assertEqual(self.post_status(self.logistic, cs, value).status_code, 400)
+            cs.refresh_from_db()
+            self.assertEqual(cs.delivery_status, "")
+
+    def test_filters_by_delivery_status_and_not_this_driver(self):
+        going = self.draft(delivery_at=at(1), driver_id=str(self.navee.id))
+        cs_orders.set_delivery_status(going.id, "on_going", self.logistic)
+        done = self.draft(delivery_at=at(1))
+        cs_orders.set_delivery_status(done.id, "completed", self.logistic)
+        unset = self.draft(delivery_at=at(1))
+        pickup = self.draft(delivery_at=at(1), is_delivery=False, pickup_branch_id=str(self.bio.id))
+        self.as_user(self.cs_user)
+        url = reverse("backoffice:cs_orders")
+        refs = lambda params: sorted(r["cs"].reference for r in self.client.get(url, params).context["rows"])
+        self.assertEqual(refs({"dstatus": "on_going"}), [going.reference])
+        self.assertEqual(refs({"dstatus": "completed"}), [done.reference])
+        self.assertEqual(refs({"dstatus": "none"}), [unset.reference])
+        self.assertEqual(refs({"xdriver": str(self.navee.id)}),
+                         sorted([done.reference, unset.reference, pickup.reference]))
+        self.assertEqual(len(refs({"dstatus": "junk", "xdriver": "junk"})), 4)
+        page = self.client.get(url, {"dstatus": "on_going", "xdriver": str(self.navee.id)})
+        self.assertContains(page, 'name="dstatus" value="on_going"')        # kept for Export
+        self.assertContains(page, f'name="xdriver" value="{self.navee.id}"')
+
+    def test_export_follows_them(self):
+        from unittest import mock
+        from bravepos import logistics_sheet
+        other = Driver.objects.create(name="Inter Express")
+        a = cs_orders.place(self.draft(delivery_at=at(1), driver_id=str(self.navee.id), payment_method="cash"), self.agent)
+        b = cs_orders.place(self.draft(delivery_at=at(1), driver_id=str(other.id), payment_method="cash"), self.agent)
+        cs_orders.set_delivery_status(b.id, "picked_up", self.logistic)
+        cs_orders.place(self.draft(delivery_at=at(1), driver_id=str(other.id), payment_method="cash"), self.agent)
+        day = (timezone.localdate() + datetime.timedelta(days=1)).isoformat()
+        self.as_user(self.logistic)
+        with mock.patch.object(logistics_sheet, "export", return_value=("https://sheet/#gid=1", "t", 1)) as export:
+            self.client.post(reverse("backoffice:cs_orders_export_sheet"),
+                             {"from": day, "to": day, "xdriver": str(self.navee.id), "dstatus": "picked_up"})
+        orders, *_rest, label = export.call_args.args
+        self.assertEqual(([o.reference for o in orders], label),
+                         ([b.reference], "Not Navee Car · Delivery status: Picked up"))
+        self.assertNotIn(a.reference, [o.reference for o in orders])

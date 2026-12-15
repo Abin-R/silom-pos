@@ -41,6 +41,8 @@
     {% if driver_param %}<input type="hidden" name="driver" value="{{ driver_param }}">{% endif %}
     {% if vehicle %}<input type="hidden" name="vehicle" value="{{ vehicle }}">{% endif %}
     {% if source_param %}<input type="hidden" name="source" value="{{ source_param }}">{% endif %}
+    {% if xdriver %}<input type="hidden" name="xdriver" value="{{ xdriver }}">{% endif %}
+    {% if dstatus %}<input type="hidden" name="dstatus" value="{{ dstatus }}">{% endif %}
     <button type="submit" class="btn" title="Placed and fulfilled orders for these dates and this driver">Export to Google Sheet</button>
   </form>
   {% endif %}
@@ -88,6 +90,24 @@
       <option value="none" {% if driver_param == 'none' %}selected{% endif %}>No driver yet</option>
       {% for d in all_drivers %}
         <option value="{{ d.id }}" {% if driver_param == d.id|stringformat:'s' %}selected{% endif %}>{{ d.name }}{% if not d.active %} (off){% endif %}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% comment %}The opposite of the driver filter (owner, 2026-12-15): every order but this driver's, pickups and driverless deliveries included.{% endcomment %}
+  <div class="ctl">
+    <select name="xdriver" form="filterForm" aria-label="Not this driver" onchange="this.form.submit()" id="xdriverFilter">
+      <option value="">Exclude no driver</option>
+      {% for d in all_drivers %}
+        <option value="{{ d.id }}" {% if xdriver == d.id|stringformat:'s' %}selected{% endif %}>Not {{ d.name }}{% if not d.active %} (off){% endif %}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% comment %}Where a delivery is on the road (owner, 2026-12-15): any choice shows deliveries only.{% endcomment %}
+  <div class="ctl">
+    <select name="dstatus" form="filterForm" aria-label="Delivery status" onchange="this.form.submit()" id="dstatusFilter">
+      <option value="">Any delivery status</option>
+      {% for code, label in delivery_status_filters %}
+        <option value="{{ code }}" {% if dstatus == code %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
   </div>
@@ -159,7 +179,21 @@
                 <span class="tag t-purple">Pickup</span> {{ cs.pickup_branch.name|default:"" }}
               {% endif %}
             </td>
-            <td>{% if cs.is_delivery %}{{ cs.driver.name|default:"—" }}{% endif %}</td>
+            <td>
+              {% if cs.is_delivery %}
+                {{ cs.driver.name|default:"—" }}
+                {% if can_set_delivery_status and cs.status != 'cancelled' %}
+                  <div><select class="dstatus-set" aria-label="Delivery status of {{ cs.reference }}" style="font-size:12px;margin-top:4px"
+                               data-url="{% url 'backoffice:cs_order_delivery_status' order_id=cs.id %}" data-was="{{ cs.delivery_status }}">
+                    <option value="">Not set</option>
+                    {% for code, label in delivery_statuses %}<option value="{{ code }}" {% if cs.delivery_status == code %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                  </select></div>
+                {% elif cs.delivery_status %}
+                  <div><span class="tag {% if cs.delivery_status == 'completed' %}t-ok{% elif cs.delivery_status == 'picked_up' %}t-info{% else %}t-low{% endif %}" style="margin-top:4px">{{ cs.get_delivery_status_display }}</span></div>
+                {% endif %}
+                {% if cs.delivery_status_at %}<div style="font-size:11px;color:var(--mut)" class="dstatus-when">{{ cs.delivery_status_at|date:"j M H:i" }}{% if cs.delivery_status_by %} · {{ cs.delivery_status_by }}{% endif %}</div>{% endif %}
+              {% endif %}
+            </td>
             <td class="r money">
               ฿{{ cs.total|floatformat:2|intcomma }}
               {% if cs.status == 'placed' and cs.outstanding > 0 %}
@@ -253,6 +287,34 @@
   });
 })();
 </script>
+
+{% if can_set_delivery_status %}
+{% comment %}Logistics sets a delivery's status from its row; it saves at once.{% endcomment %}
+<script>
+(function () {
+  const csrf = document.querySelector('#assignForm [name=csrfmiddlewaretoken]').value;
+  document.querySelectorAll('.dstatus-set').forEach((sel) => sel.addEventListener('change', async () => {
+    const body = new URLSearchParams({delivery_status: sel.value});
+    sel.disabled = true;
+    try {
+      const res = await fetch(sel.dataset.url, {method: 'POST', credentials: 'same-origin', body,
+                                                headers: {'X-CSRFToken': csrf}});
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error((data.errors || [`The server answered ${res.status}.`]).join(' '));
+      sel.dataset.was = data.delivery_status;
+      const cell = sel.closest('td');
+      let when = cell.querySelector('.dstatus-when');
+      if (!when) { when = document.createElement('div'); when.className = 'dstatus-when'; when.style.cssText = 'font-size:11px;color:var(--mut)'; cell.appendChild(when); }
+      when.textContent = data.at ? `${data.at}${data.by ? ' · ' + data.by : ''}` : '';
+      window.boToast ? window.boToast(`${data.reference}: ${data.label}.`) : null;
+    } catch (err) {
+      sel.value = sel.dataset.was;
+      alert(`Delivery status not saved: ${err.message}`);
+    } finally { sel.disabled = false; }
+  }));
+})();
+</script>
+{% endif %}
 
 <script>
 (function () {
