@@ -51,6 +51,22 @@ export async function loadReadOnly(): Promise<boolean> {
   }
 }
 
+/** The same answer from this tablet alone, never the network: for the app
+ *  lock (app/_layout.tsx), which must not wait on wifi that is still waking
+ *  up.  A session saved before the server sent the flag counts as not CS,
+ *  unless a screen has already asked the server during this run. */
+export async function savedReadOnly(): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(AUTH_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!parsed?.token || !parsed?.branch?.id) return false;
+    if (typeof parsed.branch.is_cs === "boolean") return parsed.branch.is_cs;
+    return cache !== null && cache.token === parsed.token ? cache.value : false;
+  } catch {
+    return false;
+  }
+}
+
 /** True when the signed-in branch is the CS team branch. Loads once per mount. */
 export function useReadOnly(): boolean {
   const [readOnly, setReadOnly] = useState(false);

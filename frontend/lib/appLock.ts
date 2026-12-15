@@ -22,6 +22,9 @@
  * went up, the customer paid at +10 s, the lock signed out at +12 s, and no
  * bill was saved). While a QR waits the screen holds the lock (`holdLock`);
  * coming back, the QR is still there and its poll finds the payment.
+ *
+ * The CS team branch's tablet is never locked (app/_layout.tsx): it is the
+ * kitchen-slip printer, read-only, and ending its session stops the printing.
  */
 import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";

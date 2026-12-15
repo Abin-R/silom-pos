@@ -12,6 +12,7 @@ import { initLanguage, t as tr } from "../lib/i18n";
 import { throttleBeforeSend } from "../lib/sentryThrottle";
 import { initLogRocket } from "../lib/logrocket";
 import { endSession, startAppLock } from "../lib/appLock";
+import { savedReadOnly } from "../lib/readOnly";
 import { PrinterHost } from "../lib/printerHost";
 import { startOtaAutoUpdate } from "../lib/otaAutoUpdate";
 import { startStoreUpdateCheck } from "../lib/storeUpdate";
@@ -95,6 +96,12 @@ function RootLayout() {
   // next person to pick it up starts at the PIN pad. See lib/appLock.
   // Navigate first: the logout call can hang on wifi that is still waking up,
   // and the screen must not sit on the sale while it does.
+  //
+  // Except at the CS team branch (lib/readOnly): its tablet is the kitchen-slip
+  // printer and stays signed in. Ending its session stops the background slip
+  // printing (lib/useCsSlipPrinting) until someone signs in again, and the
+  // tablet is read-only, so nobody can sell as the last person anyway. The
+  // check reads the saved sign-in, never the network.
   const pathname = usePathname();
   const pathRef = useRef(pathname);
   useEffect(() => { pathRef.current = pathname; }, [pathname]);
@@ -102,8 +109,11 @@ function RootLayout() {
     () =>
       startAppLock(() => {
         if (pathRef.current === "/") return;
-        toPinPad();
-        endSession();
+        savedReadOnly().catch(() => false).then((cs) => {
+          if (cs) return;
+          toPinPad();
+          endSession();
+        });
       }),
     [],
   );
