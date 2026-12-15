@@ -58,6 +58,18 @@ class ImportTests(ImportTestCase):
         self.assertEqual(cs.customer_note, "Please call")
         self.assertEqual(cs_peak.channel_for(cs), "tiktok_shop")
 
+    def test_outside_bangkok_is_temperature_controlled_as_in_shopster(self):
+        # Owner, 2026-12-15: Shopster's Bangkok postcodes go by bike; any
+        # other was its manual delivery, now Temperature Controlled.  The fee
+        # stays TikTok's shipping fee.
+        bkk, _ = cs_imports.import_tiktok_order(tiktok())
+        cm, _ = cs_imports.import_tiktok_order(tiktok(
+            order_id="582732", address="99/1 Nimman Rd , Mueang Chiang Mai, Chiang Mai, 50200, Thailand"))
+        self.assertEqual((bkk.vehicle, cm.vehicle), ("bike", "temp"))
+        self.assertEqual(cm.delivery_fee, Decimal("40.00"))
+        self.assertEqual(cs_imports._postcode("Soi 12345, Bang Rak, Bangkok, 10500, Thailand"), "10500")
+        self.assertEqual(cs_imports._vehicle("no postcode here"), "temp")
+
     def test_sending_it_twice_imports_it_once(self):
         first, _ = cs_imports.import_tiktok_order(tiktok())
         again, created = cs_imports.import_tiktok_order(tiktok())

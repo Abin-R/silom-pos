@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime
 import secrets
 import uuid
+from decimal import Decimal
 
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import models
@@ -3071,7 +3072,10 @@ class CsOrder(models.Model):
         ("transfer", "Transfer"),
         ("cash", "Cash"),
     ]
-    VEHICLE_CHOICES = [("bike", "Bike"), ("car", "Car")]
+    # "temp": Shopster's manual delivery, "Temperature Controlled Delivery" —
+    # a fixed fee (TEMP_CONTROLLED_FEE), no Lalamove quote (owner, 2026-12-15).
+    VEHICLE_CHOICES = [("bike", "Bike"), ("car", "Car"), ("temp", "Temperature Controlled")]
+    TEMP_CONTROLLED_FEE = Decimal("250")
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     # "CS000123": what the customer is told before anything is paid.  The

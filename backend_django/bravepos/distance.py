@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 URL = "https://maps.googleapis.com/maps/api/distancematrix/json"
 TIMEOUT = 8
 # Shopster's BIO HOUSE buffers, added to the driving minutes.
-BUFFER_MINUTES = {"bike": 40, "car": 45}
+# Temperature Controlled goes by car (Shopster's manual deliveries were).
+BUFFER_MINUTES = {"bike": 40, "car": 45, "temp": 45}
 
 
 def measure(lat, lng, vehicle="bike"):

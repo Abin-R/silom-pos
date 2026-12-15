@@ -69,11 +69,12 @@
     <a class="{% if kind == 'delivery' %}on{% endif %}" href="?{% qs_replace request kind='delivery' page=None %}">Delivery</a>
     <a class="{% if kind == 'pickup' %}on{% endif %}" href="?{% qs_replace request kind='pickup' page=None %}">Pickup</a>
   </div>
-  {% comment %}A delivery's vehicle (owner, 2026-12-15): Bike or Car shows deliveries only.{% endcomment %}
+  {% comment %}A delivery's vehicle (owner, 2026-12-15): Bike, Car or Temperature Controlled shows deliveries only.{% endcomment %}
   <div class="seg" id="vehicleSeg">
     <a class="{% if not vehicle %}on{% endif %}" href="?{% qs_replace request vehicle=None page=None %}">Any vehicle</a>
     <a class="{% if vehicle == 'bike' %}on{% endif %}" href="?{% qs_replace request vehicle='bike' page=None %}">Bike</a>
     <a class="{% if vehicle == 'car' %}on{% endif %}" href="?{% qs_replace request vehicle='car' page=None %}">Car</a>
+    <a class="{% if vehicle == 'temp' %}on{% endif %}" href="?{% qs_replace request vehicle='temp' page=None %}">Temperature Controlled</a>
   </div>
   <div class="ctl">
     <select name="source" form="filterForm" aria-label="Order source" onchange="this.form.submit()" id="sourceFilter">
