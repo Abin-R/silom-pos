@@ -386,21 +386,32 @@ def orders_page(request):
         status = "open"
     kind = request.GET.get("kind") or ""
     driver_param = request.GET.get("driver") or ""
+    vehicle, source = _vehicle_source(request.GET)
 
     qs = CsOrder.objects.select_related("order", "pickup_branch", "driver")
-    qs = _filter_list(qs, dfrom, dto, kind, driver_param, query)
+    qs = _filter_list(qs, dfrom, dto, kind, driver_param, query, vehicle, source)
     counts = qs.aggregate(**{key: Count("id", filter=Q(status__in=wanted)) if wanted else Count("id")
                              for key, _, wanted in LIST_STATUSES})
     wanted = dict((key, w) for key, _, w in LIST_STATUSES)[status]
     if wanted:
         qs = qs.filter(status__in=wanted)
     qs = qs.order_by(F("delivery_at").asc(nulls_first=True), "reference")
-    return _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param)
+    return _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param,
+                        vehicle, source)
 
 
-def _filter_list(qs, dfrom, dto, kind, driver_param, query=""):
+def _vehicle_source(params):
+    """The Bike/Car and order-source filters, only ever a known value."""
+    vehicle = params.get("vehicle") or ""
+    source = params.get("source") or ""
+    return (vehicle if vehicle in dict(CsOrder.VEHICLE_CHOICES) else "",
+            source if source in cs_orders.SOURCES else "")
+
+
+def _filter_list(qs, dfrom, dto, kind, driver_param, query="", vehicle="", source=""):
     """The orders list's filters: a search across every date, else the dates;
-    then delivery/pickup and the driver."""
+    then delivery/pickup, the driver, the vehicle (a delivery's) and the
+    order source (owner, 2026-12-15)."""
     if query:
         # Phones are stored as +66…: "0812345678" is found as "812345678".
         digits = "".join(ch for ch in query if ch.isdigit()).lstrip("0")
@@ -424,6 +435,10 @@ def _filter_list(qs, dfrom, dto, kind, driver_param, query=""):
         qs = qs.filter(is_delivery=True, driver__isnull=True)
     elif driver_param:
         qs = qs.filter(driver_id=driver_param) if _is_uuid(driver_param) else qs.none()
+    if vehicle:
+        qs = qs.filter(is_delivery=True, vehicle=vehicle)
+    if source:
+        qs = qs.filter(source=source)
     return qs
 
 
@@ -445,14 +460,18 @@ def orders_export_sheet(request):
     in its own browser tab, which goes straight to the new sheet."""
     from bravepos import logistics_sheet
     dfrom, dto, kind, driver_param = _list_params(request.POST)
+    vehicle, source = _vehicle_source(request.POST)
     qs = _filter_list(CsOrder.objects.select_related("order", "pickup_branch", "driver"),
-                      dfrom, dto, kind, driver_param)
+                      dfrom, dto, kind, driver_param, "", vehicle, source)
     qs = qs.filter(status__in=("placed", "fulfilled"), delivery_at__isnull=False).order_by("delivery_at", "reference")
     label = ""
     if driver_param == "none":
         label = "No driver"
     elif driver_param and _is_uuid(driver_param):
         label = getattr(Driver.objects.filter(pk=driver_param).first(), "name", "")
+    # FILTERED TEXT names every filter in use, as the add-on named its text filter.
+    label = " · ".join(x for x in (label, dict(CsOrder.VEHICLE_CHOICES).get(vehicle, ""),
+                                   cs_orders.SOURCES.get(source, ("",))[0]) if x)
     try:
         url, _name, _count = logistics_sheet.export(list(qs), dfrom, dto, label)
     except logistics_sheet.SheetError as exc:
@@ -461,18 +480,22 @@ def orders_export_sheet(request):
     return redirect(url)
 
 
-def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param):
+def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param,
+                 vehicle="", source=""):
     page_obj = Paginator(qs, LIST_PAGE_SIZE).get_page(request.GET.get("page"))
     rows = [{"cs": cs, "items_line": _items_line(cs.items),
              "day": timezone.localtime(cs.delivery_at).date() if cs.delivery_at else None,
              "source_label": cs_orders.SOURCES.get(cs.source, (cs.source,))[0]}
             for cs in page_obj]
     keep = {k: v for k, v in {"q": query, "status": status, "kind": kind, "driver": driver_param,
+                              "vehicle": vehicle, "source": source,
                               "from": request.GET.get("from"), "to": request.GET.get("to")}.items() if v}
     return render(request, "backoffice/cs_orders.html", {
         "active": "cs_orders", "hide_branch": True, "hide_dates": bool(query),
         "date_from": dfrom.isoformat(), "date_to": dto.isoformat(), "today": today,
         "query": query, "status": status, "kind": kind, "driver_param": driver_param,
+        "vehicle": vehicle, "source_param": source,
+        "sources": [(code, label) for code, (label, _chat) in cs_orders.SOURCES.items()],
         "statuses": [(key, label, counts[key]) for key, label, _ in LIST_STATUSES],
         "rows": rows, "page_obj": page_obj, "paginator": page_obj.paginator,
         # Only the links and buttons this account may use (backoffice.middleware).

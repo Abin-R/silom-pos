@@ -39,6 +39,8 @@
     <input type="hidden" name="to" value="{{ date_to }}">
     {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
     {% if driver_param %}<input type="hidden" name="driver" value="{{ driver_param }}">{% endif %}
+    {% if vehicle %}<input type="hidden" name="vehicle" value="{{ vehicle }}">{% endif %}
+    {% if source_param %}<input type="hidden" name="source" value="{{ source_param }}">{% endif %}
     <button type="submit" class="btn" title="Placed and fulfilled orders for these dates and this driver">Export to Google Sheet</button>
   </form>
   {% endif %}
@@ -49,6 +51,7 @@
 {% block filter_extra %}
   <input type="hidden" name="status" value="{{ status }}">
   {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+  {% if vehicle %}<input type="hidden" name="vehicle" value="{{ vehicle }}">{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -63,6 +66,20 @@
     <a class="{% if not kind %}on{% endif %}" href="?{% qs_replace request kind=None page=None %}">All</a>
     <a class="{% if kind == 'delivery' %}on{% endif %}" href="?{% qs_replace request kind='delivery' page=None %}">Delivery</a>
     <a class="{% if kind == 'pickup' %}on{% endif %}" href="?{% qs_replace request kind='pickup' page=None %}">Pickup</a>
+  </div>
+  {% comment %}A delivery's vehicle (owner, 2026-12-15): Bike or Car shows deliveries only.{% endcomment %}
+  <div class="seg" id="vehicleSeg">
+    <a class="{% if not vehicle %}on{% endif %}" href="?{% qs_replace request vehicle=None page=None %}">Any vehicle</a>
+    <a class="{% if vehicle == 'bike' %}on{% endif %}" href="?{% qs_replace request vehicle='bike' page=None %}">Bike</a>
+    <a class="{% if vehicle == 'car' %}on{% endif %}" href="?{% qs_replace request vehicle='car' page=None %}">Car</a>
+  </div>
+  <div class="ctl">
+    <select name="source" form="filterForm" aria-label="Order source" onchange="this.form.submit()" id="sourceFilter">
+      <option value="">Any source</option>
+      {% for code, label in sources %}
+        <option value="{{ code }}" {% if source_param == code %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
   </div>
   <div class="ctl">
     <svg><use href="#i-truck"/></svg>
