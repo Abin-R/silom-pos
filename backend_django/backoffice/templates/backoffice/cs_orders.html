@@ -198,6 +198,28 @@
   <pre id="summaryText" style="margin:0;padding:14px 18px;white-space:pre-wrap;word-break:break-word;font:inherit;font-size:13.5px;max-height:70vh;overflow:auto"></pre>
 </dialog>
 
+{% if auto_refresh_seconds %}
+{% comment %}
+  Packers keep this page open in place of the old Google Calendar: it reloads
+  itself every minute, keeping the filters and the scroll position, but never
+  while an order's summary is open (it waits until it is closed).
+{% endcomment %}
+<script>
+(function () {
+  const every = {{ auto_refresh_seconds }} * 1000;
+  const key = 'csOrdersScroll';
+  const saved = sessionStorage.getItem(key);
+  if (saved !== null) { window.scrollTo(0, +saved); sessionStorage.removeItem(key); }
+  setInterval(() => {
+    const dlg = document.getElementById('summaryDlg');
+    if (document.hidden || (dlg && dlg.open)) return;   // reading, or not looking: next minute
+    sessionStorage.setItem(key, String(window.scrollY));
+    window.location.reload();
+  }, every);
+})();
+</script>
+{% endif %}
+
 <script>
 (function () {
   const dlg = document.getElementById('summaryDlg');

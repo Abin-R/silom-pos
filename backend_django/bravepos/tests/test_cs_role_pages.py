@@ -51,6 +51,12 @@ class RolePagesTests(CsOrderTestCase):
         self.assertNotIn("Open the order", summary.json()["text"])     # no link it cannot open
         self.assertNotEqual(c.post(reverse("backoffice:cs_orders_assign_driver"), {"order": [str(cs.id)]}).status_code, 302)
         self.assertNotEqual(c.get(reverse("backoffice:cs_take_order")).status_code, 200)
+        # It refreshes itself every minute for packers, and only for them.
+        self.assertEqual(page.context["auto_refresh_seconds"], 60)
+        self.assertContains(page, "window.location.reload()")
+        cs_page = self.client_for("cs").get(reverse("backoffice:cs_orders"))
+        self.assertEqual(cs_page.context["auto_refresh_seconds"], 0)
+        self.assertNotContains(cs_page, "window.location.reload()")
         # The packer's own pages still work.
         self.assertEqual(c.get(reverse("backoffice:production_packing")).status_code, 200)
 
