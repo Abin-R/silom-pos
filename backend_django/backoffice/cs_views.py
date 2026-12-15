@@ -33,6 +33,7 @@ from bravepos.gateways import get_shop_settings
 
 logger = logging.getLogger(__name__)
 from bravepos.cs_orders import CsOrderError
+from backoffice.middleware import may_open
 from bravepos.models import CsOrder, CsSlip, Driver
 
 
@@ -257,7 +258,7 @@ def order_logistics_summary(request, order_id):
     """The order as Shopster's Google Calendar event showed it, for the
     orders list's "View summary" (cs_orders.logistics_summary)."""
     cs = get_object_or_404(CsOrder.objects.select_related("order", "pickup_branch", "driver"), pk=order_id)
-    return JsonResponse(cs_orders.logistics_summary(cs))
+    return JsonResponse(cs_orders.logistics_summary(cs, order_link=may_open(request.user, "cs_take_order")))
 
 
 @login_required
@@ -474,6 +475,11 @@ def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, dr
         "query": query, "status": status, "kind": kind, "driver_param": driver_param,
         "statuses": [(key, label, counts[key]) for key, label, _ in LIST_STATUSES],
         "rows": rows, "page_obj": page_obj, "paginator": page_obj.paginator,
+        # Only the links and buttons this account may use (backoffice.middleware).
+        "can_take_order": may_open(request.user, "cs_take_order"),
+        "can_assign": may_open(request.user, "cs_orders_assign_driver", write=True),
+        "can_export": may_open(request.user, "cs_orders_export_sheet", write=True),
+        "can_drivers": may_open(request.user, "cs_drivers"),
         "qs": urlencode(keep), "back": request.get_full_path(),
         "drivers": Driver.objects.filter(active=True),
         "all_drivers": Driver.objects.all(),
