@@ -135,6 +135,37 @@ class PagesTests(CsOrderTestCase):
         self.assertEqual(self.refs(self.client.get(url, {"driver": "none"})), [nobody.reference])
         self.assertEqual(self.refs(self.client.get(url, {"driver": "junk"})), [])
 
+    def test_filters_by_vehicle_and_source(self):
+        # Owner, 2026-12-15: Bike/Car (deliveries only) and the order source.
+        bike = self.draft(delivery_at=at(1), vehicle="bike")
+        car = self.draft(delivery_at=at(1), vehicle="car")
+        tiktok = self.draft(delivery_at=at(1), vehicle="car", source="tiktok_shop", chat_url="")
+        pickup = self.draft(delivery_at=at(1), is_delivery=False, pickup_branch_id=str(self.bio.id))
+        url = reverse("backoffice:cs_orders")
+        self.assertEqual(sorted(self.refs(self.client.get(url, {"vehicle": "bike"}))), [bike.reference])
+        self.assertEqual(sorted(self.refs(self.client.get(url, {"vehicle": "car"}))),
+                         sorted([car.reference, tiktok.reference]))
+        self.assertEqual(self.refs(self.client.get(url, {"source": "tiktok_shop"})), [tiktok.reference])
+        self.assertEqual(self.refs(self.client.get(url, {"source": "tiktok_shop", "vehicle": "bike"})), [])
+        self.assertIn(pickup.reference, self.refs(self.client.get(url, {"source": "line"})))
+        # Unknown values are ignored, never an error.
+        self.assertEqual(len(self.refs(self.client.get(url, {"vehicle": "boat", "source": "x"}))), 4)
+        page = self.client.get(url, {"source": "tiktok_shop", "vehicle": "car"})
+        self.assertContains(page, 'name="source" value="tiktok_shop"')      # kept for Export
+        self.assertContains(page, 'name="vehicle" value="car"')
+
+    def test_export_follows_the_vehicle_and_source_filters(self):
+        from unittest import mock
+        from bravepos import logistics_sheet
+        car = cs_orders.place(self.draft(delivery_at=at(1), vehicle="car", payment_method="cash"), self.agent)
+        cs_orders.place(self.draft(delivery_at=at(1), vehicle="bike", payment_method="cash"), self.agent)
+        day = (timezone.localdate() + datetime.timedelta(days=1)).isoformat()
+        with mock.patch.object(logistics_sheet, "export", return_value=("https://sheet/#gid=1", "t", 1)) as export:
+            self.client.post(reverse("backoffice:cs_orders_export_sheet"),
+                             {"from": day, "to": day, "vehicle": "car", "source": "line"})
+        orders, *_rest, label = export.call_args.args
+        self.assertEqual(([o.reference for o in orders], label), ([car.reference], "Car · LINE"))
+
     def test_ticking_orders_gives_them_a_driver_and_goes_back(self):
         a, b = self.draft(delivery_at=at(1)), self.draft(delivery_at=at(1))
         back = reverse("backoffice:cs_orders") + "?status=draft"
