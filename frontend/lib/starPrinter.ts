@@ -109,6 +109,8 @@ export type CsSlip = {
   // The slip as printed, line for line in Shopster's layout
   // (bravepos.cs_orders.slip_lines).  When present, nothing else is drawn.
   lines?: string[];
+  // Entries of ``lines`` (from 0) printed in bold: the customer's comment.
+  bold_lines?: number[];
 };
 
 export type ReceiptOrder = {

@@ -225,8 +225,10 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
   const cs = order.doc_type === "cs_slip" ? order.cs_slip : undefined;
   // Shopster's slip, kept as the kitchen knows it (owner, 2026-12-08): the
   // server sends the lines and they are printed as they are, one font, left
-  // aligned, like the old POS app's printOriginalText.
+  // aligned, like the old POS app's printOriginalText.  The lines the server
+  // names in bold_lines (the customer's comment) print in bold.
   if (cs && cs.lines && cs.lines.length) {
+    const bold = new Set(cs.bold_lines ?? []);
     return (
       <View
         ref={ref}
@@ -234,7 +236,9 @@ export const ReceiptImage = forwardRef<ViewInstance, Props>(({ order, shop, onLo
         style={[s.root, typeof rightPad === "number" ? { paddingRight: rightPad } : null]}
       >
         {cs.lines.map((text, i) => (
-          <Text key={i} style={s.packerText} textBreakStrategy="simple">{text === "" ? " " : text}</Text>
+          <Text key={i} style={bold.has(i) ? [s.packerText, s.bold] : s.packerText} textBreakStrategy="simple">
+            {text === "" ? " " : text}
+          </Text>
         ))}
       </View>
     );
