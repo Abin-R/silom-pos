@@ -133,7 +133,8 @@ def delivery_quote(request):
         result = cs_orders.delivery_quote(data.get("lat"), data.get("lng"), data.get("vehicle", "bike"))
     except CsOrderError as exc:
         return _refused(exc)
-    return JsonResponse({"quote": _money(result["quote"]), "fee": _money(result["fee"])})
+    return JsonResponse({"quote": _money(result["quote"]) if result["quote"] is not None else None,
+                         "fee": _money(result["fee"])})
 
 
 @login_required
@@ -349,6 +350,7 @@ def take_order_page(request, order_id=None):
         # The time field's list: whole hours, 24 h.  Other times are typed.
         "hours": [f"{h:02d}:00" for h in range(24)],
         "maps_key": getattr(settings, "GOOGLE_MAPS_BROWSER_KEY", ""),
+        "temp_controlled_fee": CsOrder.TEMP_CONTROLLED_FEE,
     })
 
 

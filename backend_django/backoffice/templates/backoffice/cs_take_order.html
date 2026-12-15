@@ -235,6 +235,7 @@
             <div class="seg sm" id="toVehicle">
               <button type="button" data-v="bike" class="on">Bike</button>
               <button type="button" data-v="car">Car</button>
+              <button type="button" data-v="temp" title="Fixed fee, no Lalamove quote">Temperature Controlled</button>
             </div>
           </div>
           <div class="field">
@@ -877,6 +878,15 @@
     $('toQuoteHint').textContent = hint;
     dirty = true; render();
   }
+  // Temperature Controlled (Shopster's manual delivery): a fixed fee, no
+  // Lalamove quote; CS can still change it.
+  const TEMP_FEE = Number('{{ temp_controlled_fee }}');
+  function applyFixed() {
+    quoteTicket++;
+    $('f-fee').value = TEMP_FEE; delete $('f-fee').dataset.quote;
+    $('toQuoteHint').textContent = `Temperature Controlled: fixed ${baht(TEMP_FEE)}. Change it if it doesn't fit.`;
+    dirty = true; render();
+  }
   function applyQuote(q) {
     $('f-fee').value = Number(q.fee); $('f-fee').dataset.quote = q.quote;
     $('toQuoteHint').textContent = `Lalamove ${baht(q.quote)} + 12.5% = ${baht(q.fee)}. Change it if it doesn't fit.`;
@@ -887,6 +897,7 @@
   let quoteTicket = 0;
   async function requote() {
     if (mode !== 'delivery') return;
+    if (vehicle === 'temp') { applyFixed(); return; }
     const lat = $('f-lat').value.trim(), lng = $('f-lng').value.trim();
     if (!lat || !lng) return;
     const ticket = ++quoteTicket;
@@ -899,6 +910,7 @@
     }
   }
   $('toQuote').addEventListener('click', () => run(async () => {
+    if (vehicle === 'temp') { applyFixed(); return; }
     const lat = $('f-lat').value.trim(), lng = $('f-lng').value.trim();
     if (!lat || !lng) throw new Error('Put the pin on the map first.');
     quoteTicket++;

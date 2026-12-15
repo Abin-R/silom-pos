@@ -32,6 +32,7 @@ share those ids; the Seller SKU does not have that problem.
 from __future__ import annotations
 
 import datetime
+import re
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
@@ -47,6 +48,30 @@ DELIVERY_HOUR = 7
 CARRIER = "Inter Express"
 STAFF_NAME = "TikTok import"
 ZERO = Decimal("0")
+# Shopster's list (custom132_tiktok_shop_order): a TikTok order to any other
+# postcode was its manual delivery, now "Temperature Controlled" (owner,
+# 2026-12-15).  The fee stays TikTok's shipping fee.
+BANGKOK_POSTCODES = frozenset((
+    "10110 10260 10600 10510 10230 10900 10150 10001 10002 10003 10210 10400 10300 10303 10170 "
+    "10140 10700 10240 10250 10220 10120 10160 10800 10500 10330 10100 10200 10520 10310 10530 "
+    "10010 10320 12120 13180 12110 12130 12150 11150 11130 11110 11140 11120 11000 10550 10560 "
+    "10540 10130 10290 10270 10280").split())
+
+
+def _postcode(address):
+    """The postcode in shopify_django_app's "detail, district, province,
+    postcode, country" address; else the last five-digit number in it."""
+    m = re.search(r",\s*(\d{5})\s*,[^,]*$", address or "")
+    if m:
+        return m.group(1)
+    found = re.findall(r"\b\d{5}\b", address or "")
+    return found[-1] if found else ""
+
+
+def _vehicle(address):
+    """As Shopster: a Bangkok postcode goes by bike, any other (or none) is
+    Temperature Controlled."""
+    return "bike" if _postcode(address) in BANGKOK_POSTCODES else "temp"
 
 
 class ImportRefused(Exception):
@@ -163,7 +188,7 @@ def import_tiktok_order(data):
         address_info=str(data.get("address_info") or "").strip()[:300],
         recipient_name=str(data.get("recipient") or "").strip()[:200],
         recipient_phone=customers.to_e164(str(data.get("phone") or "")) or "",
-        delivery_fee=shipping,
+        delivery_fee=shipping, vehicle=_vehicle(str(data.get("address") or "")),
         driver=Driver.objects.filter(name__iexact=CARRIER, active=True).first(),
         extra_discount=max(discount, ZERO), extra_charge=max(-discount, ZERO),
         extra_discount_reason=f"TikTok discounts (seller ฿{seller}, platform ฿{platform})" if discount > 0 else "",

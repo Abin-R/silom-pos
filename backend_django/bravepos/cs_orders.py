@@ -995,8 +995,11 @@ def order_for_qr_token(token):
 
 # ── Delivery quote ──────────────────────────────────────────────────────────
 def delivery_quote(lat, lng, vehicle):
-    """``{"quote", "fee"}``: Lalamove's price and the fee CS charges for it."""
+    """``{"quote", "fee"}``: Lalamove's price and the fee CS charges for it.
+    Temperature Controlled is not a Lalamove delivery: no quote, its fixed fee."""
     from . import lalamove
+    if vehicle == "temp":
+        return {"quote": None, "fee": CsOrder.TEMP_CONTROLLED_FEE}
     try:
         quoted = lalamove.quote(lat, lng, vehicle)
     except lalamove.LalamoveError as exc:
