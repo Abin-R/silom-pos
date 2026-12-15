@@ -267,11 +267,17 @@
       if (!res.ok) throw new Error(`The server answered ${res.status}.`);
       const data = await res.json();
       document.getElementById('summaryTitle').textContent = data.title;
-      // Links in the text open in a new tab; everything else stays plain text.
+      // Links in the text open in a new tab; the customer's comments are in
+      // bold (bold_lines); everything else stays plain text.
       const pre = document.getElementById('summaryText');
-      data.text.split(/(https?:\/\/\S+)/).forEach((part, i) => {
-        if (i % 2) { const l = document.createElement('a'); l.href = part; l.target = '_blank'; l.rel = 'noopener'; l.textContent = part; pre.appendChild(l); }
-        else pre.appendChild(document.createTextNode(part));
+      const bold = new Set(data.bold_lines || []);
+      data.text.split('\n').forEach((line, n) => {
+        const into = bold.has(n) ? pre.appendChild(document.createElement('b')) : pre;
+        line.split(/(https?:\/\/\S+)/).forEach((part, i) => {
+          if (i % 2) { const l = document.createElement('a'); l.href = part; l.target = '_blank'; l.rel = 'noopener'; l.textContent = part; into.appendChild(l); }
+          else into.appendChild(document.createTextNode(part));
+        });
+        pre.appendChild(document.createTextNode('\n'));
       });
     } catch (err) {
       document.getElementById('summaryTitle').textContent = 'Could not load the summary';
