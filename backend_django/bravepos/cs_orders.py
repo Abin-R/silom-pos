@@ -1225,9 +1225,13 @@ def logistics_summary(cs, order_link=True):
         out += ["Comments:", cs.customer_note]
     if cs.internal_note:
         out += ["Internal note:", cs.internal_note]
-    references = cs.slips.filter(kind="reference").count() if cs.pk else 0
+    base = dj_settings.BRAVEPOS.get("PUBLIC_BASE_URL", "https://pos.rollingpinn.com")
+    # Each reference photo as a plain link (owner, 2026-12-15): Shopster's own
+    # link for an imported one, else BravePOS's photo address (signed in).
+    references = list(cs.slips.filter(kind="reference").order_by("created_at")) if cs.pk else []
     if references:
-        out.append(f"Reference photos: {references}" + (" (open the order)" if order_link else ""))
+        out.append("Reference photos:")
+        out += [s.url or f"{base}/backoffice/cs/api/orders/{cs.id}/slips/{s.id}.jpg" for s in references]
     out.append("")
     out.append(f"Products Cost: {_baht(items_subtotal(cs.items or []))}")
     out.append(f"Shipping Cost: {_baht(cs.delivery_fee or 0)}")
@@ -1247,7 +1251,6 @@ def logistics_summary(cs, order_link=True):
     out.append(f"Payment: {cs.get_payment_method_display()}, {paid}"
                + (f", {_baht(cs.outstanding)} still owed" if cs.status == "placed" and cs.outstanding else ""))
     out.append(f"Status: {cs.get_status_display()}" + (f" · taken by {cs.created_by_name}" if cs.created_by_name else ""))
-    base = dj_settings.BRAVEPOS.get("PUBLIC_BASE_URL", "https://pos.rollingpinn.com")
     if order_link:   # an account without the take-order page gets no dead link
         out += ["", f"Open the order: {base}/backoffice/cs/take-order/{cs.id}"]
     return {"title": title, "text": "\n".join(out)}

@@ -267,6 +267,10 @@ def order_slip_image(request, order_id, slip_id):
     slip = CsSlip.objects.filter(pk=slip_id, cs_order_id=order_id).first()
     if slip is None:
         raise Http404
+    # Logistics and packers open reference photos from View summary; transfer
+    # slips (proof of payment) stay with whoever can open the order.
+    if slip.kind != "reference" and not may_open(request.user, "cs_take_order"):
+        raise Http404
     if slip.url:
         return redirect(slip.url)
     response = HttpResponse(bytes(slip.data), content_type="image/jpeg")
