@@ -355,3 +355,14 @@ class DeliveryStatusAndExcludeDriverTests(CsOrderTestCase):
         self.assertEqual(([o.reference for o in orders], label),
                          ([b.reference], "Not Navee Car · Delivery status: Picked up"))
         self.assertNotIn(a.reference, [o.reference for o in orders])
+
+
+class SummaryBoldCommentsTests(CsOrderTestCase):
+    def test_the_comments_lines_are_marked_bold(self):
+        # Owner, 2026-12-15: comments stand out in View summary, like the title.
+        cs = self.draft(delivery_at=at(1), address="1 Sukhumvit\nSoi 2",
+                        customer_note="#Mini Snowflake 10\n#Santa 10")
+        data = cs_orders.logistics_summary(cs)
+        lines = data["text"].split("\n")
+        self.assertEqual([lines[i] for i in data["bold_lines"]], ["Comments:", "#Mini Snowflake 10", "#Santa 10"])
+        self.assertEqual(cs_orders.logistics_summary(self.draft(customer_note=""))["bold_lines"], [])

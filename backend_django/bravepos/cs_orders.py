@@ -1182,7 +1182,9 @@ def logistics_summary(cs, order_link=True):
     prices — plus what the event's colour and "View in Shopster" link stood
     for: the driver, a map link to the pin, payment, and a link to the order.
     The shipping distance and duration are Shopster's (bravepos.distance).
-    Returns ``{"title", "text"}``."""
+    Returns ``{"title", "text", "bold_lines"}``: ``bold_lines`` are the
+    line numbers (from 0) the dialog shows in bold, the customer's comments
+    (owner, 2026-12-15); copied text stays plain."""
     from django.conf import settings as dj_settings
     tags = [TAGS.get(t, t) for t in cs.tags or []]
     source = SOURCES.get(cs.source, (cs.source or "",))[0]
@@ -1249,8 +1251,10 @@ def logistics_summary(cs, order_link=True):
                        + (f" by {cs.delivery_status_by}" if cs.delivery_status_by else ""))
         else:
             out.append("Delivery status: not set")
+    bold = set()   # entries of ``out`` shown in bold
     if cs.customer_note:
-        out += ["Comments:", cs.customer_note]
+        bold.add(len(out))
+        out.append("Comments:\n" + cs.customer_note)
     if cs.internal_note:
         out += ["Internal note:", cs.internal_note]
     base = dj_settings.BRAVEPOS.get("PUBLIC_BASE_URL", "https://pos.rollingpinn.com")
@@ -1281,7 +1285,15 @@ def logistics_summary(cs, order_link=True):
     out.append(f"Status: {cs.get_status_display()}" + (f" · taken by {cs.created_by_name}" if cs.created_by_name else ""))
     if order_link:   # an account without the take-order page gets no dead link
         out += ["", f"Open the order: {base}/backoffice/cs/take-order/{cs.id}"]
-    return {"title": title, "text": "\n".join(out)}
+    # Any entry (an address, a note) may span lines: count them to number
+    # the bold ones.
+    bold_lines, n = [], 0
+    for i, entry in enumerate(out):
+        lines = entry.count("\n") + 1
+        if i in bold:
+            bold_lines += range(n, n + lines)
+        n += lines
+    return {"title": title, "text": "\n".join(out), "bold_lines": bold_lines}
 
 
 # ── Kitchen slips ───────────────────────────────────────────────────────────
