@@ -374,11 +374,6 @@ export default function Admin() {
         branchName: activeBranchName || undefined,
         activeKey: section,
         onNavigate: (key) => navigate(key as Section | "shop"),
-        onLogout: async () => {
-          setSidebarOpen(false);
-          await doLogout();
-          router.replace("/");
-        },
       }}
       drawerOpen={sidebarOpen}
       onDrawerChange={setSidebarOpen}
@@ -435,6 +430,10 @@ export default function Admin() {
             branchId={activeBranchId}
             branchName={activeBranchName}
             onBranchChanged={async () => {
+              await doLogout();
+              router.replace("/");
+            }}
+            onSignOut={async () => {
               await doLogout();
               router.replace("/");
             }}
@@ -6165,7 +6164,7 @@ function SelfOrderQrView({ branchId, branchName }: { branchId: string; branchNam
 const READ_ONLY_HIDDEN_SETTINGS = new Set(["Store profile", "Cash drawer", "Suggestions"]);
 
 function SettingsView({
-  isWide, canManage, isAdmin, branchId, branchName, onBranchChanged,
+  isWide, canManage, isAdmin, branchId, branchName, onBranchChanged, onSignOut,
 }: {
   isWide: boolean;
   canManage: boolean;
@@ -6173,6 +6172,8 @@ function SettingsView({
   branchId: string;
   branchName: string;
   onBranchChanged: () => Promise<void>;
+  /** Sign out sits at the foot of this list, not on the side bar (owner, 2026-12-15). */
+  onSignOut: () => Promise<void>;
 }) {
   useT(); // re-render this screen when the language changes
   // `key` is the contract, `labelKey` the presentation. The detail pane below
@@ -6322,6 +6323,21 @@ function SettingsView({
                 </TouchableOpacity>
               );
             })}
+            {/* Not a section: signs out straight away, as the side bar's
+                button did. Every role and the CS tablet see it. */}
+            <TouchableOpacity
+              style={[styles.setRow, styles.setRowSignOut]}
+              onPress={() => { void onSignOut(); }}
+              activeOpacity={0.8}
+              testID="settings-logout"
+            >
+              <View style={[styles.setIco, { backgroundColor: C.sunk }]}>
+                <Ionicons name="log-out-outline" size={19} color={C.danger} />
+              </View>
+              <Text style={[styles.setLabel, { color: C.danger }]} numberOfLines={1}>
+                {tr("nav.logout")}
+              </Text>
+            </TouchableOpacity>
           </ScrollView>
         </Panel>
       )}
@@ -7800,6 +7816,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   setLabel: { flex: 1, fontSize: 14.5, fontWeight: "600", color: C.ink2 },
+  setRowSignOut: { borderBottomWidth: 0, borderTopWidth: 1, borderTopColor: C.line2 },
 
   // Products
   catColAdmin: {

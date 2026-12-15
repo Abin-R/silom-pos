@@ -32,10 +32,20 @@
  * the foreground (at most every 15 min); the idle watcher runs only while an
  * update is waiting.
  *
+ * Whoever is signed in stays signed in through the update (owner,
+ * 2026-12-15). Right before the update screen opens, a signed-in till leaves a
+ * note (markStoreUpdate); the first launch on the new version finds it
+ * (consumeStoreUpdateMarker) and app/index.tsx resumes the session instead of
+ * ending it, as it does after an OTA restart. Only for an update this screen
+ * started, the version really changed, and within STORE_RESUME_MAX_AGE_MS: a
+ * Play auto-update of a till that was left (screen off overnight) still opens
+ * at the PIN pad — the app lock would have signed that till out anyway.
+ *
  * No-op in dev, on web, and in any build without the native module, so it is
  * safe to ship by OTA to a build that predates it.
  */
 import { AppState, BackHandler, Linking, Platform } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { requireOptionalNativeModule } from "expo";
 import Constants from "expo-constants";
 import * as Sentry from "@sentry/react-native";
@@ -67,6 +77,49 @@ const CONFIG_TIMEOUT_MS = 8_000;
 // iOS: while the "Update required" page is up, look at the backoffice switch
 // this often, so turning it off frees the till without a restart.
 const SWITCH_RECHECK_MS = 5 * 60_000;
+
+const STORE_RESUME_KEY = "bravepos:store-update-resume:v1";
+// Play's updater usually finishes in a minute or two; an iPad waits for
+// someone to tap Update in the App Store pop-up and reopen the app.
+const STORE_RESUME_MAX_AGE_MS = 30 * 60_000;
+
+function installedVersion(): string | null {
+  return Constants.expoConfig?.version ?? null;
+}
+
+/** Before the update screen opens: note whether someone is signed in, so the
+ *  new version can carry on with their session. */
+async function markStoreUpdate(signedIn: boolean): Promise<void> {
+  try {
+    if (signedIn) {
+      await AsyncStorage.setItem(
+        STORE_RESUME_KEY,
+        JSON.stringify({ at: Date.now(), from: installedVersion() }),
+      );
+    } else {
+      await AsyncStorage.removeItem(STORE_RESUME_KEY);
+    }
+  } catch {}
+}
+
+/** On launch: true once, when this launch is the new version a signed-in
+ *  till's update screen installed. Always clears the note. */
+export async function consumeStoreUpdateMarker(): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(STORE_RESUME_KEY);
+    if (!raw) return false;
+    await AsyncStorage.removeItem(STORE_RESUME_KEY);
+    const note = JSON.parse(raw);
+    const age = Date.now() - Number(note?.at);
+    const now = installedVersion();
+    return (
+      Number.isFinite(age) && age >= 0 && age < STORE_RESUME_MAX_AGE_MS &&
+      !!now && typeof note?.from === "string" && note.from !== now
+    );
+  } catch {
+    return false;
+  }
+}
 
 function loadModule(): InAppUpdates | null {
   if (__DEV__ || Platform.OS === "web") return null;
@@ -220,6 +273,7 @@ export function startStoreUpdateCheck(getPath: () => string): () => void {
       }
       showing = true;
       note("opening update screen");
+      await markStoreUpdate(getPath() !== "/");
       await mod.startUpdate();
     } catch (e: any) {
       showing = false;
@@ -257,6 +311,7 @@ export function startStoreUpdateCheck(getPath: () => string): () => void {
 
     try {
       note("opening update screen");
+      await markStoreUpdate(getPath() !== "/");
       if (Platform.OS === "android") {
         const started = await mod.startUpdate(true);
         // Play allows the immediate flow for most updates; when it doesn't,

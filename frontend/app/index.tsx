@@ -15,8 +15,8 @@
  *
  * Every launch lands here signed out — a saved session is ended, not
  * restored — and leaving the app mid-session comes back here too
- * (lib/appLock). The CS team branch's tablet is the exception: it stays
- * signed in (see "No session restore" below).
+ * (lib/appLock). Exceptions — an OTA restart, the first launch after a store
+ * update, and the CS team branch's tablet — are under "No session restore".
  *
  * Layout: this is the one screen with no navigation, so the rail's navy takes
  * the whole left panel and carries the identity. The clock is the largest
@@ -44,6 +44,7 @@ import { setAuthToken, setSentryContext } from "../lib/api";
 import { endSession } from "../lib/appLock";
 import { getDeviceId } from "../lib/deviceId";
 import { checkOnLogin, consumeResumeMarker, setBusy } from "../lib/otaAutoUpdate";
+import { consumeStoreUpdateMarker } from "../lib/storeUpdate";
 import { C, MONO, R } from "../lib/theme";
 import { Btn } from "../lib/ui";
 import { isWideSize } from "../components/AppShell";
@@ -98,9 +99,11 @@ export default function Login() {
   // ended here rather than resumed. Leaving the app mid-session is handled by
   // lib/appLock.
   //
-  // Two exceptions. The app restarting itself to install an update
+  // Three exceptions. The app restarting itself to install an update
   // (lib/otaAutoUpdate) is not someone reopening the till, so the cashier
-  // carries on signed in, back on the sales screen. And the CS team branch's
+  // carries on signed in, back on the sales screen. The same goes for the
+  // first launch after the till's own store-update screen installed a new
+  // version (lib/storeUpdate), at every branch. And the CS team branch's
   // tablet (lib/readOnly) is never signed out by itself: it is the kitchen-slip
   // printer, and ending its session would stop the background slip printing
   // (lib/useCsSlipPrinting). A CS session the server has ended comes back
@@ -109,7 +112,10 @@ export default function Login() {
   useEffect(() => {
     (async () => {
       try {
-        const resuming = await consumeResumeMarker();
+        // Both read every launch: each note is single-use.
+        const otaRestart = await consumeResumeMarker();
+        const storeUpdated = await consumeStoreUpdateMarker();
+        const resuming = otaRestart || storeUpdated;
         const raw = await AsyncStorage.getItem(AUTH_KEY);
         const saved = raw ? JSON.parse(raw) : null;
         if ((resuming || saved?.branch?.is_cs === true) && saved?.token) {
