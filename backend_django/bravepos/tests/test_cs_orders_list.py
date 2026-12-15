@@ -368,6 +368,54 @@ class SummaryBoldCommentsTests(CsOrderTestCase):
         self.assertEqual(cs_orders.logistics_summary(self.draft(customer_note=""))["bold_lines"], [])
 
 
+class PackerReprintTests(CsOrderTestCase):
+    """Owner, 2026-12-15: packers ask for a kitchen slip again from the orders list."""
+
+    def setUp(self):
+        super().setUp()
+        from bravepos.tests.test_user_management_and_audit import make_user
+        self.packer = make_user(username="pk", email="pk@example.com", role="packer")
+        self.logistic = make_user(username="logi", email="logi@example.com", role="logistic")
+
+    def as_user(self, user):
+        self.client = Client()
+        sign_in(self.client, user)
+
+    def printed(self):
+        cs = cs_orders.place(self.draft(delivery_at=at(1), payment_method="cash"), self.agent)
+        CsOrder.objects.filter(pk=cs.pk).update(printed_at=timezone.now())
+        return CsOrder.objects.get(pk=cs.pk)
+
+    def test_a_packer_reprints_a_printed_slip(self):
+        cs = self.printed()
+        self.as_user(self.packer)
+        page = self.client.get(reverse("backoffice:cs_orders"))
+        self.assertContains(page, 'class="btn btn-sm reprint-slip"')
+        response = self.client.post(reverse("backoffice:cs_order_reprint_slip", args=[cs.id]))
+        self.assertEqual(response.json(), {"ok": True, "reference": cs.reference})
+        cs.refresh_from_db()
+        self.assertTrue(cs.needs_reprint)
+        self.assertIn(str(cs.id), [s["id"] for s in cs_orders.claim_due_slips(self.cs, "tablet")])
+        self.assertContains(self.client.get(reverse("backoffice:cs_orders")), "Reprint slip waiting")
+
+    def test_a_slip_not_printed_yet_is_refused(self):
+        cs = cs_orders.place(self.draft(delivery_at=at(5), payment_method="cash"), self.agent)
+        self.as_user(self.packer)
+        self.assertNotContains(self.client.get(reverse("backoffice:cs_orders")), 'reprint-slip"')
+        response = self.client.post(reverse("backoffice:cs_order_reprint_slip", args=[cs.id]))
+        self.assertEqual(response.status_code, 400)
+        cs.refresh_from_db()
+        self.assertFalse(cs.needs_reprint)
+
+    def test_logistics_cannot_reprint_from_the_list(self):
+        cs = self.printed()
+        self.as_user(self.logistic)
+        self.assertNotContains(self.client.get(reverse("backoffice:cs_orders")), 'reprint-slip"')
+        self.assertNotEqual(self.client.post(reverse("backoffice:cs_order_reprint_slip", args=[cs.id])).status_code, 200)
+        cs.refresh_from_db()
+        self.assertFalse(cs.needs_reprint)
+
+
 class TemperatureControlledTests(CsOrderTestCase):
     """Owner, 2026-12-15: Shopster's manual delivery as a third vehicle."""
 

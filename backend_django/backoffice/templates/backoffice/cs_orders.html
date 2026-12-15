@@ -204,7 +204,11 @@
             </td>
             <td>
               <span class="tag {% if cs.status == 'placed' %}t-ok{% elif cs.status == 'fulfilled' %}t-purple{% elif cs.status == 'cancelled' %}t-out{% else %}t-low{% endif %}">{{ cs.get_status_display }}</span>
-              {% if cs.needs_reprint %}<div style="font-size:12px;color:var(--amber)">Reprint slip</div>{% endif %}
+              {% if cs.needs_reprint %}<div style="font-size:12px;color:var(--amber)">Reprint slip waiting</div>
+              {% elif can_reprint and cs.status == 'placed' and cs.printed_at %}
+                <button type="button" class="btn btn-sm reprint-slip" style="margin-top:4px"
+                        data-url="{% url 'backoffice:cs_order_reprint_slip' order_id=cs.id %}" data-ref="{{ cs.reference }}">Reprint slip</button>
+              {% endif %}
             </td>
           </tr>
           {% endwith %}
@@ -294,6 +298,32 @@
   });
 })();
 </script>
+
+{% if can_reprint %}
+{% comment %}Packers ask for a kitchen slip again; the CS tablet prints it within a minute.{% endcomment %}
+<script>
+(function () {
+  const csrf = document.querySelector('#assignForm [name=csrfmiddlewaretoken]').value;
+  document.querySelectorAll('.reprint-slip').forEach((btn) => btn.addEventListener('click', async () => {
+    if (!confirm(`Print the kitchen slip for ${btn.dataset.ref} again?`)) return;
+    btn.disabled = true;
+    try {
+      const res = await fetch(btn.dataset.url, {method: 'POST', credentials: 'same-origin', headers: {'X-CSRFToken': csrf}});
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error((data.errors || [`The server answered ${res.status}.`]).join(' '));
+      const note = document.createElement('div');
+      note.style.cssText = 'font-size:12px;color:var(--amber)';
+      note.textContent = 'Reprint slip waiting';
+      btn.replaceWith(note);
+      window.boToast ? window.boToast(`${data.reference}: the slip prints within a minute.`) : null;
+    } catch (err) {
+      btn.disabled = false;
+      alert(`Not reprinted: ${err.message}`);
+    }
+  }));
+})();
+</script>
+{% endif %}
 
 {% if can_set_delivery_status %}
 {% comment %}Logistics sets a delivery's status from its row; it saves at once.{% endcomment %}

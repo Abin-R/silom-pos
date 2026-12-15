@@ -536,6 +536,7 @@ def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, dr
         "can_export": may_open(request.user, "cs_orders_export_sheet", write=True),
         "can_drivers": may_open(request.user, "cs_drivers"),
         "can_set_delivery_status": may_open(request.user, "cs_order_delivery_status", write=True),
+        "can_reprint": may_open(request.user, "cs_order_reprint_slip", write=True),
         # Packers keep this page open instead of the old Google Calendar, so it
         # refreshes itself every minute for them (owner, 2026-12-15).
         "auto_refresh_seconds": AUTO_REFRESH_SECONDS if getattr(request.user, "role", "") == "packer" else 0,
@@ -587,6 +588,21 @@ def orders_assign_driver(request):
     if skipped:
         messages.warning(request, "Not changed: " + "; ".join(skipped) + ".")
     return redirect(back)
+
+
+@login_required
+@require_POST
+def order_reprint_slip(request, order_id):
+    """Packers ask for an order's kitchen slip again from the orders list
+    (owner, 2026-12-15) — the same rule as the take-order page's Reprint
+    (cs_orders.request_reprint): a placed order whose slip has printed.  The
+    CS tablet prints it within a minute."""
+    cs = get_object_or_404(CsOrder, pk=order_id)
+    try:
+        cs = cs_orders.request_reprint(cs, request.user)
+    except CsOrderError as exc:
+        return JsonResponse({"ok": False, "errors": exc.errors}, status=400)
+    return JsonResponse({"ok": True, "reference": cs.reference})
 
 
 @login_required

@@ -155,10 +155,12 @@ PACKER_URL_NAMES = frozenset({
     # Customer orders list and each order's summary, to read only (owner,
     # 2026-12-15): what is going out and when.  No driver giving, no export.
     "cs_orders", "cs_order_logistics_summary", "cs_order_slip_image",
+    # Asking for an order's kitchen slip again (owner, 2026-12-15).
+    "cs_order_reprint_slip",
 })
 PACKER_WRITE_URL_NAMES = frozenset({
     "logout", "check_stock_new", "check_stock_document", "check_stock_delete",
-    "production_packing",
+    "production_packing", "cs_order_reprint_slip",
 })
 
 # What a "stock_supervisor" account may open: the production request form,
