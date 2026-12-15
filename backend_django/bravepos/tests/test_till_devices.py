@@ -214,3 +214,26 @@ class DevicesPageTests(TestCase):
     def test_version_summary(self):
         res = self.client.get(reverse("backoffice:devices"))
         self.assertEqual(res.context["version_counts"], [("1.5.0", 1), ("1.4.1", 3), ("Unknown", 1)])
+
+    def test_version_filter_shows_only_that_version(self):
+        # Owner, 2026-12-15: filter the page by app version.
+        res = self.client.get(reverse("backoffice:devices") + "?version=1.5.0")
+        self.assertEqual(set(self.statuses(res)), {"newer-1"})
+        self.assertEqual(res.context["device_count"], 1)
+        # The chips and the menu still offer every version.
+        self.assertEqual(res.context["version_counts"], [("1.5.0", 1), ("1.4.1", 3), ("Unknown", 1)])
+        self.assertContains(res, '<option value="1.5.0" selected>v1.5.0 (1)</option>', html=True)
+        # Status is still judged against the whole fleet.
+        res = self.client.get(reverse("backoffice:devices") + "?version=1.4.1")
+        self.assertEqual(self.statuses(res), {"latest-1": "latest", "behind-1": "behind", "sideload": "old_app"})
+
+    def test_version_filter_for_tablets_that_report_none(self):
+        res = self.client.get(reverse("backoffice:devices") + "?version=unknown")
+        self.assertEqual(set(self.statuses(res)), {"unknown-1"})
+
+    def test_version_and_branch_filters_combine(self):
+        res = self.client.get(reverse("backoffice:devices") + f"?branch={self.silom.id}&version=1.5.0")
+        self.assertEqual(res.context["branch_groups"], [])
+        self.assertContains(res, "No devices match these filters.")
+        # Not on offer at Silom, but it stays selected rather than reading "All versions".
+        self.assertContains(res, '<option value="1.5.0" selected>v1.5.0 (0)</option>', html=True)

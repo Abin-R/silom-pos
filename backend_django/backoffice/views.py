@@ -7988,6 +7988,9 @@ def devices(request):
     """Which tablet is at which branch, on which app version and OTA."""
     show_all = request.GET.get("all") == "1"
     branch_id = request.GET.get("branch") or ""
+    # An app version ("1.5.3"), "unknown" for tablets too old to report one,
+    # or "" for every version.
+    version = request.GET.get("version") or ""
 
     qs = TillDevice.objects.select_related("branch", "staff")
     if not show_all:
@@ -8001,6 +8004,25 @@ def devices(request):
     elif branch_id:
         rows = [d for d in rows if str(d.branch_id) == branch_id]
 
+    # The version chips (and the version menu) count the branch's devices
+    # before the version filter, so they still show every version on offer.
+    versions = {}
+    for d in rows:
+        label = d.app_version if d.reports_version else "Unknown"
+        versions[label] = versions.get(label, 0) + 1
+    # Newest version first, "Unknown" last.
+    version_counts = sorted(
+        versions.items(),
+        key=lambda kv: (kv[0] == "Unknown", tuple(-n for n in _version_key(kv[0]))))
+    # A version picked in another branch's view, absent from this one: it
+    # stays selected in the menu (with 0) instead of reading "All versions".
+    on_offer = {"unknown" if v == "Unknown" else v for v, _ in version_counts}
+    missing_version = version if version and version not in on_offer else ""
+    if version == "unknown":
+        rows = [d for d in rows if not d.reports_version]
+    elif version:
+        rows = [d for d in rows if d.reports_version and d.app_version == version]
+
     groups = {}
     for d in rows:
         name = d.branch.name if d.branch else "No branch"
@@ -8010,15 +8032,6 @@ def devices(request):
         for name, ds in sorted(groups.items(), key=lambda kv: (kv[0] == "No branch", kv[0].lower()))
     ]
 
-    versions = {}
-    for d in rows:
-        label = d.app_version if d.reports_version else "Unknown"
-        versions[label] = versions.get(label, 0) + 1
-    # Newest version first, "Unknown" last.
-    version_counts = sorted(
-        versions.items(),
-        key=lambda kv: (kv[0] == "Unknown", tuple(-n for n in _version_key(kv[0]))))
-
     return render(request, "backoffice/devices.html", {
         "active": "devices",
         "branch_groups": branch_groups,
@@ -8027,6 +8040,9 @@ def devices(request):
         "version_counts": version_counts,
         "all_branches": Branch.objects.order_by("name"),
         "selected_branch": branch_id,
+        "selected_version": version,
+        "missing_version": missing_version,
+        "filtered": bool(branch_id or version),
         "show_all": show_all,
         "recent_days": DEVICE_RECENT_DAYS,
         "hide_branch": True,

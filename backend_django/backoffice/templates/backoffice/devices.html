@@ -29,6 +29,23 @@
     </select>
     <svg class="cv"><use href="#i-chev"/></svg>
   </div>
+  <div class="ctl">
+    <svg><use href="#i-tablet"/></svg>
+    <select name="version" onchange="this.form.submit()">
+      <option value="">All versions</option>
+      {% for v, count in version_counts %}
+        {% if v == 'Unknown' %}
+          <option value="unknown" {% if selected_version == 'unknown' %}selected{% endif %}>Version unknown ({{ count }})</option>
+        {% else %}
+          <option value="{{ v }}" {% if selected_version == v %}selected{% endif %}>v{{ v }} ({{ count }})</option>
+        {% endif %}
+      {% endfor %}
+      {% if missing_version %}
+        <option value="{{ missing_version }}" selected>{% if missing_version == 'unknown' %}Version unknown{% else %}v{{ missing_version }}{% endif %} (0)</option>
+      {% endif %}
+    </select>
+    <svg class="cv"><use href="#i-chev"/></svg>
+  </div>
   <label class="ctl" style="gap:8px;cursor:pointer">
     <input type="checkbox" name="all" value="1" {% if show_all %}checked{% endif %}
            onchange="this.form.submit()">
@@ -113,8 +130,12 @@
 <div class="panel">
   <div class="empty">
     <svg><use href="#i-tablet"/></svg>
-    No devices yet. A tablet shows up here the next time it talks to the server
-    while someone is signed in.
+    {% if filtered %}
+      No devices match these filters.
+    {% else %}
+      No devices yet. A tablet shows up here the next time it talks to the server
+      while someone is signed in.
+    {% endif %}
   </div>
 </div>
 {% endfor %}
