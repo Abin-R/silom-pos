@@ -63,6 +63,15 @@ entry.
 
 ## Changelog
 
+### 1.5.3: Play build 10 (2026-12-15)
+- CS kitchen slips: the customer's whole comment prints in bold, including
+  the slips the background printer prints with the screen off.
+- Includes everything shipped to 1.5.2 by OTA: Re-print on the CS tablet
+  prints the kitchen slip, read-only product details, cost hidden on the till,
+  dry ice, the CRM member picker, the CS tablet never signing itself out, and
+  Sign out moved to Settings.
+- Android only. The iPads (iOS 1.5.1) got the bold comment by OTA.
+
 ### 1.5.2: Play build 9 (2026-12-09)
 - CS kitchen slips print in the background on Android with Epson printers.
   This works with the screen locked, after the app is swiped away, and after a
