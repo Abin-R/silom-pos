@@ -80,7 +80,6 @@ type NavProps = {
   branchName?: string;
   activeKey: string | null;
   onNavigate: (key: string) => void;
-  onLogout: () => void;
   badges?: Record<string, number>;
 };
 

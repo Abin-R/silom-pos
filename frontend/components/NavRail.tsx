@@ -86,7 +86,6 @@ type BodyProps = {
   branchName?: string;
   activeKey: string | null;
   onNavigate: (key: string) => void;
-  onLogout: () => void;
   /** Drawer shows the build/OTA footer; the always-on rail keeps it for the
    *  user card instead, since staff read the rail all day. */
   showBuildInfo?: boolean;
@@ -113,7 +112,6 @@ function RailBody({
   branchName,
   activeKey,
   onNavigate,
-  onLogout,
   showBuildInfo,
   collapsed,
   onToggleCollapse,
@@ -235,23 +233,10 @@ function RailBody({
         })}
       </ScrollView>
 
+      {/* No Sign out here: it lives at the bottom of Settings (owner,
+          2026-12-15). */}
       <View style={s.foot}>
         <View style={s.sep} />
-        <TouchableOpacity
-          onPress={onLogout}
-          activeOpacity={0.8}
-          testID="sidebar-logout"
-        >
-          <Animated.View style={[s.nv, { height: rowH }]}>
-            <View style={s.nvIcon}>
-              <Ionicons name="log-out-outline" size={21} color={C.navIcon} />
-            </View>
-            <Animated.Text style={[s.nvText, { opacity: labelOpacity }]} numberOfLines={1}>
-              {tr("nav.logout")}
-            </Animated.Text>
-          </Animated.View>
-        </TouchableOpacity>
-
         <View
           style={[
             s.userCard,

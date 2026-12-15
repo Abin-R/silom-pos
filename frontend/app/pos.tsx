@@ -35,7 +35,7 @@ import {
 import { loadLocalPrinterConfig, loadPackerPrinterConfig, printerForSlip } from "../lib/localPrinterConfig";
 import { listJobs } from "../lib/printerQueue";
 import { AppShell, TopBar, isWideSize, railWidth, useDense } from "../components/AppShell";
-import { apiErrorMessage, apiFetch, clearAuthToken, safeJson } from "../lib/api";
+import { apiErrorMessage, apiFetch, safeJson } from "../lib/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Sentry from "@sentry/react-native";
 import qrcode from "qrcode-generator";
@@ -75,14 +75,6 @@ import {
 const API = `${process.env.EXPO_PUBLIC_BACKEND_URL}/api`;
 const AUTH_KEY = "bravepos:auth:v1";
 const RAIL_KEY = "bravepos:rail-collapsed:v1";
-
-async function doLogout(): Promise<void> {
-  try {
-    await apiFetch("/auth/logout", { method: "POST", body: JSON.stringify({}) });
-  } catch {}
-  clearAuthToken();
-  try { await AsyncStorage.removeItem(AUTH_KEY); } catch {}
-}
 
 // How often we poll the backend for Beam charge status while a QR is on screen.
 const BEAM_POLL_INTERVAL_MS = 3000;
@@ -1231,14 +1223,6 @@ export default function POS() {
           section: key,
         },
       });
-    },
-    onLogout: async () => {
-      setSidebarOpen(false);
-      // Full logout: backend session + in-memory token + AsyncStorage.
-      // Just clearing the in-memory token leaves AUTH_KEY on disk, so
-      // index.tsx's /auth/me check succeeds and bounces back to /pos.
-      await doLogout();
-      router.replace("/");
     },
   };
 
