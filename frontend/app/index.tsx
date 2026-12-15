@@ -15,7 +15,8 @@
  *
  * Every launch lands here signed out — a saved session is ended, not
  * restored — and leaving the app mid-session comes back here too
- * (lib/appLock).
+ * (lib/appLock). The CS team branch's tablet is the exception: it stays
+ * signed in (see "No session restore" below).
  *
  * Layout: this is the one screen with no navigation, so the rail's navy takes
  * the whole left panel and carries the identity. The clock is the largest
@@ -97,9 +98,13 @@ export default function Login() {
   // ended here rather than resumed. Leaving the app mid-session is handled by
   // lib/appLock.
   //
-  // The one exception is the app restarting itself to install an update
-  // (lib/otaAutoUpdate): that is not someone reopening the till, so the
-  // cashier carries on signed in, back on the sales screen.
+  // Two exceptions. The app restarting itself to install an update
+  // (lib/otaAutoUpdate) is not someone reopening the till, so the cashier
+  // carries on signed in, back on the sales screen. And the CS team branch's
+  // tablet (lib/readOnly) is never signed out by itself: it is the kitchen-slip
+  // printer, and ending its session would stop the background slip printing
+  // (lib/useCsSlipPrinting). A CS session the server has ended comes back
+  // 401 on the first call and lands here through the usual handler.
   const [checkingSession, setCheckingSession] = useState(true);
   useEffect(() => {
     (async () => {
@@ -107,7 +112,7 @@ export default function Login() {
         const resuming = await consumeResumeMarker();
         const raw = await AsyncStorage.getItem(AUTH_KEY);
         const saved = raw ? JSON.parse(raw) : null;
-        if (resuming && saved?.token) {
+        if ((resuming || saved?.branch?.is_cs === true) && saved?.token) {
           setAuthToken(saved.token);
           setSentryContext({
             staffId: saved.staff?.id,
