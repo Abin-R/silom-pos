@@ -400,6 +400,9 @@ def orders_page(request):
                         vehicle, source)
 
 
+AUTO_REFRESH_SECONDS = 60
+
+
 def _vehicle_source(params):
     """The Bike/Car and order-source filters, only ever a known value."""
     vehicle = params.get("vehicle") or ""
@@ -503,6 +506,9 @@ def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, dr
         "can_assign": may_open(request.user, "cs_orders_assign_driver", write=True),
         "can_export": may_open(request.user, "cs_orders_export_sheet", write=True),
         "can_drivers": may_open(request.user, "cs_drivers"),
+        # Packers keep this page open instead of the old Google Calendar, so it
+        # refreshes itself every minute for them (owner, 2026-12-15).
+        "auto_refresh_seconds": AUTO_REFRESH_SECONDS if getattr(request.user, "role", "") == "packer" else 0,
         "qs": urlencode(keep), "back": request.get_full_path(),
         "drivers": Driver.objects.filter(active=True),
         "all_drivers": Driver.objects.all(),
