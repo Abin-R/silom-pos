@@ -414,3 +414,28 @@ class PackerReprintTests(CsOrderTestCase):
         self.assertNotEqual(self.client.post(reverse("backoffice:cs_order_reprint_slip", args=[cs.id])).status_code, 200)
         cs.refresh_from_db()
         self.assertFalse(cs.needs_reprint)
+
+
+class TemperatureControlledTests(CsOrderTestCase):
+    """Owner, 2026-12-15: Shopster's manual delivery as a third vehicle."""
+
+    def test_a_fixed_fee_and_no_lalamove_call(self):
+        from unittest import mock
+        from decimal import Decimal
+        with mock.patch("bravepos.lalamove.quote", side_effect=AssertionError("no Lalamove call")):
+            self.assertEqual(cs_orders.delivery_quote("13.7", "100.5", "temp"), {"quote": None, "fee": Decimal("250")})
+            client = Client()
+            sign_in(client, self.agent)
+            response = client.post(reverse("backoffice:cs_delivery_quote"),
+                                   data='{"lat": "13.7", "lng": "100.5", "vehicle": "temp"}', content_type="application/json")
+        self.assertEqual(response.json(), {"quote": None, "fee": "250.00"})
+
+    def test_it_is_saved_shown_and_filtered(self):
+        temp = cs_orders.place(self.draft(delivery_at=at(1), vehicle="temp", delivery_fee="250", payment_method="cash"), self.agent)
+        self.draft(delivery_at=at(1), vehicle="car")
+        self.assertEqual(temp.get_vehicle_display(), "Temperature Controlled")
+        self.assertIn("(Temperature Controlled)", cs_orders.logistics_summary(temp)["title"])
+        client = Client()
+        sign_in(client, self.agent)
+        rows = client.get(reverse("backoffice:cs_orders"), {"vehicle": "temp"}).context["rows"]
+        self.assertEqual([r["cs"].reference for r in rows], [temp.reference])
