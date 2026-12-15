@@ -86,6 +86,15 @@ class DueTests(SlipTestCase):
             "========================",
         ])
 
+    def test_the_whole_comment_prints_in_bold(self):
+        # Owner, 2026-12-15: the customer's comment stands out on the slip.
+        self.placed(customer_note="#Mini Snowflake 10\n#Santa 10", internal_note="Call first")
+        slip = self.claim()[0]
+        self.assertEqual([slip["lines"][i] for i in slip["bold_lines"]],
+                         ["Comments:#Mini Snowflake 10\n#Santa 10"])
+        cs = self.placed(customer_note="")
+        self.assertEqual(cs_orders.slip(cs)["bold_lines"], [])
+
     def test_a_pickup_edit_and_a_cancel_are_marked_as_shopster_marked_them(self):
         cs = self.placed(is_delivery=False, pickup_branch_id=str(self.bio.id))
         lines = cs_orders.slip_lines(cs, "reprint")

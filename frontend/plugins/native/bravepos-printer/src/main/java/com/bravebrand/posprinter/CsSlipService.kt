@@ -192,7 +192,7 @@ class CsSlipService : Service() {
         for (i in 0 until slips.length()) {
             if (!running) return
             val slip = slips.getJSONObject(i)
-            val error = EpsonJob.printBitmap(this, printer, SlipRenderer.render(linesOf(slip), rightPad))
+            val error = EpsonJob.printBitmap(this, printer, SlipRenderer.render(linesOf(slip), rightPad, boldOf(slip)))
             if (error != null) {
                 // Not confirmed, so the server hands these out again shortly.
                 status("Printer problem: $error. ${slip.optString("reference")} will print when it is fixed")
@@ -220,6 +220,12 @@ class CsSlipService : Service() {
             }
             try { Thread.sleep(2_000L) } catch (_: InterruptedException) {}
         }
+    }
+
+    /** The entries of `lines` the server wants in bold (none from an older server). */
+    private fun boldOf(slip: JSONObject): Set<Int> {
+        val arr = slip.optJSONArray("bold_lines") ?: return emptySet()
+        return (0 until arr.length()).map { arr.optInt(it, -1) }.toSet()
     }
 
     private fun linesOf(slip: JSONObject): List<String> {

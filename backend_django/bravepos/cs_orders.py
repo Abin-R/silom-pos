@@ -1429,6 +1429,12 @@ def slip_lines(cs, kind="new"):
     date, the items ("• 2x - Cake", "  --- Size: 2 lb"), TOTAL PRODUCTS,
     Comments and the internal note under two rows of stars.  The kitchen has
     read this layout for years, so it is kept as it was (owner, 2026-12-08)."""
+    return _slip_layout(cs, kind)[0]
+
+
+def _slip_layout(cs, kind):
+    """``(lines, bold_lines)``: the slip (`slip_lines`) and the entries of it
+    printed in bold, the customer's whole comment (owner, 2026-12-15)."""
     order_id = f"({SOURCES.get(cs.source, (cs.source or '-',))[0]}) #{cs.reference}"
     if kind == "cancelled":
         order_id = f"(Cancelled) {order_id}"
@@ -1454,21 +1460,26 @@ def slip_lines(cs, kind="new"):
         cart.append(f"  --- Reference File: Attached" + (f" ({references})" if references > 1 else ""))
     if count:
         cart += ["", f"TOTAL PRODUCTS: {count}", ""]
-    if cs.customer_note:
-        cart.append(f"Comments:{cs.customer_note}")
-    if cs.internal_note:
-        cart += ["************************", "************************", cs.internal_note]
 
-    return (head + [f"Buyer Name: {name}", f"Buyer Tel: {tel}"] + recipient + address
-            + ["------------------------", "", cs.recipient_name if gift and cs.recipient_name else name]
-            + head + [f"Billing Name: {name}", f"Billing Tel: {tel}",
-                      f"{'Delivery at' if cs.is_delivery else 'PickUp at'}: {when}"]
-            + recipient + address + ["Items:"] + cart + ["========================"])
+    lines = (head + [f"Buyer Name: {name}", f"Buyer Tel: {tel}"] + recipient + address
+             + ["------------------------", "", cs.recipient_name if gift and cs.recipient_name else name]
+             + head + [f"Billing Name: {name}", f"Billing Tel: {tel}",
+                       f"{'Delivery at' if cs.is_delivery else 'PickUp at'}: {when}"]
+             + recipient + address + ["Items:"] + cart)
+    bold = []
+    if cs.customer_note:
+        bold.append(len(lines))
+        lines.append(f"Comments:{cs.customer_note}")
+    if cs.internal_note:
+        lines += ["************************", "************************", cs.internal_note]
+    return lines + ["========================"], bold
 
 
 def slip(cs, kind="new"):
     """What the kitchen slip says, ready to print.  ``lines`` is the slip as
-    printed (`slip_lines`); the other fields are kept for older app builds."""
+    printed (`slip_lines`) and ``bold_lines`` the entries of it (from 0)
+    printed in bold; the other fields are kept for older app builds."""
+    lines, bold_lines = _slip_layout(cs, kind)
     when = timezone.localtime(cs.delivery_at) if cs.delivery_at else None
     items = []
     for it in cs.items or []:
@@ -1492,7 +1503,8 @@ def slip(cs, kind="new"):
         "items": items,
         "customer_note": cs.customer_note,
         "internal_note": cs.internal_note,
-        "lines": slip_lines(cs, kind),
+        "lines": lines,
+        "bold_lines": bold_lines,
     }
 
 
