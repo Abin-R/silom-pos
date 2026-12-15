@@ -154,7 +154,7 @@ PACKER_URL_NAMES = frozenset({
     "production_packing", "production_packing_export",
     # Customer orders list and each order's summary, to read only (owner,
     # 2026-12-15): what is going out and when.  No driver giving, no export.
-    "cs_orders", "cs_order_logistics_summary",
+    "cs_orders", "cs_order_logistics_summary", "cs_order_slip_image",
 })
 PACKER_WRITE_URL_NAMES = frozenset({
     "logout", "check_stock_new", "check_stock_document", "check_stock_delete",
@@ -182,7 +182,7 @@ TAKE_ORDER_WRITE_URL_NAMES = frozenset({
     "cs_order_reference_remove", "cs_order_reprint",
 })
 TAKE_ORDER_URL_NAMES = TAKE_ORDER_WRITE_URL_NAMES | frozenset({
-    "cs_options", "cs_customer_lookup", "cs_order_slip_image", "cs_order_tax_invoice",
+    "cs_options", "cs_customer_lookup", "cs_order_tax_invoice",
 })
 # The Customer orders list and what is done from it: each order's summary, the
 # logistics sheet, giving drivers, the Drivers page.
@@ -191,6 +191,9 @@ CS_LIST_WRITE_URL_NAMES = frozenset({
 })
 CS_LIST_URL_NAMES = CS_LIST_WRITE_URL_NAMES | frozenset({
     "cs_orders", "cs_order_logistics_summary", "cs_drivers",
+    # Reference photos linked from View summary (transfer slips are refused
+    # in the view to anyone without the take-order page).
+    "cs_order_slip_image",
 })
 
 CS_WRITE_URL_NAMES = frozenset({"logout"}) | TAKE_ORDER_WRITE_URL_NAMES | CS_LIST_WRITE_URL_NAMES

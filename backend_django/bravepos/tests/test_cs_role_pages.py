@@ -10,6 +10,7 @@ from __future__ import annotations
 from django.test import Client
 from django.urls import reverse
 
+from bravepos.models import CsSlip
 from bravepos.tests.test_cs_orders import CsOrderTestCase
 from bravepos.tests.test_user_management_and_audit import make_user, sign_in
 
@@ -66,3 +67,25 @@ class RolePagesTests(CsOrderTestCase):
         for text in ("Give driver", "Export to Google Sheet", reverse("backoffice:cs_take_order")):
             self.assertContains(page, text)
         self.assertEqual(c.get(reverse("backoffice:cs_take_order_edit", args=[cs.id])).status_code, 200)
+
+
+class ReferencePhotoLinkTests(RolePagesTests):
+    """Reference photos as plain links in View summary (owner, 2026-12-15)."""
+
+    def test_the_summary_lists_each_photo_and_packers_can_open_them(self):
+        cs = self.draft()       # its transfer slip is a "payment" photo
+        ref = CsSlip.objects.create(cs_order=cs, kind="reference", data=b"jpeg")
+        shopster = CsSlip.objects.create(cs_order=cs, kind="reference", url="https://cdn.example.test/ref.jpg")
+        payment = CsSlip.objects.get(cs_order=cs, kind="payment")
+        packer = self.client_for("packer")
+        text = packer.get(reverse("backoffice:cs_order_logistics_summary", args=[cs.id])).json()["text"]
+        self.assertIn("Reference photos:", text)
+        self.assertIn(f"/backoffice/cs/api/orders/{cs.id}/slips/{ref.id}.jpg", text)
+        self.assertIn("https://cdn.example.test/ref.jpg", text)
+        self.assertNotIn(str(payment.id), text)
+        image = lambda client, slip: client.get(reverse("backoffice:cs_order_slip_image", args=[cs.id, slip.id]))
+        self.assertEqual(image(packer, ref).status_code, 200)
+        self.assertEqual(image(packer, shopster).status_code, 302)              # to Shopster's link
+        self.assertEqual(image(packer, payment).status_code, 404)               # proof of payment: CS only
+        self.assertEqual(image(self.client_for("logistic"), payment).status_code, 404)
+        self.assertEqual(image(self.client_for("cs"), payment).status_code, 200)
