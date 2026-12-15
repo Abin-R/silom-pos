@@ -390,35 +390,43 @@ def orders_page(request):
         status = "open"
     kind = request.GET.get("kind") or ""
     driver_param = request.GET.get("driver") or ""
-    vehicle, source = _vehicle_source(request.GET)
+    extra = _more_filters(request.GET)
 
     qs = CsOrder.objects.select_related("order", "pickup_branch", "driver")
-    qs = _filter_list(qs, dfrom, dto, kind, driver_param, query, vehicle, source)
+    qs = _filter_list(qs, dfrom, dto, kind, driver_param, query, **extra)
     counts = qs.aggregate(**{key: Count("id", filter=Q(status__in=wanted)) if wanted else Count("id")
                              for key, _, wanted in LIST_STATUSES})
     wanted = dict((key, w) for key, _, w in LIST_STATUSES)[status]
     if wanted:
         qs = qs.filter(status__in=wanted)
     qs = qs.order_by(F("delivery_at").asc(nulls_first=True), "reference")
-    return _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param,
-                        vehicle, source)
+    return _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param, **extra)
 
 
 AUTO_REFRESH_SECONDS = 60
 
 
-def _vehicle_source(params):
-    """The Bike/Car and order-source filters, only ever a known value."""
+DELIVERY_STATUS_FILTERS = [("none", "Not set")] + CsOrder.DELIVERY_STATUS_CHOICES
+
+
+def _more_filters(params):
+    """The Bike/Car, order-source, not-this-driver and delivery-status
+    filters, only ever a known value (else none)."""
     vehicle = params.get("vehicle") or ""
     source = params.get("source") or ""
-    return (vehicle if vehicle in dict(CsOrder.VEHICLE_CHOICES) else "",
-            source if source in cs_orders.SOURCES else "")
+    xdriver = params.get("xdriver") or ""
+    dstatus = params.get("dstatus") or ""
+    return {"vehicle": vehicle if vehicle in dict(CsOrder.VEHICLE_CHOICES) else "",
+            "source": source if source in cs_orders.SOURCES else "",
+            "xdriver": xdriver if _is_uuid(xdriver) else "",
+            "dstatus": dstatus if dstatus in dict(DELIVERY_STATUS_FILTERS) else ""}
 
 
-def _filter_list(qs, dfrom, dto, kind, driver_param, query="", vehicle="", source=""):
+def _filter_list(qs, dfrom, dto, kind, driver_param, query="", vehicle="", source="", xdriver="", dstatus=""):
     """The orders list's filters: a search across every date, else the dates;
     then delivery/pickup, the driver, the vehicle (a delivery's) and the
-    order source (owner, 2026-12-15)."""
+    order source (owner, 2026-12-15); every order but one driver's, and the
+    delivery status (a delivery's; owner, 2026-12-15)."""
     if query:
         # Phones are stored as +66…: "0812345678" is found as "812345678".
         digits = "".join(ch for ch in query if ch.isdigit()).lstrip("0")
@@ -446,6 +454,14 @@ def _filter_list(qs, dfrom, dto, kind, driver_param, query="", vehicle="", sourc
         qs = qs.filter(is_delivery=True, vehicle=vehicle)
     if source:
         qs = qs.filter(source=source)
+    if xdriver:
+        # The opposite of the driver filter: pickups and deliveries with no
+        # driver yet stay in.
+        qs = qs.exclude(driver_id=xdriver)
+    if dstatus == "none":
+        qs = qs.filter(is_delivery=True, delivery_status="")
+    elif dstatus:
+        qs = qs.filter(is_delivery=True, delivery_status=dstatus)
     return qs
 
 
@@ -467,9 +483,9 @@ def orders_export_sheet(request):
     in its own browser tab, which goes straight to the new sheet."""
     from bravepos import logistics_sheet
     dfrom, dto, kind, driver_param = _list_params(request.POST)
-    vehicle, source = _vehicle_source(request.POST)
+    extra = _more_filters(request.POST)
     qs = _filter_list(CsOrder.objects.select_related("order", "pickup_branch", "driver"),
-                      dfrom, dto, kind, driver_param, "", vehicle, source)
+                      dfrom, dto, kind, driver_param, "", **extra)
     qs = qs.filter(status__in=("placed", "fulfilled"), delivery_at__isnull=False).order_by("delivery_at", "reference")
     label = ""
     if driver_param == "none":
@@ -477,8 +493,13 @@ def orders_export_sheet(request):
     elif driver_param and _is_uuid(driver_param):
         label = getattr(Driver.objects.filter(pk=driver_param).first(), "name", "")
     # FILTERED TEXT names every filter in use, as the add-on named its text filter.
-    label = " · ".join(x for x in (label, dict(CsOrder.VEHICLE_CHOICES).get(vehicle, ""),
-                                   cs_orders.SOURCES.get(source, ("",))[0]) if x)
+    if extra["xdriver"]:
+        name = getattr(Driver.objects.filter(pk=extra["xdriver"]).first(), "name", "")
+        label = " · ".join(x for x in (label, f"Not {name}" if name else "") if x)
+    dstatus = dict(DELIVERY_STATUS_FILTERS).get(extra["dstatus"], "")
+    label = " · ".join(x for x in (label, dict(CsOrder.VEHICLE_CHOICES).get(extra["vehicle"], ""),
+                                   cs_orders.SOURCES.get(extra["source"], ("",))[0],
+                                   f"Delivery status: {dstatus}" if dstatus else "") if x)
     try:
         url, _name, _count = logistics_sheet.export(list(qs), dfrom, dto, label)
     except logistics_sheet.SheetError as exc:
@@ -488,20 +509,22 @@ def orders_export_sheet(request):
 
 
 def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param,
-                 vehicle="", source=""):
+                 vehicle="", source="", xdriver="", dstatus=""):
     page_obj = Paginator(qs, LIST_PAGE_SIZE).get_page(request.GET.get("page"))
     rows = [{"cs": cs, "items_line": _items_line(cs.items),
              "day": timezone.localtime(cs.delivery_at).date() if cs.delivery_at else None,
              "source_label": cs_orders.SOURCES.get(cs.source, (cs.source,))[0]}
             for cs in page_obj]
     keep = {k: v for k, v in {"q": query, "status": status, "kind": kind, "driver": driver_param,
-                              "vehicle": vehicle, "source": source,
+                              "vehicle": vehicle, "source": source, "xdriver": xdriver, "dstatus": dstatus,
                               "from": request.GET.get("from"), "to": request.GET.get("to")}.items() if v}
     return render(request, "backoffice/cs_orders.html", {
         "active": "cs_orders", "hide_branch": True, "hide_dates": bool(query),
         "date_from": dfrom.isoformat(), "date_to": dto.isoformat(), "today": today,
         "query": query, "status": status, "kind": kind, "driver_param": driver_param,
-        "vehicle": vehicle, "source_param": source,
+        "vehicle": vehicle, "source_param": source, "xdriver": xdriver, "dstatus": dstatus,
+        "delivery_status_filters": DELIVERY_STATUS_FILTERS,
+        "delivery_statuses": CsOrder.DELIVERY_STATUS_CHOICES,
         "sources": [(code, label) for code, (label, _chat) in cs_orders.SOURCES.items()],
         "statuses": [(key, label, counts[key]) for key, label, _ in LIST_STATUSES],
         "rows": rows, "page_obj": page_obj, "paginator": page_obj.paginator,
@@ -510,6 +533,7 @@ def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, dr
         "can_assign": may_open(request.user, "cs_orders_assign_driver", write=True),
         "can_export": may_open(request.user, "cs_orders_export_sheet", write=True),
         "can_drivers": may_open(request.user, "cs_drivers"),
+        "can_set_delivery_status": may_open(request.user, "cs_order_delivery_status", write=True),
         # Packers keep this page open instead of the old Google Calendar, so it
         # refreshes itself every minute for them (owner, 2026-12-15).
         "auto_refresh_seconds": AUTO_REFRESH_SECONDS if getattr(request.user, "role", "") == "packer" else 0,
@@ -561,6 +585,23 @@ def orders_assign_driver(request):
     if skipped:
         messages.warning(request, "Not changed: " + "; ".join(skipped) + ".")
     return redirect(back)
+
+
+@login_required
+@require_POST
+def order_delivery_status(request, order_id):
+    """Logistics sets where a delivery is on the road, from the orders list
+    (cs_orders.set_delivery_status).  Only the logistic role (and admins) may
+    post here (backoffice.middleware)."""
+    get_object_or_404(CsOrder, pk=order_id)
+    try:
+        cs = cs_orders.set_delivery_status(order_id, request.POST.get("delivery_status", ""), request.user)
+    except CsOrderError as exc:
+        return JsonResponse({"ok": False, "errors": exc.errors}, status=400)
+    at = timezone.localtime(cs.delivery_status_at) if cs.delivery_status_at else None
+    return JsonResponse({"ok": True, "reference": cs.reference, "delivery_status": cs.delivery_status,
+                         "label": cs.get_delivery_status_display() if cs.delivery_status else "Not set",
+                         "at": f"{at:%d/%m %H:%M}" if at else "", "by": cs.delivery_status_by})
 
 
 @login_required

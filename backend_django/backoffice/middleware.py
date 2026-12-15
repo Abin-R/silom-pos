@@ -211,9 +211,12 @@ LOGISTIC_URL_NAMES = CS_LIST_URL_NAMES | frozenset({
     "ninja_windows",
     # Which days the kitchen delivers to each branch, and lead times.
     "production_delivery_dates",
+    "cs_order_delivery_status",
 })
 LOGISTIC_WRITE_URL_NAMES = CS_LIST_WRITE_URL_NAMES | frozenset({
     "logout", "ninja_windows", "production_delivery_dates",
+    # Where a delivery is on the road: logistics alone sets it (owner, 2026-12-15).
+    "cs_order_delivery_status",
 })
 
 # role -> (pages it may open, pages it may also POST to)

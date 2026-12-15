@@ -747,6 +747,27 @@ def assign_driver(order_ids, driver, staff):
     return assigned, skipped
 
 
+def set_delivery_status(order_id, status, staff):
+    """Where a delivery is on the road (owner, 2026-12-15): On going, Picked
+    up or Completed, or "" to clear it.  Logistics sets it from the orders
+    list.  Separate from ``status``: nothing is placed, fulfilled or cancelled,
+    and no sale is touched.  Deliveries only, never a cancelled order."""
+    if status not in dict(CsOrder.DELIVERY_STATUS_CHOICES) and status != "":
+        raise CsOrderError("Unknown delivery status.")
+    with transaction.atomic():
+        cs = CsOrder.objects.select_for_update().get(pk=order_id)
+        if not cs.is_delivery:
+            raise CsOrderError(f"{cs.reference} is a pickup: it has no delivery status.")
+        if cs.status == "cancelled":
+            raise CsOrderError(f"{cs.reference} is cancelled.")
+        if cs.delivery_status != status:
+            cs.delivery_status = status
+            cs.delivery_status_at = timezone.now() if status else None
+            cs.delivery_status_by = (getattr(staff, "name", "") or "")[:120] if status else ""
+            cs.save(update_fields=["delivery_status", "delivery_status_at", "delivery_status_by", "updated_at"])
+    return cs
+
+
 def cancel(cs, staff):
     if sale_elsewhere(CsOrder.objects.get(pk=cs.pk)):
         # Shopster billed it: its PEAK receipt and points go with it.  The
@@ -1221,6 +1242,13 @@ def logistics_summary(cs, order_link=True):
         if cs.lat is not None and cs.lng is not None:
             out.append(f"Map: https://www.google.com/maps/search/?api=1&query={cs.lat},{cs.lng}")
         out.append(f"Driver: {cs.driver.name if cs.driver else 'not given yet'}")
+        if cs.delivery_status:
+            at = timezone.localtime(cs.delivery_status_at) if cs.delivery_status_at else None
+            out.append(f"Delivery status: {cs.get_delivery_status_display()}"
+                       + (f" · {at:%d/%m %H:%M}" if at else "")
+                       + (f" by {cs.delivery_status_by}" if cs.delivery_status_by else ""))
+        else:
+            out.append("Delivery status: not set")
     if cs.customer_note:
         out += ["Comments:", cs.customer_note]
     if cs.internal_note:
