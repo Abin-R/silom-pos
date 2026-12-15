@@ -61,6 +61,7 @@
   .to-cart td { vertical-align: top; }
   .to-qty { display: inline-flex; align-items: center; gap: 6px; }
   .to-qty button { width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  .to-qty input { width: 58px; height: 26px; border-radius: 6px; border: 1px solid var(--line); text-align: center; font: inherit; padding: 0 4px; }
   .to-addons { color: var(--mut); font-size: 12.5px; }
   .to-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .to-row .inp, .to-row input, .to-row select { flex: 1; min-width: 120px; }
@@ -792,7 +793,7 @@
     if (!items.length) { $('toCart').innerHTML = '<tr><td class="sub">Pick products on the left.</td></tr>'; return; }
     $('toCart').innerHTML = items.map((it, i) => `<tr>
       <td><b>${esc(it.name)}</b>${it.add_ons.length ? `<div class="to-addons">${it.add_ons.map((a) => '+ ' + esc(a.name)).join('<br>')}</div>` : ''}</td>
-      <td><span class="to-qty"><button type="button" data-dec="${i}">−</button>${it.qty}<button type="button" data-inc="${i}">+</button></span></td>
+      <td><span class="to-qty"><button type="button" data-dec="${i}">−</button><input type="number" min="1" step="1" inputmode="numeric" data-qty="${i}" value="${it.qty}" aria-label="Quantity of ${esc(it.name)}"><button type="button" data-inc="${i}">+</button></span></td>
       <td class="money">${baht((Number(it.price || 0) + it.add_ons.reduce((s, a) => s + Number(a.price || 0), 0)) * it.qty)}</td>
       <td><button type="button" class="ico-btn danger" data-del="${i}" title="Remove">✕</button></td></tr>`).join('');
   }
@@ -803,6 +804,18 @@
     else if (b.dataset.dec !== undefined) items[i].qty = Math.max(1, items[i].qty - 1);
     else items.splice(i, 1);
     dirty = true; render();
+  });
+  // A typed quantity, as Shopster had (owner, 2026-12-15): applied on Enter or
+  // leaving the box; anything but a whole number from 1 puts the old one back.
+  $('toCart').addEventListener('change', (ev) => {
+    const inp = ev.target.closest('input[data-qty]'); if (!inp) return;
+    const i = +inp.dataset.qty, n = Number(inp.value);
+    if (busy || !items[i]) { render(); return; }
+    if (Number.isInteger(n) && n >= 1) { items[i].qty = n; dirty = true; }
+    render();
+  });
+  $('toCart').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && ev.target.matches('input[data-qty]')) { ev.preventDefault(); ev.target.blur(); }
   });
   $('toGrid').addEventListener('click', (ev) => { const b = ev.target.closest('.to-prod'); if (b) addProduct(b.dataset.id); });
   $('toSearch').addEventListener('input', drawProducts);
