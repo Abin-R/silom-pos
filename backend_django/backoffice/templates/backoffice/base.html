@@ -54,8 +54,6 @@
       <a class="nv {% if active == 'production_delivery_dates' %}on{% endif %}" href="{% url 'backoffice:production_delivery_dates' %}">
         <svg><use href="#i-cal"/></svg>Delivery dates</a>
       <div class="grp">Customer orders</div>
-      <a class="nv {% if active == 'cs_take_order' %}on{% endif %}" href="{% url 'backoffice:cs_take_order' %}">
-        <svg><use href="#i-plus"/></svg>Take order</a>
       <a class="nv {% if active == 'cs_orders' %}on{% endif %}" href="{% url 'backoffice:cs_orders' %}">
         <svg><use href="#i-orders"/></svg>Orders</a>
       <a class="nv {% if active == 'cs_drivers' %}on{% endif %}" href="{% url 'backoffice:cs_drivers' %}">
@@ -98,6 +96,11 @@
         <svg><use href="#i-box"/></svg>Packing</a>
       {% endif %}
 
+      {% if user.role == 'packer' %}
+      <div class="grp">Customer orders</div>
+      <a class="nv {% if active == 'cs_orders' %}on{% endif %}" href="{% url 'backoffice:cs_orders' %}">
+        <svg><use href="#i-orders"/></svg>Orders</a>
+      {% endif %}
       {% if user.role == 'admin' or user.role == 'cashier' %}
       <div class="grp">Customer orders</div>
       <a class="nv {% if active == 'cs_take_order' %}on{% endif %}" href="{% url 'backoffice:cs_take_order' %}">

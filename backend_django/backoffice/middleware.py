@@ -152,6 +152,9 @@ PACKER_URL_NAMES = frozenset({
     "home", "dashboard",
     "check_stock", "check_stock_new", "check_stock_document", "check_stock_delete",
     "production_packing", "production_packing_export",
+    # Customer orders list and each order's summary, to read only (owner,
+    # 2026-12-15): what is going out and when.  No driver giving, no export.
+    "cs_orders", "cs_order_logistics_summary",
 })
 PACKER_WRITE_URL_NAMES = frozenset({
     "logout", "check_stock_new", "check_stock_document", "check_stock_delete",
@@ -170,31 +173,43 @@ STOCK_SUPERVISOR_WRITE_URL_NAMES = frozenset({"logout", "production_request"})
 # What a "cs" (customer-service agent) account may open: the Customer orders
 # pages and the JSON API behind the take-order page, all of which it may also
 # post to.  Nothing else — no dashboard, reports or catalogue.
-CS_WRITE_URL_NAMES = frozenset({
-    "logout",
-    "cs_take_order", "cs_take_order_edit", "cs_orders_assign_driver",
-    "cs_driver_new", "cs_driver_edit",
+# The take-order page and the API behind it: taking, editing, paying for and
+# cancelling orders.  The CS team's alone (owner, 2026-12-15).
+TAKE_ORDER_WRITE_URL_NAMES = frozenset({
+    "cs_take_order", "cs_take_order_edit",
     "cs_delivery_quote", "cs_order_create", "cs_order_detail", "cs_order_place",
-    "cs_orders_export_sheet", "cs_order_cancel", "cs_order_fulfil", "cs_order_beam_link", "cs_order_slip_upload", "cs_order_reference_remove",
-    "cs_order_reprint",
+    "cs_order_cancel", "cs_order_fulfil", "cs_order_beam_link", "cs_order_slip_upload",
+    "cs_order_reference_remove", "cs_order_reprint",
 })
-CS_URL_NAMES = CS_WRITE_URL_NAMES | frozenset({
+TAKE_ORDER_URL_NAMES = TAKE_ORDER_WRITE_URL_NAMES | frozenset({
+    "cs_options", "cs_customer_lookup", "cs_order_slip_image", "cs_order_tax_invoice",
+})
+# The Customer orders list and what is done from it: each order's summary, the
+# logistics sheet, giving drivers, the Drivers page.
+CS_LIST_WRITE_URL_NAMES = frozenset({
+    "cs_orders_export_sheet", "cs_orders_assign_driver", "cs_driver_new", "cs_driver_edit",
+})
+CS_LIST_URL_NAMES = CS_LIST_WRITE_URL_NAMES | frozenset({
+    "cs_orders", "cs_order_logistics_summary", "cs_drivers",
+})
+
+CS_WRITE_URL_NAMES = frozenset({"logout"}) | TAKE_ORDER_WRITE_URL_NAMES | CS_LIST_WRITE_URL_NAMES
+CS_URL_NAMES = CS_WRITE_URL_NAMES | TAKE_ORDER_URL_NAMES | CS_LIST_URL_NAMES | frozenset({
     "login", "app_css", "favicon", "apple_touch_icon", "product_image",
-    "cs_orders", "cs_drivers", "cs_options", "cs_customer_lookup", "cs_order_slip_image",
-    "cs_order_tax_invoice", "cs_order_logistics_summary",
 })
 
 # What a "logistic" account may open: the Ninja delivery windows page and
-# Delivery dates, which it may also save, plus every Customer orders page the
-# CS team has, with the same rights. No dashboard — "home" and "dashboard" send
-# it to Ninja windows.
-LOGISTIC_URL_NAMES = CS_URL_NAMES | frozenset({
-    "login", "logout", "app_css", "favicon", "apple_touch_icon",
+# Delivery dates, which it may also save, plus the Customer orders list with
+# everything done from it (summaries, the logistics sheet, drivers) — but not
+# the take-order page (owner, 2026-12-15). No dashboard — "home" and
+# "dashboard" send it to Ninja windows.
+LOGISTIC_URL_NAMES = CS_LIST_URL_NAMES | frozenset({
+    "login", "logout", "app_css", "favicon", "apple_touch_icon", "product_image",
     "ninja_windows",
     # Which days the kitchen delivers to each branch, and lead times.
     "production_delivery_dates",
 })
-LOGISTIC_WRITE_URL_NAMES = CS_WRITE_URL_NAMES | frozenset({
+LOGISTIC_WRITE_URL_NAMES = CS_LIST_WRITE_URL_NAMES | frozenset({
     "logout", "ninja_windows", "production_delivery_dates",
 })
 
@@ -217,6 +232,19 @@ EVERY_ROLE_URL_NAMES = frozenset({"change_password", "calendar_peak_receipt"})
 # may not see the dashboard.
 LANDING_URL_NAMES = {"logistic": "ninja_windows", "stock_supervisor": "production_request",
                      "cs": "cs_orders"}
+
+
+def may_open(user, url_name, write=False):
+    """Whether ``user`` may open (or, with ``write``, also post to) the
+    backoffice page ``url_name`` — the same rule ViewerAccessMiddleware
+    enforces, for templates to show only the links and buttons that work."""
+    if url_name in EVERY_ROLE_URL_NAMES:
+        return True
+    limits = LIMITED_ROLES.get(getattr(user, "role", ""))
+    if limits is None:
+        return True
+    pages, writable = limits
+    return url_name in pages and (not write or url_name in writable)
 
 
 class ViewerAccessMiddleware:

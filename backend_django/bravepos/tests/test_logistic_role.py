@@ -53,20 +53,25 @@ class LogisticBackofficeTests(TestCase):
                 self.assertContains(response, "Logistics and Customer orders only", status_code=403)
 
     def test_customer_orders_pages_open(self, _get):
-        for name in ("cs_orders", "cs_take_order", "cs_drivers", "cs_driver_new"):
+        for name in ("cs_orders", "cs_drivers", "cs_driver_new"):
             with self.subTest(name=name):
                 self.assertEqual(self.client.get(reverse(f"backoffice:{name}")).status_code, 200)
 
-    def test_has_the_same_customer_orders_access_as_cs(self, _get):
-        from backoffice.middleware import (CS_URL_NAMES, CS_WRITE_URL_NAMES,
-                                           LOGISTIC_URL_NAMES, LOGISTIC_WRITE_URL_NAMES)
-        self.assertLessEqual(CS_URL_NAMES, LOGISTIC_URL_NAMES)
-        self.assertLessEqual(CS_WRITE_URL_NAMES, LOGISTIC_WRITE_URL_NAMES)
+    def test_has_the_orders_list_but_not_the_take_order_page(self, _get):
+        # Owner, 2026-12-15: the take-order page is the CS team's alone.
+        from backoffice.middleware import (CS_LIST_URL_NAMES, CS_LIST_WRITE_URL_NAMES,
+                                           LOGISTIC_URL_NAMES, LOGISTIC_WRITE_URL_NAMES,
+                                           TAKE_ORDER_URL_NAMES)
+        self.assertLessEqual(CS_LIST_URL_NAMES, LOGISTIC_URL_NAMES)
+        self.assertLessEqual(CS_LIST_WRITE_URL_NAMES, LOGISTIC_WRITE_URL_NAMES)
+        self.assertFalse(TAKE_ORDER_URL_NAMES & LOGISTIC_URL_NAMES)
+        self.assertNotEqual(self.client.get(reverse("backoffice:cs_take_order")).status_code, 200)
 
     def test_rail_shows_customer_orders(self, _get):
         response = self.client.get(reverse("backoffice:ninja_windows"))
-        for name in ("cs_take_order", "cs_orders", "cs_drivers"):
+        for name in ("cs_orders", "cs_drivers"):
             self.assertContains(response, reverse(f"backoffice:{name}") + '"')
+        self.assertNotContains(response, reverse("backoffice:cs_take_order") + '"')
 
     def test_writes_elsewhere_refused(self, _get):
         self.assertEqual(self.client.post(reverse("backoffice:product_new")).status_code, 403)
