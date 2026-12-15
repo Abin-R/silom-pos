@@ -4,7 +4,7 @@ A retail branch files one receipt a day.  The CS branch files one receipt a
 day *per channel*, because accounting books each channel to its own revenue
 account (agreed with accounting 2026-12-04; see docs/instamator-migration.md, O8):
 
-* **Normal orders** (LINE, IG, FB, Shop, TikTok, regular Corporate): one
+* **Normal orders** (LINE, IG, FB, Shop, TikTok): one
   receipt a day per channel.  Products, the delivery fee and any extra charge
   go to the channel's revenue account.  Payments go to the account for how
   the customer paid (Beam, transfer, cash); TikTok is always the TikTok
@@ -14,8 +14,11 @@ account (agreed with accounting 2026-12-04; see docs/instamator-migration.md, O8
   by expense account 510127.  Each product line keeps its own revenue account.
 * **HR**: one receipt a *month*, dated the month's last day, at 60%, paid by
   expense account 530112.
-* **No Receipt Corporate / Advance Corporate**: not filed at all.  The sale
-  still counts everywhere else (sales report, stock).
+* **Corporate** — source Corporate, or any of the tags Corporate, Advance
+  Corporate, No Receipt Corporate: not filed at all.  Accounting keeps
+  corporate orders in PEAK directly (quotations, receipts), so BravePOS never
+  touches them there (owner, confirmed with CS and accounting 2026-12-15).
+  The sale still counts everywhere else (sales report, stock).
 
 Where accounting said nothing, instamator's behaviour is kept (cash to
 CSH001, the delivery fee at full price on the 60% receipts, Compensation's
@@ -54,8 +57,10 @@ PAYMENT_ACCOUNTS = {
 }
 TIKTOK_RECEIVABLE = "113114"   # Accounts Receivable – TIKTOK
 
-# Tagged orders that are never filed to PEAK.
-NOT_FILED_TAGS = {"no_receipt_corporate", "advance_corporate"}
+# Corporate orders are never filed to PEAK: by any corporate tag, or by the
+# source alone (a Corporate order left untagged).
+NOT_FILED_TAGS = {"corporate", "no_receipt_corporate", "advance_corporate"}
+NOT_FILED_SOURCES = {"corporate"}
 
 # Internal orders: filed at a share of their price, paid by an expense account.
 INTERNAL_RATE = Decimal("0.6")
@@ -101,7 +106,7 @@ def month_end(day):
 def channel_for(cs):
     """The receipt a CS order's sale is filed on: a source code, ``internal``,
     ``hr``, or ``None`` when it is not filed at all."""
-    if set(cs.tags or ()) & NOT_FILED_TAGS:
+    if set(cs.tags or ()) & NOT_FILED_TAGS or cs.source in NOT_FILED_SOURCES:
         return None
     return INTERNAL_CHANNELS.get(cs.source, cs.source)
 
