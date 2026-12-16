@@ -726,6 +726,14 @@ def edit_placed(cs, data, staff):
                 _void_sale(old, staff, f"{cs.reference} edited")
                 cs.sale_history = list(cs.sale_history or []) + [old.order_number]
             cs.order = _ring_sale(cs, staff)
+            if old is not None:
+                # The corrected bill keeps the day the customer paid (owner,
+                # 2026-12-16; as Shopster re-issued its receipt on the order's
+                # own date): the sale stays in that day's sales and PEAK
+                # receipt, which the void above flagged to be re-issued.
+                Order.objects.filter(pk=cs.order.pk).update(created_at=old.created_at,
+                                                            created_time=old.created_time)
+                cs.order.refresh_from_db(fields=["created_at", "created_time"])
             _file_loyalty_on_commit(cs)
         cs.needs_reprint = reprint
         cs.updated_by_name = getattr(staff, "name", "") or cs.updated_by_name

@@ -76,6 +76,18 @@ class EditPlacedResaleTests(CsOrderTestCase):
         self.assertEqual(Order.objects.filter(status="cancel").count(), 0)
         self.assertEqual(cs.address, "2 Sathorn Rd")
 
+    def test_a_re_rung_bill_keeps_the_day_the_customer_paid(self):
+        # Owner, 2026-12-16: an edit never moves the sale to another day.
+        from datetime import timedelta
+        cs = cs_orders.place(self.draft(), self.agent)
+        paid = timezone.now() - timedelta(days=3)
+        Order.objects.filter(pk=cs.order_id).update(created_at=paid, created_time="09:15")
+        cs = cs_orders.edit_placed(CsOrder.objects.get(pk=cs.pk), {"delivery_fee": "150"}, self.agent)
+        cs = cs_orders.edit_placed(cs, {"delivery_fee": "160"}, self.agent)     # twice: still that day
+        self.assertEqual(len(cs.sale_history), 2)
+        self.assertEqual((cs.order.created_at, cs.order.created_time), (paid, "09:15"))
+        self.assertEqual(Order.objects.get(order_number=cs.sale_history[0]).status, "cancel")
+
     def test_changing_what_is_bought_still_re_rings(self):
         cs = cs_orders.place(self.draft(), self.agent)
         bill = cs.order.order_number
