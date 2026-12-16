@@ -239,9 +239,11 @@
 
 {% if auto_refresh_seconds %}
 {% comment %}
-  Packers keep this page open in place of the old Google Calendar: it reloads
-  itself every minute, keeping the filters and the scroll position, but never
-  while an order's summary is open (it waits until it is closed).
+  Packers and logistics keep this page open in place of the old Google
+  Calendar: it reloads itself every two minutes, keeping the filters and the
+  scroll position.  It waits while someone is working on the page — a summary
+  open, orders ticked for a driver, a menu or box in use, a change being
+  saved, the tab hidden — and reloads once they are done.
 {% endcomment %}
 <script>
 (function () {
@@ -249,12 +251,23 @@
   const key = 'csOrdersScroll';
   const saved = sessionStorage.getItem(key);
   if (saved !== null) { window.scrollTo(0, +saved); sessionStorage.removeItem(key); }
-  setInterval(() => {
+  const loadedAt = Date.now();
+  let lastTouch = 0;   // a click or key in the last 15 s: someone is at it (an open menu, say)
+  ['pointerdown', 'keydown', 'change'].forEach((t) => document.addEventListener(t, () => { lastTouch = Date.now(); }, true));
+  function busy() {
     const dlg = document.getElementById('summaryDlg');
-    if (document.hidden || (dlg && dlg.open)) return;   // reading, or not looking: next minute
+    const el = document.activeElement;
+    return document.hidden || (dlg && dlg.open)
+      || Date.now() - lastTouch < 15000
+      || document.querySelector('#assignForm .tick:checked')                 // ticked for a driver
+      || (el && el.matches('input[type=search], input[type=text], textarea'))   // typing
+      || document.querySelector('.dstatus-set:disabled, .reprint-slip:disabled');   // saving
+  }
+  setInterval(() => {
+    if (Date.now() - loadedAt < every || busy()) return;
     sessionStorage.setItem(key, String(window.scrollY));
     window.location.reload();
-  }, every);
+  }, 5000);
 })();
 </script>
 {% endif %}
