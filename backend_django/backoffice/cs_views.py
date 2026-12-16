@@ -405,7 +405,10 @@ def orders_page(request):
     return _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param, **extra)
 
 
-AUTO_REFRESH_SECONDS = 60
+# Packers and logistics keep the orders page open in place of the old Google
+# Calendar: it reloads itself every two minutes (owner, 2026-12-15/16).
+AUTO_REFRESH_SECONDS = 120
+AUTO_REFRESH_ROLES = {"packer", "logistic"}
 
 
 DELIVERY_STATUS_FILTERS = [("none", "Not set")] + CsOrder.DELIVERY_STATUS_CHOICES
@@ -539,7 +542,7 @@ def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, dr
         "can_reprint": may_open(request.user, "cs_order_reprint_slip", write=True),
         # Packers keep this page open instead of the old Google Calendar, so it
         # refreshes itself every minute for them (owner, 2026-12-15).
-        "auto_refresh_seconds": AUTO_REFRESH_SECONDS if getattr(request.user, "role", "") == "packer" else 0,
+        "auto_refresh_seconds": AUTO_REFRESH_SECONDS if getattr(request.user, "role", "") in AUTO_REFRESH_ROLES else 0,
         "qs": urlencode(keep), "back": request.get_full_path(),
         "drivers": Driver.objects.filter(active=True),
         "all_drivers": Driver.objects.all(),
