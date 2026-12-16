@@ -85,6 +85,13 @@ def to_e164(raw):
     * anything else is returned unchanged.  A number with no leading ``0``, no
       ``+`` and no country code could be from anywhere, and guessing a country
       onto it would invent a fact rather than tidy one.
+
+    Then a Thai number (``+66``) loses what can only be a slip (owner,
+    2026-12-16), since no Thai number goes on with ``0`` or ``66`` after the
+    country code: the trunk ``0`` kept after it (TikTok sends
+    ``(+66)0812345678``) and a second ``66`` typed after the picker's +66
+    (``+66 66812345678``).  Only when the number is a digit or two too long
+    for that, so a real ``+66 66…`` mobile is left alone.
     """
     if raw is None:
         return None
@@ -93,14 +100,40 @@ def to_e164(raw):
     if not digits:
         return None
     if text.startswith("+"):
-        return "+" + digits
+        return _tidy_thai("+" + digits)
     if digits.startswith("00"):
-        return "+" + digits[2:]
+        return _tidy_thai("+" + digits[2:])
     if digits.startswith("0"):
         return "+66" + digits[1:]
     if digits.startswith("66") and len(digits) >= 10:
-        return "+" + digits
+        return _tidy_thai("+" + digits)
     return text
+
+
+# A Thai number after +66: 8 digits for a landline, 9 for a mobile.
+THAI_LENGTHS = (8, 9)
+
+
+def _tidy_thai(e164):
+    if not e164.startswith("+66"):
+        return e164
+    national = e164[3:]
+    if national.startswith("0") and len(national) - 1 in THAI_LENGTHS:
+        national = national[1:]
+    elif national.startswith("66") and len(national) - 2 in THAI_LENGTHS:
+        national = national[2:]
+    return "+66" + national
+
+
+def thai_phone_error(e164):
+    """Why a stored +66 number cannot be a Thai phone, or ``""``.  Other
+    countries are left to the phone picker's own check."""
+    if not e164 or not e164.startswith("+66"):
+        return ""
+    if len(e164) - 3 not in THAI_LENGTHS:
+        return (f"The phone number {e164} is not a complete Thai number: after +66 it needs 9 digits "
+                f"for a mobile or 8 for a landline. Check it with the customer.")
+    return ""
 
 
 def phone_search_digits(raw: str) -> str:

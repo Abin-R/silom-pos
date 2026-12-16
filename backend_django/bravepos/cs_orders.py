@@ -357,6 +357,13 @@ def placing_errors(cs):
         errors.append(f"A {SOURCES[cs.source][0]} order needs its chat link.")
     if cs.source != "shop" and not cs.phone:
         errors.append("The customer's phone number is required.")
+    # A Thai number of the wrong length (owner, 2026-12-16): the CRM refuses
+    # it, so the customer would never get their points.  Not for a marketplace
+    # order, which is imported as the marketplace sent it.
+    if cs.phone and not cs.channel_order_id:
+        bad = customers.thai_phone_error(cs.phone)
+        if bad:
+            errors.append(bad)
     if not cs.customer_name:
         errors.append("The customer's name is required.")
     if cs.is_delivery:

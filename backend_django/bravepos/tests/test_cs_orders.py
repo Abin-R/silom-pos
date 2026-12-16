@@ -50,6 +50,28 @@ class CsOrderTestCase(TestCase):
         return cs
 
 
+class ThaiPhoneTests(CsOrderTestCase):
+    """Owner, 2026-12-16: a Thai number of the wrong length is refused when
+    the order is placed (the CRM refuses it, so no points)."""
+
+    def test_a_wrong_length_thai_number_cannot_be_placed(self):
+        cs = self.draft(phone="+66812345")                 # too short
+        self.assertEqual(cs.phone, "+66812345")              # a draft still saves
+        with self.assertRaises(CsOrderError) as caught:
+            cs_orders.place(cs, self.agent)
+        self.assertIn("not a complete Thai number", " ".join(caught.exception.errors))
+
+    def test_a_doubled_66_is_tidied_and_places(self):
+        cs = self.draft(phone="+6666812345678")
+        self.assertEqual(cs.phone, "+66812345678")
+        self.assertEqual(cs_orders.place(cs, self.agent).status, "placed")
+
+    def test_landlines_and_other_countries_place(self):
+        for phone in ("+6626625644", "+919342817381"):
+            with self.subTest(phone=phone):
+                self.assertEqual(cs_orders.place(self.draft(phone=phone), self.agent).status, "placed")
+
+
 class DraftTests(CsOrderTestCase):
     def test_a_draft_is_numbered_priced_by_the_server_and_moves_nothing(self):
         cs = self.draft()
