@@ -15,8 +15,8 @@
 {% endblock %}
 
 {% block topbar_end %}
-  {% if branch and user.role != 'viewer' %}
-  <a class="btn btn-blue" href="{% if kind == 'in' %}{% url 'backoffice:stock_in_new' %}{% else %}{% url 'backoffice:stock_out_new' %}{% endif %}?branch={{ branch.id }}">
+  {% if user.role != 'viewer' %}
+  <a class="btn btn-blue" href="{% if kind == 'in' %}{% url 'backoffice:stock_in_new' %}{% else %}{% url 'backoffice:stock_out_new' %}{% endif %}{% if branch %}?branch={{ branch.id }}{% endif %}">
     <svg><use href="#i-plus"/></svg> {{ title }}</a>
   {% endif %}
   <a class="btn" href="{{ export_url }}?{{ qs }}">

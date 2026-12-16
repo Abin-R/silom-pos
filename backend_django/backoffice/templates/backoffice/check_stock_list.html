@@ -12,10 +12,8 @@
 {% endblock %}
 
 {% block topbar_end %}
-  {% if branch %}
-  <a class="btn btn-blue" href="{% url 'backoffice:check_stock_new' %}?branch={{ branch.id }}">
+  <a class="btn btn-blue" href="{% url 'backoffice:check_stock_new' %}{% if branch %}?branch={{ branch.id }}{% endif %}">
     <svg><use href="#i-plus"/></svg> Create document</a>
-  {% endif %}
 {% endblock %}
 
 {% block content %}

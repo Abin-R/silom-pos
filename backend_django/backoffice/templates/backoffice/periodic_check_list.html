@@ -12,8 +12,8 @@
 {% endblock %}
 
 {% block topbar_end %}
-  {% if branch and user.role != 'viewer' %}
-  <a class="btn btn-blue" href="{% url 'backoffice:periodic_check' %}?branch={{ branch.id }}">
+  {% if user.role != 'viewer' %}
+  <a class="btn btn-blue" href="{% url 'backoffice:periodic_check' %}{% if branch %}?branch={{ branch.id }}{% endif %}">
     <svg><use href="#i-plus"/></svg> Count stock</a>
   {% endif %}
 {% endblock %}
