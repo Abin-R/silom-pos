@@ -99,6 +99,47 @@ class StockReportTests(TestCase):
                 self.assertContains(self._get("stock_out", view="products", sort=sort),
                                     "Confetti Cookie")
 
+    def test_product_view_breaks_each_product_down_by_document(self):
+        first = self._doc("in", [(self.cookie, 24, 0), (self.cake, 3, 0)], vendor="Bakery Co")
+        second = self._doc("in", [(self.cookie, 6, 5)], vendor="Dairy Farm")
+        res = self._get("stock_in", view="products")
+        cookie = next(r for r in res.context["rows"] if r["name"] == "Confetti Cookie")
+        self.assertEqual(cookie["doc_count"], 2)
+        # Newest first, each with only this product's share of the document.
+        self.assertEqual(
+            [(d["document_no"], d["party"], d["qty"], d["discount"], d["total"])
+             for d in cookie["documents"]],
+            [(second["document_no"], "Dairy Farm", 6, 5, 55),
+             (first["document_no"], "Bakery Co", 24, 0, 240)])
+        self.assertEqual(sum(d["qty"] for d in cookie["documents"]), cookie["qty"])
+        # Sent as plain data for the page's products, drawn only when one is
+        # opened; each entry links to its document.
+        i = list(res.context["rows"]).index(cookie)
+        data = res.context["product_docs"]
+        self.assertEqual(data["shares"][i],
+                         [[second["id"], 6.0, 5.0, 55.0], [first["id"], 24.0, 0.0, 240.0]])
+        self.assertEqual(data["docs"][first["id"]][0], first["document_no"])
+        self.assertEqual(data["docs"][second["id"]][2], "Dairy Farm")
+        # A document holding two of the page's products is sent once.
+        self.assertEqual(len(data["docs"]), 2)
+        html = res.content.decode()
+        self.assertIn('id="product-docs"', html)
+        self.assertNotIn('<td class="money nowrap"', html)  # no table built on the server
+
+    def test_product_breakdown_adds_no_queries(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        def count():
+            with CaptureQueriesContext(connection) as q:
+                self._get("stock_in", view="products")
+            return len(q)
+        self._doc("in", [(self.cookie, 1, 0)])
+        count()  # the first visit also saves the picked branch to the session
+        one = count()
+        for n in range(2, 6):  # different quantities: identical documents are refused
+            self._doc("in", [(self.cookie, n, 0), (self.cake, 1, 0)])
+        self.assertEqual(count(), one)
+
     def test_product_view_survives_a_deleted_product(self):
         self._doc("out", [(self.cake, 2, 0)], reason="Expired")
         self.cake.delete()

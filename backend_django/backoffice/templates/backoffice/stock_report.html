@@ -128,11 +128,13 @@
       </thead>
       <tbody>
         {% for r in rows %}
-        <tr>
+        {# Click a product to see the documents it came in (or went out) on. #}
+        <tr class="click pd-row" data-docs="pd-{{ forloop.counter }}">
           <td class="money" style="color:var(--mut)">{{ page_obj.start_index|add:forloop.counter0 }}</td>
           <td class="money" style="color:var(--mut)">{{ r.barcode|default:"—" }}</td>
-          <td><b style="font-weight:620">{{ r.name }}</b>
-            {% if r.category %}<div class="sub">{{ r.category }}</div>{% endif %}</td>
+          <td><button type="button" class="pd-toggle" aria-expanded="false" aria-controls="pd-{{ forloop.counter }}">
+              <svg class="pd-caret"><use href="#i-chev"/></svg><b style="font-weight:620">{{ r.name }}</b></button>
+            {% if r.category %}<div class="sub pd-indent">{{ r.category }}</div>{% endif %}</td>
           <td>{{ r.unit|default:"—" }}</td>
           <td class="r money">{{ r.doc_count }}</td>
           <td class="r money" style="font-weight:650">{{ r.qty|floatformat:"-2"|intcomma }}</td>
@@ -140,6 +142,11 @@
           <td class="r money" style="font-weight:660">฿{{ r.total|floatformat:2|intcomma }}</td>
           <td class="r money" {% if r.onhand != None and r.onhand <= 0 %}style="color:var(--red-d);font-weight:650"{% endif %}>
             {% if r.onhand == None %}<span style="color:var(--mut2)">—</span>{% else %}{{ r.onhand }}{% endif %}</td>
+        </tr>
+        {# Filled from product_docs the first time the product is opened. #}
+        <tr class="pd-docs" id="pd-{{ forloop.counter }}" data-i="{{ forloop.counter0 }}" hidden>
+          <td></td>
+          <td colspan="8"></td>
         </tr>
         {% empty %}
         <tr><td colspan="9" class="empty">
@@ -162,6 +169,104 @@
     </table>
     {% endif %}
   </div>
+  {% if view == 'products' %}
+  {{ product_docs|json_script:"product-docs" }}
+  <template id="pd-table" data-qs="{{ qs }}"
+            data-url="{% if kind == 'in' %}{% url 'backoffice:stock_in_document' '00000000-0000-0000-0000-000000000000' %}{% else %}{% url 'backoffice:stock_out_document' '00000000-0000-0000-0000-000000000000' %}{% endif %}">
+    <table class="tbl pd-sub">
+      <thead>
+        <tr>
+          <th>Created</th><th>Document no.</th><th>{{ party_label }}</th><th>Type</th>
+          <th class="r">Quantity</th><th class="r">Discount</th><th class="r">Total</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </template>
+  {% endif %}
   {% include "backoffice/_pagination.html" %}
 </div>
+{% endblock %}
+
+{% block extra_head %}
+<style>
+  .pd-toggle { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .pd-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
+  .pd-caret { width: 14px; height: 14px; flex: none; transform: rotate(-90deg); transition: transform .15s; color: var(--mut); }
+  .pd-toggle[aria-expanded="true"] .pd-caret { transform: none; }
+  .pd-indent { padding-left: 20px; }
+  .tbl tbody tr.pd-row.open { background: var(--sunk); }
+  .tbl tbody tr.pd-docs > td { background: var(--sunk); padding-top: 0; }
+  .tbl.pd-sub { font-size: 12.5px; background: var(--card, #fff); border: 1px solid var(--line, #e5e7eb); border-radius: 8px; }
+  .tbl.pd-sub th, .tbl.pd-sub td { padding-top: 7px; padding-bottom: 7px; }
+  .tbl.pd-sub .nowrap { white-space: nowrap; }
+  .tbl.pd-sub .link { font-weight: 620; }
+  .tbl.pd-sub .b650 { font-weight: 650; }
+  .tbl.pd-sub .b660 { font-weight: 660; }
+</style>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  // Open / close a product's documents. They came with the page as plain
+  // data (#product-docs); the table is drawn the first time a product opens,
+  // so the server never builds tables nobody looks at.
+  (function () {
+    var dataEl = document.getElementById("product-docs");
+    var tpl = document.getElementById("pd-table");
+    if (!dataEl || !tpl) return;
+    var data = JSON.parse(dataEl.textContent);
+    var qs = tpl.dataset.qs;
+    var ZERO = "00000000-0000-0000-0000-000000000000";
+    var qtyFmt = new Intl.NumberFormat("en-US", {maximumFractionDigits: 2});
+    var moneyFmt = new Intl.NumberFormat("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+    function cell(tr, cls, text) {
+      var td = document.createElement("td");
+      td.className = cls;
+      if (text !== undefined) td.textContent = text;
+      tr.appendChild(td);
+      return td;
+    }
+
+    // shares: [[document id, qty, discount, total], ...]; data.docs[id] =
+    // [document no., created, party, type].
+    function draw(into, shares) {
+      var table = tpl.content.firstElementChild.cloneNode(true);
+      var body = table.querySelector("tbody");
+      shares.forEach(function (s) {
+        var d = data.docs[s[0]];
+        var tr = document.createElement("tr");
+        cell(tr, "money nowrap", d[1]);
+        var a = document.createElement("a");
+        a.href = tpl.dataset.url.replace(ZERO, s[0]) + (qs ? "?" + qs : "");
+        a.textContent = d[0];
+        cell(tr, "money link").appendChild(a);
+        cell(tr, "", d[2] || "—");
+        cell(tr, "", d[3] || "—");
+        cell(tr, "r money b650", qtyFmt.format(s[1]));
+        cell(tr, "r money", "฿" + moneyFmt.format(s[2]));
+        cell(tr, "r money b660", "฿" + moneyFmt.format(s[3]));
+        body.appendChild(tr);
+      });
+      into.appendChild(table);
+    }
+
+    document.querySelectorAll("tr.pd-row").forEach(function (row) {
+      var btn = row.querySelector(".pd-toggle");
+      var docs = document.getElementById(row.dataset.docs);
+      row.addEventListener("click", function (e) {
+        if (e.target.closest("a")) return;
+        var open = docs.hidden;
+        if (open && !docs.dataset.drawn) {
+          draw(docs.lastElementChild, data.shares[+docs.dataset.i] || []);
+          docs.dataset.drawn = "1";
+        }
+        docs.hidden = !open;
+        row.classList.toggle("open", open);
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    });
+  })();
+</script>
 {% endblock %}

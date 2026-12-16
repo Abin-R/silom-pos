@@ -2536,6 +2536,10 @@ def _stock_report_products(branch, kind, dfrom, dto, sort, q, category=""):
     Grouped in Python, like ``stock_movement_export``: a line whose product
     was deleted still has its name and barcode snapshotted, and must keep
     being reported rather than vanish from the totals.
+
+    Each row also carries ``documents``: the product's share of every
+    document it is on, newest first, for the expandable breakdown. They come
+    from the lines this already reads, so they cost no extra query.
     """
     items = (StockDocumentItem.objects
              .filter(document__in=_stock_report_docs(branch, kind, dfrom, dto, "all", ""))
@@ -2556,11 +2560,23 @@ def _stock_report_products(branch, kind, dfrom, dto, sort, q, category=""):
                 "category": p.category.name if p and p.category_id else "",
                 "price": p.price if p else None,
                 "onhand": p.stock if p else None,
-                "docs": set(), "qty": Decimal(0),
+                "docs": {}, "qty": Decimal(0),
                 "discount": Decimal(0), "total": Decimal(0),
                 "last": it.document.created_at,
             }
-        row["docs"].add(it.document_id)
+        doc = it.document
+        share = row["docs"].get(doc.id)
+        if share is None:
+            share = row["docs"][doc.id] = {
+                "id": doc.id, "document_no": doc.document_no,
+                "created_at": doc.created_at,
+                "party": doc.vendor if kind == "in" else doc.receiver,
+                "reason": doc.reason,
+                "qty": Decimal(0), "discount": Decimal(0), "total": Decimal(0),
+            }
+        share["qty"] += it.qty or 0
+        share["discount"] += it.discount or 0
+        share["total"] += it.total or 0
         row["qty"] += it.qty or 0
         row["discount"] += it.discount or 0
         row["total"] += it.total or 0
@@ -2568,7 +2584,9 @@ def _stock_report_products(branch, kind, dfrom, dto, sort, q, category=""):
 
     out = list(rows.values())
     for row in out:
-        row["doc_count"] = len(row.pop("docs"))
+        docs = row.pop("docs")
+        row["doc_count"] = len(docs)
+        row["documents"] = sorted(docs.values(), key=lambda d: d["created_at"], reverse=True)
 
     if q:
         needle = q.lower()
@@ -2633,7 +2651,33 @@ def _stock_report(request, kind):
         paginator = Paginator(rows, 50)
     page_obj = paginator.get_page(request.GET.get("page"))
     context.update(rows=page_obj.object_list, page_obj=page_obj, paginator=paginator)
+    if view == "products":
+        context["product_docs"] = _stock_product_docs_data(page_obj.object_list, kind)
     return render(request, "backoffice/stock_report.html", context)
+
+
+def _stock_product_docs_data(rows, kind):
+    """Each product's documents on this page, as compact data for the browser.
+
+    Not ready-made table rows: most visits open one or two products, so the
+    table is drawn in the browser only for the product clicked. A document
+    shared by many products is sent once:
+
+      docs:   {id: [document no., created, party, type]}
+      shares: per product, [[id, qty, discount, total], ...] newest first
+    """
+    docs, shares = {}, []
+    for r in rows:
+        mine = []
+        for d in r["documents"]:
+            key = str(d["id"])
+            if key not in docs:
+                docs[key] = [d["document_no"],
+                             timezone.localtime(d["created_at"]).strftime("%d/%m/%Y %H:%M:%S"),
+                             d["party"] or "", d["reason"] or ""]
+            mine.append([key, float(d["qty"]), float(d["discount"]), float(d["total"])])
+        shares.append(mine)
+    return {"docs": docs, "shares": shares}
 
 
 def _stock_report_export(request, kind):
