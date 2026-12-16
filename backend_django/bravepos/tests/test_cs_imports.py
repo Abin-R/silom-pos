@@ -70,6 +70,11 @@ class ImportTests(ImportTestCase):
         self.assertEqual(cs_imports._postcode("Soi 12345, Bang Rak, Bangkok, 10500, Thailand"), "10500")
         self.assertEqual(cs_imports._vehicle("no postcode here"), "temp")
 
+    def test_tiktoks_trunk_zero_is_dropped(self):
+        # Owner, 2026-12-16: TikTok sends (+66)0812345678; +660… is never a number.
+        cs, _ = cs_imports.import_tiktok_order(tiktok(phone="(+66)0812345678"))
+        self.assertEqual((cs.phone, cs.recipient_phone), ("+66812345678", "+66812345678"))
+
     def test_sending_it_twice_imports_it_once(self):
         first, _ = cs_imports.import_tiktok_order(tiktok())
         again, created = cs_imports.import_tiktok_order(tiktok())

@@ -750,6 +750,21 @@ class StoredInOneFormatTests(TestCase):
                 c.refresh_from_db()
                 self.assertEqual(c.phone, typed)
 
+    def test_a_thai_slip_after_the_country_code_is_tidied(self):
+        """Owner, 2026-12-16: the CRM refused these.  No Thai number goes on
+        with 0 or 66 after +66, so they are slips, not numbers."""
+        for typed, stored in (
+            ("(+66)0812345678", "+66812345678"),     # TikTok keeps the trunk 0
+            ("+66 0812345678", "+66812345678"),
+            ("+6666626424224", "+66626424224"),      # 66 typed after the picker's +66
+            ("6666812345678", "+66812345678"),
+            ("+66 66 2662 5644", "+6626625644"),     # the same, a landline
+            ("+66662345678", "+66662345678"),        # a real 066 mobile: left alone
+            ("+66812345678", "+66812345678"),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(to_e164(typed), stored)
+
     def test_a_number_with_no_country_to_infer_is_not_guessed_at(self):
         """Guessing a country onto it would invent a fact, not tidy one."""
         self.assertEqual(to_e164("12345"), "12345")
