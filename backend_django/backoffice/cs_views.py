@@ -206,7 +206,11 @@ def order_tax_invoice(request, order_id):
     except tax_invoice.NoInvoice as exc:
         return HttpResponse(str(exc), status=400, content_type="text/plain; charset=utf-8")
     response = HttpResponse(tax_invoice.render(data), content_type="application/pdf")
-    response["Content-Disposition"] = f'inline; filename="tax-invoice-{data["invoice"]["number"]}.pdf"'
+    # Downloaded, never shown in a tab, and never kept by the browser: a tab
+    # left open showed a buyer's old details after they were corrected
+    # (CS000243, 2026-12-17).  Each press draws the invoice from today's data.
+    response["Content-Disposition"] = f'attachment; filename="tax-invoice-{data["invoice"]["number"]}.pdf"'
+    response["Cache-Control"] = "no-store"
     return response
 
 
