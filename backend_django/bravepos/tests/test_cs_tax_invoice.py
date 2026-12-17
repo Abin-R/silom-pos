@@ -104,12 +104,22 @@ class EndpointTests(InvoiceTestCase):
         self.client = Client()
         sign_in(self.client, self.agent)
 
-    def test_the_pdf_comes_back_inline(self):
+    def test_the_pdf_downloads_and_is_never_kept(self):
         cs = self.placed()
         response = self.client.get(reverse("backoffice:cs_order_tax_invoice", args=[cs.id]))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/pdf")
-        self.assertIn(f"tax-invoice-{cs.order.order_number}.pdf", response["Content-Disposition"])
+        self.assertEqual(response["Content-Disposition"],
+                         f'attachment; filename="tax-invoice-{cs.order.order_number}.pdf"')
+        self.assertIn("no-store", response["Cache-Control"])
+
+    def test_a_corrected_buyer_shows_on_the_next_download(self):
+        cs = self.placed()
+        url = reverse("backoffice:cs_order_tax_invoice", args=[cs.id])
+        first = self.client.get(url).content
+        cs.tax_invoice = dict(cs.tax_invoice, name="Corrected Buyer Co., Ltd.")
+        cs.save()
+        self.assertNotEqual(self.client.get(url).content, first)
 
     def test_a_draft_says_why_not(self):
         response = self.client.get(reverse("backoffice:cs_order_tax_invoice", args=[self.draft(tax_invoice=BUYER).id]))
