@@ -56,16 +56,15 @@
           can't issue a full tax invoice yet, so the till stops offering one.</span>
       </div>
       <div class="field">
-        <label for="f-grabid">Grab outlet</label>
-        <select id="f-grabid" name="grab_merchant_id">
-          <option value="">Not on Grab</option>
-          {% for merchant_id, store_name in grab_outlets %}
-          <option value="{{ merchant_id }}" {% if merchant_id == branch_obj.grab_merchant_id %}selected{% endif %}>{{ store_name }}{% if merchant_id in store_name %}{% else %} · {{ merchant_id }}{% endif %}</option>
-          {% endfor %}
-        </select>
-        <span class="hint">This branch's outlet on Grab, so products can be created on it
-          from the product form (Sales channels) — one outlet per branch, never shared.
-          Stock is not synced with Grab.</span>
+        <label for="f-grabid">Grab merchant ID</label>
+        <input id="f-grabid" type="text" name="grab_merchant_id" value="{{ branch_obj.grab_merchant_id }}"
+               placeholder="Not on Grab" autocomplete="off" spellcheck="false"
+               data-lookup="{% url 'backoffice:branch_grab_store' %}">
+        <span class="hint" id="grabIdStore"></span>
+        <span class="hint">This branch's outlet on Grab (e.g. 3-C7JDEBAWAVLATE, from the Grab
+          merchant portal), so products can be created on it from the product form
+          (Sales channels). One outlet per branch, never shared; blank if the branch is
+          not on Grab. Stock is not synced with Grab.</span>
       </div>
       <div class="field">
         <label for="f-peak">Peak account code</label>
@@ -492,6 +491,39 @@
     if (form.requestSubmit) form.requestSubmit(); else form.submit();
   });
 })();
+
+  // Grab merchant ID: ask Grab which store it is, so a wrong outlet shows at once.
+  (function () {
+    const input = document.getElementById("f-grabid");
+    const out = document.getElementById("grabIdStore");
+    if (!input || !out) return;
+    let timer = null, asked = "";
+    function check() {
+      const id = input.value.trim().toUpperCase();
+      if (id === asked) return;
+      asked = id;
+      out.textContent = "";
+      out.style.color = "";
+      if (!id) return;
+      out.textContent = "Checking with Grab…";
+      fetch(input.dataset.lookup + "?id=" + encodeURIComponent(id), {credentials: "same-origin"})
+        .then((r) => r.json())
+        .then((data) => {
+          if (asked !== id) return;
+          if (data.store) {
+            out.textContent = "Grab store: " + data.store.name
+              + (data.store.status && data.store.status !== "ACTIVE" ? " (" + data.store.status + ")" : "");
+            out.style.color = "var(--ok, #15803d)";
+          } else {
+            out.textContent = data.error || "Could not check with Grab.";
+            out.style.color = data.unchecked ? "" : "var(--danger, #b91c1c)";
+          }
+        })
+        .catch(() => { if (asked === id) { out.textContent = "Could not check with Grab."; } });
+    }
+    input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(check, 500); });
+    check();
+  })();
 </script>
 <script>
 // History tables: "+ Add row" clones the table's <template>; ✕ only exists on
