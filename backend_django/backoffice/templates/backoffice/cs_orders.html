@@ -33,7 +33,7 @@
     as a new tab of "Schedule Delivery Man", in the layout the calendar add-on
     made (bravepos.logistics_sheet).  Opens the new sheet in its own tab.
   {% endcomment %}
-  {% if can_export and not ordered_from %}
+  {% if can_export %}
   <form method="post" action="{% url 'backoffice:cs_orders_export_sheet' %}" target="_blank" style="display:inline">
     {% csrf_token %}
     <input type="hidden" name="from" value="{{ date_from }}">
@@ -44,6 +44,8 @@
     {% if source_param %}<input type="hidden" name="source" value="{{ source_param }}">{% endif %}
     {% if xdriver %}<input type="hidden" name="xdriver" value="{{ xdriver }}">{% endif %}
     {% if dstatus %}<input type="hidden" name="dstatus" value="{{ dstatus }}">{% endif %}
+    {% if ordered_from %}<input type="hidden" name="ofrom" value="{{ ordered_from|date:'Y-m-d' }}">
+    <input type="hidden" name="oto" value="{{ ordered_to|date:'Y-m-d' }}">{% endif %}
     <button type="submit" class="btn" title="Placed and fulfilled orders for these dates and this driver">Export to Google Sheet</button>
   </form>
   {% endif %}

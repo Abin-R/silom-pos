@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from bravepos import cs_orders, logistics_sheet
 from bravepos.gateways import get_shop_settings
-from bravepos.models import Driver
+from bravepos.models import CsOrder, Driver
 from bravepos.tests.test_cs_orders import CsOrderTestCase
 from bravepos.tests.test_user_management_and_audit import make_user, sign_in
 
@@ -123,6 +123,26 @@ class ExportTests(SheetTestCase):
         self.assertRedirects(response, "https://sheet/#gid=1", fetch_redirect_response=False)
         orders, *_rest, label = export.call_args.args
         self.assertEqual(([o.reference for o in orders], label), ([mine.reference], "Manual Delivery"))
+
+    def test_the_ordered_filter_reaches_the_sheet(self):
+        """Ordered today, any delivery date: the sheet holds those, its
+        period is their delivery days and its filter text the ordered day."""
+        near = cs_orders.place(self.draft(delivery_at=at(1, 10), payment_method="cash"), self.agent)
+        far = cs_orders.place(self.draft(delivery_at=at(30, 10), payment_method="cash"), self.agent)
+        old = cs_orders.place(self.draft(delivery_at=at(2, 10), payment_method="cash"), self.agent)
+        CsOrder.objects.filter(pk=old.pk).update(created_at=at(-4, 10))
+        client = Client()
+        sign_in(client, make_user(username="logi2", email="logi2@example.com", role="logistic"))
+        today = timezone.localdate()
+        with mock.patch.object(logistics_sheet, "export", return_value=("https://sheet/#gid=1", "t", 2)) as export:
+            client.post(reverse("backoffice:cs_orders_export_sheet"),
+                        {"from": today.isoformat(), "to": today.isoformat(), "ofrom": today.isoformat()})
+        orders, dfrom, dto, label = export.call_args.args
+        self.assertEqual([o.reference for o in orders], [near.reference, far.reference])
+        self.assertEqual((dfrom, dto), (at(1, 10).date(), at(30, 10).date()))
+        self.assertEqual(label, f"Ordered {today:%d/%m/%Y}")
+        page = client.get(reverse("backoffice:cs_orders"), {"ofrom": today.isoformat()})
+        self.assertContains(page, 'name="ofrom" value="' + today.isoformat())
 
     def test_not_set_up_says_so(self):
         client = Client()

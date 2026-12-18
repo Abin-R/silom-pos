@@ -538,9 +538,17 @@ def orders_export_sheet(request):
     from bravepos import logistics_sheet
     dfrom, dto, kind, driver_param = _list_params(request.POST)
     extra = _more_filters(request.POST)
+    ordered = _ordered_params(request.POST)
     qs = _filter_list(CsOrder.objects.select_related("order", "pickup_branch", "driver"),
-                      dfrom, dto, kind, driver_param, "", **extra)
+                      dfrom, dto, kind, driver_param, "", ordered=ordered, **extra)
     qs = qs.filter(status__in=("placed", "fulfilled"), delivery_at__isnull=False).order_by("delivery_at", "reference")
+    orders = list(qs)
+    if ordered:
+        # The delivery dates stepped aside: the sheet's period is the
+        # delivery days of what it holds, and its filter text names the
+        # ordered dates.
+        days = [timezone.localtime(cs.delivery_at).date() for cs in orders]
+        dfrom, dto = (min(days), max(days)) if days else ordered
     label = ""
     if driver_param == "none":
         label = "No driver"
@@ -551,11 +559,15 @@ def orders_export_sheet(request):
         name = getattr(Driver.objects.filter(pk=extra["xdriver"]).first(), "name", "")
         label = " · ".join(x for x in (label, f"Not {name}" if name else "") if x)
     dstatus = dict(DELIVERY_STATUS_FILTERS).get(extra["dstatus"], "")
-    label = " · ".join(x for x in (label, dict(CsOrder.VEHICLE_CHOICES).get(extra["vehicle"], ""),
+    ordered_text = ""
+    if ordered:
+        ordered_text = f"Ordered {ordered[0]:%d/%m/%Y}" + (
+            "" if ordered[1] == ordered[0] else f" to {ordered[1]:%d/%m/%Y}")
+    label = " · ".join(x for x in (label, ordered_text, dict(CsOrder.VEHICLE_CHOICES).get(extra["vehicle"], ""),
                                    cs_orders.SOURCES.get(extra["source"], ("",))[0],
                                    f"Delivery status: {dstatus}" if dstatus else "") if x)
     try:
-        url, _name, _count = logistics_sheet.export(list(qs), dfrom, dto, label)
+        url, _name, _count = logistics_sheet.export(orders, dfrom, dto, label)
     except logistics_sheet.SheetError as exc:
         return HttpResponse(f"<p style='font:16px sans-serif;padding:24px'>The sheet was not made: {escape(str(exc))}</p>",
                             status=502)
