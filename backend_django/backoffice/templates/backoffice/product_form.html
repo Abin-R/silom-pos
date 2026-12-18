@@ -420,17 +420,29 @@
       <div class="panel">
         <div class="panel-h">Add-on categories
           <div class="spacer"></div>
-          {% if addon_tab.enabled %}<a class="btn" href="{% url 'backoffice:add_on_category_list' %}?{{ qs }}">Manage</a>{% endif %}</div>
+          {% if addon_tab.enabled %}
+          {% if mode == 'edit' %}
+          <a class="btn" href="{% url 'backoffice:add_on_category_new' %}?branch={{ product.branch_id }}&amp;from_product={{ product.id }}"
+             title="A new category, already on this product">
+            <svg><use href="#i-plus"/></svg> New category</a>
+          <a class="btn" href="{% url 'backoffice:add_on_category_list' %}?branch={{ product.branch_id }}&amp;product={{ product.id }}"
+             title="This product's categories in the add-on category list">Manage</a>
+          {% else %}
+          <a class="btn" href="{% url 'backoffice:add_on_category_list' %}?{{ qs }}">Manage</a>
+          {% endif %}{% endif %}</div>
         {% if addon_tab.enabled %}<input type="hidden" name="addon_tab" value="1" form="productForm">{% endif %}
         {% if addon_tab.categories %}
         <div class="ao-grid">
           <div>
-            <div class="ao-col-h">Add-on categories</div>
+            <div class="ao-col-h">Add-on categories
+              <input type="search" id="aoFind" class="ao-find" placeholder="Find by category, add-on or product"
+                     aria-label="Find an add-on category"></div>
             <div class="ao-list" id="aoAvail">
               {% for c in addon_tab.categories %}{% if c.id|stringformat:'s' not in addon_tab.linked %}
                 {% include "backoffice/_addon_card.html" with on=False %}
               {% endif %}{% endfor %}
               <div class="ao-none">Every add-on category is active on this product.</div>
+              <div class="ao-nomatch" hidden>No category matches.</div>
             </div>
           </div>
           <div class="ao-side">
@@ -482,6 +494,15 @@
       .ao-items{list-style:none;margin:0;padding:0;font-size:12.5px}
       .ao-items li{display:flex;justify-content:space-between;gap:12px;padding:3px 0;color:var(--txt2)}
       .ao-items li.off{color:var(--mut)}
+      .ao-col-h .ao-find{margin-left:auto;font:inherit;font-size:13px;font-weight:400;padding:6px 10px;
+        border:1px solid var(--line,#e5e7eb);border-radius:8px;width:min(260px,60%)}
+      .ao-on{font-size:12px;color:var(--mut);margin-top:2px}
+      .ao-edit{width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+        border:1px solid var(--line,#e5e7eb);color:var(--blue,#2563eb);background:#fff}
+      .ao-edit svg{width:13px;height:13px}
+      .ao-edit:hover{background:var(--blue-soft)}
+      .ao-card.ao-hide{display:none}
+      .ao-nomatch{font-size:13px;color:var(--mut);padding:10px 2px}
       .ao-none{display:none;font-size:13px;color:var(--mut);padding:10px 2px}
       .ao-list:not(:has(.ao-card)) .ao-none{display:block}
     </style>
@@ -509,6 +530,35 @@
             place(card, on ? active : avail);
             count();
           });
+        });
+        // Find narrows the left column only; the active side always shows all.
+        var find = document.getElementById('aoFind'), nomatch = avail.querySelector('.ao-nomatch');
+        function filter() {
+          var q = (find.value || '').trim().toLowerCase(), any = false, shown = 0;
+          avail.querySelectorAll('.ao-card').forEach(function (c) {
+            var hit = !q || c.dataset.search.indexOf(q) !== -1;
+            c.classList.toggle('ao-hide', !hit);
+            any = true; if (hit) shown++;
+          });
+          active.querySelectorAll('.ao-card').forEach(function (c) { c.classList.remove('ao-hide'); });
+          nomatch.hidden = !(any && q && !shown);
+        }
+        find.addEventListener('input', filter);
+        // The pencil leaves this page: + / − moves not yet saved would be lost.
+        var moved = false;
+        document.querySelectorAll('.ao-card .ao-toggle').forEach(function (b) {
+          b.addEventListener('click', function () { moved = true; });
+        });
+        document.querySelectorAll('.ao-card .ao-edit').forEach(function (a) {
+          a.addEventListener('click', function (e) {
+            if (moved && !confirm('You moved add-on categories on this product without saving. Leave and lose that?')) {
+              e.preventDefault();
+            }
+          });
+        });
+        find.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+        document.querySelectorAll('.ao-card .ao-toggle').forEach(function (b) {
+          b.addEventListener('click', filter);
         });
         count();
       })();

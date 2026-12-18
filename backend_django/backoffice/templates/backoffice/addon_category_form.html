@@ -10,8 +10,8 @@
 {% block page_sub %}<div class="tb-sub">At {{ branch.name }} · tapping a linked product on the till asks for a pick from this category</div>{% endblock %}
 
 {% block topbar_end %}
-  <a class="btn" href="{% url 'backoffice:add_on_category_list' %}?{{ qs }}">
-    <svg><use href="#i-back"/></svg> Back to add-on categories</a>
+  <a class="btn" href="{{ back_url }}">
+    <svg><use href="#i-back"/></svg> {% if from_product %}Back to {{ from_product.name }}{% else %}Back to add-on categories{% endif %}</a>
 {% endblock %}
 
 {% block content %}
@@ -127,7 +127,7 @@
       <button type="submit" class="btn btn-blue">
         <svg><use href="#i-check"/></svg>
         {% if mode == 'new' %}Create add-on category{% else %}Save changes{% endif %}</button>
-      <a class="btn" href="{% url 'backoffice:add_on_category_list' %}?{{ qs }}">Cancel</a>
+      <a class="btn" href="{{ back_url }}">Cancel</a>
     </div>
   </div>
 </form>

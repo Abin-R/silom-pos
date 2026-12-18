@@ -178,6 +178,70 @@ class BackofficePageTests(Fixture):
         self.assertNotIn(self.extras, self.cookie.addon_categories.all())
         self.assertEqual(page.status_code, 200)
 
+    def test_edit_from_a_product_page_returns_there(self):
+        """The pencil on a product's add-on card edits that category and
+        saving, cancelling or deleting goes back to the product's Add-ons tab."""
+        self.login()
+        product_page = self.client.get(
+            reverse("backoffice:product_detail", args=[self.cake.id]) + self.scope)
+        edit_url = (reverse("backoffice:add_on_category_detail", args=[self.extras.id])
+                    + f"?branch={self.branch.id}&from_product={self.cake.id}")
+        self.assertContains(product_page, edit_url.replace("&", "&amp;"))
+        back = reverse("backoffice:product_detail", args=[self.cake.id])
+        form = self.client.get(edit_url)
+        self.assertContains(form, f"Back to {self.cake.name}")
+        res = self.client.post(edit_url, {
+            "name": "Cake extras", "min_select": "0", "max_select": "2", "order": "0",
+            "active": "on", "add_ons": [str(self.sign.id)], "products": [str(self.cake.id)]})
+        self.assertEqual(res.status_code, 302)
+        self.assertTrue(res["Location"].startswith(back))
+        self.assertTrue(res["Location"].endswith("#addon"))
+        self.assertEqual(list(self.extras.add_ons.all()), [self.sign])
+        # Another branch's product is not a place to go back to.
+        res = self.client.post(
+            reverse("backoffice:add_on_category_detail", args=[self.extras.id])
+            + f"?branch={self.branch.id}&from_product={self.other_cake.id}", {
+                "name": "Cake extras", "min_select": "0", "max_select": "2", "order": "0",
+                "active": "on", "add_ons": [str(self.sign.id)], "products": [str(self.cake.id)]})
+        self.assertTrue(res["Location"].startswith(reverse("backoffice:add_on_category_list")))
+
+    def test_new_category_from_a_product_starts_on_it(self):
+        self.login()
+        url = (reverse("backoffice:add_on_category_new")
+               + f"?branch={self.branch.id}&from_product={self.cookie.id}")
+        page = self.client.get(url)
+        self.assertEqual(page.context["picked_products"], {self.cookie.pk})
+
+    def test_category_list_filters_by_product_and_search(self):
+        self.login()
+        sizes = AddOnCategory.objects.create(branch=self.branch, name="Size", min_select=1,
+                                             max_select=1)
+        sizes.products.set([self.cookie])
+        sizes.add_ons.set([self.card])
+        url = reverse("backoffice:add_on_category_list")
+        everything = self.client.get(url + self.scope)
+        self.assertEqual(set(everything.context["categories"]), {self.extras, sizes})
+        self.assertContains(everything, "Chocolate Cake")  # rows name their products
+        mine = self.client.get(url + self.scope + f"&product={self.cookie.id}")
+        self.assertEqual(list(mine.context["categories"]), [sizes])
+        self.assertContains(mine, "Show all categories")
+        # Edits from the filtered list come back to it.
+        self.assertContains(mine, f"product={self.cookie.id}")
+        for q, want in [("size", [sizes]), ("chocolate", [self.extras]),
+                        ("congrats", [self.extras]), ("nothing-like-it", [])]:
+            with self.subTest(q=q):
+                res = self.client.get(url + self.scope + f"&q={q}")
+                self.assertEqual(list(res.context["categories"]), want)
+        # Several matching products don't repeat the row.
+        both = self.client.get(url + self.scope + "&q=c")
+        self.assertEqual(len(both.context["categories"]), 2)
+        res = self.client.post(
+            reverse("backoffice:add_on_category_detail", args=[sizes.id])
+            + self.scope + f"&product={self.cookie.id}", {
+                "name": "Size", "min_select": "1", "max_select": "1", "order": "0",
+                "active": "on", "add_ons": [str(self.card.id)], "products": [str(self.cookie.id)]})
+        self.assertIn(f"product={self.cookie.id}", res["Location"])
+
     def test_delete_a_sold_add_on_switches_it_off(self):
         self.login()
         self.sell([{"add_on_id": str(self.card.id), "name": self.card.name, "price": 30, "qty": 1}])

@@ -16,7 +16,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, DecimalField, ExpressionWrapper, F, Max, Prefetch, Sum
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, Max, Prefetch, Q, Sum
 from django.db.models.functions import Coalesce
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -185,6 +185,37 @@ def _branch_products(branch):
             .order_by("category__order", "category__name", "sort_order", "name"))
 
 
+def _uuid_or_none(raw):
+    try:
+        return uuid.UUID(raw or "")
+    except ValueError:
+        return None
+
+
+def _from_product(request, branch):
+    """The product page a category edit was opened from (``?from_product=``),
+    so saving, deleting or cancelling goes back there — this branch's
+    products only, anything else is ignored."""
+    pid = _uuid_or_none(request.GET.get("from_product"))
+    return Product.objects.filter(branch=branch, id=pid).first() if pid else None
+
+
+def _list_qs(request, from_product=None):
+    """The query string a category page keeps: the branch, plus the list's
+    search and product filter, or the product page to go back to."""
+    if from_product is not None:
+        return _filter_qs(request, from_product=str(from_product.id))
+    return _filter_qs(request, q=request.GET.get("q") or None,
+                      product=request.GET.get("product") or None)
+
+
+def _back_url(request, branch, from_product=None):
+    if from_product is not None:
+        return (reverse("backoffice:product_detail", args=[from_product.id])
+                + f"?{_filter_qs(request)}#addon")
+    return reverse("backoffice:add_on_category_list") + f"?{_list_qs(request)}"
+
+
 def _apply_category_form(category, post, branch):
     """Fields onto ``category``; returns ``(errors, add_ons, products)`` —
     the M2M picks, resolved within ``branch`` only, set after the save."""
@@ -235,25 +266,53 @@ def _save_category(request, category, add_ons, products, previous_name, verb):
 
 @login_required
 def add_on_category_list(request):
+    """The branch's categories.  ``?product=`` narrows to one product's (the
+    product page's Manage button); ``?q=`` searches category, add-on and
+    product names — the same name ("Size") is often on many products."""
     branches, branch, _, _ = _common_filters(request)
-    rows = (
-        AddOnCategory.objects.filter(branch=branch)
-        .annotate(n_add_ons=Count("add_ons", distinct=True),
-                  n_products=Count("products", distinct=True))
-        .prefetch_related(Prefetch("add_ons", queryset=AddOn.objects.order_by("name")))
-        .order_by("order", "name")
-    ) if add_on_rules.enabled_for(branch) else AddOnCategory.objects.none()
+    query = (request.GET.get("q") or "").strip()
+    product = None
+    rows = AddOnCategory.objects.none()
+    if add_on_rules.enabled_for(branch):
+        rows = AddOnCategory.objects.filter(branch=branch)
+        pid = _uuid_or_none(request.GET.get("product"))
+        product = Product.objects.filter(branch=branch, id=pid).first() if pid else None
+        if product is not None:
+            rows = rows.filter(products=product)
+        if query:
+            rows = rows.filter(
+                Q(name__icontains=query) | Q(name_th__icontains=query)
+                | Q(products__name__icontains=query) | Q(add_ons__name__icontains=query))
+        rows = (
+            AddOnCategory.objects.filter(pk__in=rows.values("pk"))
+            .annotate(n_add_ons=Count("add_ons", distinct=True),
+                      n_products=Count("products", distinct=True))
+            .prefetch_related(
+                Prefetch("add_ons", queryset=AddOn.objects.order_by("name")),
+                Prefetch("products", queryset=Product.objects.only("id", "name").order_by("name")))
+            .order_by("order", "name")
+        )
     return render(request, "backoffice/addon_category_list.html", _context(
-        request, branches, branch, "add_on_categories", categories=rows))
+        request, branches, branch, "add_on_categories", categories=rows,
+        q=query, filter_product=product,
+        list_qs=_list_qs(request),
+        # The search form and "Show all" drop the product filter.
+        base_qs=_filter_qs(request)))
 
 
-def _category_form(request, branches, branch, category, mode, add_ons=None, products=None):
+def _category_form(request, branches, branch, category, mode, add_ons=None, products=None,
+                   from_product=None):
     if add_ons is None:
         add_ons = list(category.add_ons.all()) if category.pk else []
         products = list(category.products.all()) if category.pk else []
+        if mode == "new" and from_product is not None:
+            products = [from_product]  # "new" from a product page starts on it
     return render(request, "backoffice/addon_category_form.html", _context(
         request, branches, branch, "add_on_categories",
         category=category, mode=mode,
+        from_product=from_product,
+        list_qs=_list_qs(request, from_product),
+        back_url=_back_url(request, branch, from_product),
         all_add_ons=AddOn.objects.filter(branch=branch).order_by("-active", "name"),
         all_products=_branch_products(branch),
         picked_add_ons={a.pk for a in add_ons},
@@ -266,31 +325,35 @@ def add_on_category_new(request):
     branches, branch = _branch_or_404(request)
     last = branch.add_on_categories.aggregate(m=Max("order"))["m"]
     category = AddOnCategory(branch=branch, active=True, order=(last or 0) + 1)
+    origin = _from_product(request, branch)
     if request.method == "POST":
         errors, add_ons, products = _apply_category_form(category, request.POST, branch)
         if not errors:
             _save_category(request, category, add_ons, products, None, "Added")
-            return redirect(reverse("backoffice:add_on_category_list") + f"?{_filter_qs(request)}")
+            return redirect(_back_url(request, branch, origin))
         for e in errors:
             messages.error(request, e)
-        return _category_form(request, branches, branch, category, "new", add_ons, products)
-    return _category_form(request, branches, branch, category, "new")
+        return _category_form(request, branches, branch, category, "new", add_ons, products,
+                              from_product=origin)
+    return _category_form(request, branches, branch, category, "new", from_product=origin)
 
 
 @login_required
 def add_on_category_detail(request, category_id):
     branches, branch = _branch_or_404(request)
     category = get_object_or_404(AddOnCategory, id=category_id, branch=branch)
+    origin = _from_product(request, branch)
     if request.method == "POST":
         previous_name = category.name
         errors, add_ons, products = _apply_category_form(category, request.POST, branch)
         if not errors:
             _save_category(request, category, add_ons, products, previous_name, "Saved")
-            return redirect(reverse("backoffice:add_on_category_list") + f"?{_filter_qs(request)}")
+            return redirect(_back_url(request, branch, origin))
         for e in errors:
             messages.error(request, e)
-        return _category_form(request, branches, branch, category, "edit", add_ons, products)
-    return _category_form(request, branches, branch, category, "edit")
+        return _category_form(request, branches, branch, category, "edit", add_ons, products,
+                              from_product=origin)
+    return _category_form(request, branches, branch, category, "edit", from_product=origin)
 
 
 @login_required
@@ -303,7 +366,7 @@ def add_on_category_delete(request, category_id):
         name = category.name
         category.delete()
         messages.success(request, f"Deleted “{name}”. Its add-ons are still in the list.")
-    return redirect(reverse("backoffice:add_on_category_list") + f"?{_filter_qs(request)}")
+    return redirect(_back_url(request, branch, _from_product(request, branch)))
 
 
 # ─── Sales by add-on ────────────────────────────────────────────────────

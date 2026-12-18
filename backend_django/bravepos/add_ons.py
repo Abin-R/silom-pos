@@ -19,7 +19,7 @@ from decimal import Decimal
 from django.db.models import Count, Prefetch
 
 from .catalog import _diff, _find, find_product, other_branches
-from .models import AddOn, AddOnCategory
+from .models import AddOn, AddOnCategory, Product
 
 ADD_ON_FIELDS = ("name_th", "cost", "price", "order", "active")
 CATEGORY_FIELDS = ("name_th", "min_select", "max_select", "order", "active")
@@ -225,7 +225,11 @@ def product_tab(product, branch):
         return [], set()
     cats = (AddOnCategory.objects.filter(branch=branch)
             .annotate(n_add_ons=Count("add_ons"))
-            .prefetch_related(Prefetch("add_ons", queryset=AddOn.objects.order_by("name")))
+            .prefetch_related(
+                Prefetch("add_ons", queryset=AddOn.objects.order_by("name")),
+                # Names only: the card says which products a category is on,
+                # since many share a name ("Size").
+                Prefetch("products", queryset=Product.objects.only("id", "name").order_by("name")))
             .order_by("order", "name"))
     linked = set(product.addon_categories.values_list("pk", flat=True)) if product.pk else set()
     return cats, linked
