@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db.models import Count, F, Q
+from django.db.models import Case, Count, F, Q, When
 from django.http import Http404, HttpResponse, JsonResponse
 from django.conf import settings
 from django.shortcuts import get_object_or_404, redirect, render
@@ -410,16 +410,18 @@ def orders_page(request):
     kind = request.GET.get("kind") or ""
     driver_param = request.GET.get("driver") or ""
     extra = _more_filters(request.GET)
+    ordered = _ordered_params(request.GET)
 
     qs = CsOrder.objects.select_related("order", "pickup_branch", "driver")
-    qs = _filter_list(qs, dfrom, dto, kind, driver_param, query, **extra)
+    qs = _filter_list(qs, dfrom, dto, kind, driver_param, query, ordered=ordered, **extra)
     counts = qs.aggregate(**{key: Count("id", filter=Q(status__in=wanted)) if wanted else Count("id")
                              for key, _, wanted in LIST_STATUSES})
     wanted = dict((key, w) for key, _, w in LIST_STATUSES)[status]
     if wanted:
         qs = qs.filter(status__in=wanted)
     qs = qs.order_by(F("delivery_at").asc(nulls_first=True), "reference")
-    return _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param, **extra)
+    return _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param,
+                        ordered=ordered, **extra)
 
 
 # Packers and logistics keep the orders page open in place of the old Google
@@ -444,7 +446,32 @@ def _more_filters(params):
             "dstatus": dstatus if dstatus in dict(DELIVERY_STATUS_FILTERS) else ""}
 
 
-def _filter_list(qs, dfrom, dto, kind, driver_param, query="", vehicle="", source="", xdriver="", dstatus=""):
+def _ordered_params(params):
+    """The "ordered between" dates (``ofrom`` / ``oto``), or None when not
+    set.  One end alone means that one day."""
+    ofrom = _date_param(params.get("ofrom"), None)
+    oto = _date_param(params.get("oto"), None)
+    if ofrom is None and oto is None:
+        return None
+    ofrom, oto = ofrom or oto, oto or ofrom
+    return (oto, ofrom) if oto < ofrom else (ofrom, oto)
+
+
+def _ordered_at_expr():
+    """CsOrder.ordered_at in SQL: Shopster's time for an import, else when
+    the order was saved here."""
+    return Case(When(shopster_order_id__isnull=False, placed_at__isnull=False, then=F("placed_at")),
+                default=F("created_at"))
+
+
+def _day_bounds(dfrom, dto):
+    start = timezone.make_aware(datetime.datetime.combine(dfrom, datetime.time.min))
+    end = timezone.make_aware(datetime.datetime.combine(dto + datetime.timedelta(days=1), datetime.time.min))
+    return start, end
+
+
+def _filter_list(qs, dfrom, dto, kind, driver_param, query="", vehicle="", source="", xdriver="", dstatus="",
+                 ordered=None):
     """The orders list's filters: a search across every date, else the dates;
     then delivery/pickup, the driver, the vehicle (a delivery's) and the
     order source (owner, 2026-12-15); every order but one driver's, and the
@@ -458,6 +485,11 @@ def _filter_list(qs, dfrom, dto, kind, driver_param, query="", vehicle="", sourc
         if len(digits) >= 4:
             match |= Q(phone__contains=digits) | Q(recipient_phone__contains=digits)
         qs = qs.filter(match)
+    elif ordered:
+        # When it was ordered, whatever its delivery date: the delivery dates
+        # step aside, as they do for a search.
+        start, end = _day_bounds(*ordered)
+        qs = qs.annotate(ordered_on=_ordered_at_expr()).filter(ordered_on__gte=start, ordered_on__lt=end)
     else:
         start = timezone.make_aware(datetime.datetime.combine(dfrom, datetime.time.min))
         end = timezone.make_aware(datetime.datetime.combine(dto + datetime.timedelta(days=1), datetime.time.min))
@@ -531,7 +563,7 @@ def orders_export_sheet(request):
 
 
 def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, driver_param,
-                 vehicle="", source="", xdriver="", dstatus=""):
+                 vehicle="", source="", xdriver="", dstatus="", ordered=None):
     page_obj = Paginator(qs, LIST_PAGE_SIZE).get_page(request.GET.get("page"))
     rows = [{"cs": cs, "items_line": _items_line(cs.items),
              "day": timezone.localtime(cs.delivery_at).date() if cs.delivery_at else None,
@@ -539,9 +571,12 @@ def _render_list(request, qs, counts, dfrom, dto, today, query, status, kind, dr
             for cs in page_obj]
     keep = {k: v for k, v in {"q": query, "status": status, "kind": kind, "driver": driver_param,
                               "vehicle": vehicle, "source": source, "xdriver": xdriver, "dstatus": dstatus,
-                              "from": request.GET.get("from"), "to": request.GET.get("to")}.items() if v}
+                              "from": request.GET.get("from"), "to": request.GET.get("to"),
+                              "ofrom": ordered[0].isoformat() if ordered else None,
+                              "oto": ordered[1].isoformat() if ordered else None}.items() if v}
     return render(request, "backoffice/cs_orders.html", {
-        "active": "cs_orders", "hide_branch": True, "hide_dates": bool(query),
+        "active": "cs_orders", "hide_branch": True, "hide_dates": bool(query or ordered),
+        "ordered_from": ordered[0] if ordered else None, "ordered_to": ordered[1] if ordered else None,
         "date_from": dfrom.isoformat(), "date_to": dto.isoformat(), "today": today,
         "query": query, "status": status, "kind": kind, "driver_param": driver_param,
         "vehicle": vehicle, "source_param": source, "xdriver": xdriver, "dstatus": dstatus,

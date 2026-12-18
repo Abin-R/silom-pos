@@ -4,7 +4,8 @@
   CS orders by when they go out, soonest first, a day at a time.
 
   The date range is the delivery date (default: today and the six days after).
-  A search ignores it and looks across every date.  Nothing here changes an
+  A search ignores it and looks across every date; so does "Ordered", which
+  is when the order was taken (CsOrder.ordered_at) instead.  Nothing here changes an
   order's status: that is done on the order, one at a time.  The one thing
   done to several orders at once is giving them a driver.
 {% endcomment %}
@@ -13,7 +14,7 @@
 {% block page_title %}Customer orders{% endblock %}
 {% block page_sub %}
   <div class="tb-sub">
-    {% if query %}Searching every date for “{{ query }}”{% else %}By delivery or pickup time{% endif %}
+    {% if query %}Searching every date for “{{ query }}”{% elif ordered_from %}Ordered {{ ordered_from|date:"j M" }}{% if ordered_to != ordered_from %} – {{ ordered_to|date:"j M" }}{% endif %} · any delivery date{% else %}By delivery or pickup time{% endif %}
     · {{ paginator.count|intcomma }} order{{ paginator.count|pluralize }}
   </div>
 {% endblock %}
@@ -32,7 +33,7 @@
     as a new tab of "Schedule Delivery Man", in the layout the calendar add-on
     made (bravepos.logistics_sheet).  Opens the new sheet in its own tab.
   {% endcomment %}
-  {% if can_export %}
+  {% if can_export and not ordered_from %}
   <form method="post" action="{% url 'backoffice:cs_orders_export_sheet' %}" target="_blank" style="display:inline">
     {% csrf_token %}
     <input type="hidden" name="from" value="{{ date_from }}">
@@ -76,6 +77,16 @@
     <a class="{% if vehicle == 'car' %}on{% endif %}" href="?{% qs_replace request vehicle='car' page=None %}">Car</a>
     <a class="{% if vehicle == 'temp' %}on{% endif %}" href="?{% qs_replace request vehicle='temp' page=None %}">Temperature Controlled</a>
   </div>
+  {% comment %}When the order was taken (owner, 2026-12-18).  Set, it replaces the delivery dates in the top bar.{% endcomment %}
+  {% if not query %}
+  <div class="ctl" id="orderedFilter" title="When the order was taken. Shows every delivery date.">
+    <span style="color:var(--mut);font-size:13px">Ordered</span>
+    <input type="date" name="ofrom" value="{{ ordered_from|date:'Y-m-d' }}" form="filterForm" onchange="this.form.submit()" aria-label="Ordered from">
+    <span style="color:var(--mut)">–</span>
+    <input type="date" name="oto" value="{{ ordered_to|date:'Y-m-d' }}" form="filterForm" onchange="this.form.submit()" aria-label="Ordered to">
+    {% if ordered_from %}<a href="?{% qs_replace request ofrom=None oto=None page=None %}" title="Back to delivery dates" aria-label="Clear the ordered dates">✕</a>{% endif %}
+  </div>
+  {% endif %}
   <div class="ctl">
     <select name="source" form="filterForm" aria-label="Order source" onchange="this.form.submit()" id="sourceFilter">
       <option value="">Any source</option>

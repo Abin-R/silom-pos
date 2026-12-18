@@ -476,3 +476,31 @@ class OrderedDateTests(CsOrderTestCase):
         draft = self.draft(delivery_at=at(1))
         data = self.client.get(reverse("backoffice:cs_order_detail", args=[draft.id])).json()
         self.assertEqual(data["placed_label"], "")
+
+    def test_ordered_filter_replaces_the_delivery_dates(self):
+        url = reverse("backoffice:cs_orders")
+        taken_today_far = self.draft(delivery_at=at(30))       # outside the default week
+        taken_before = self.draft(delivery_at=at(1))
+        CsOrder.objects.filter(pk=taken_before.pk).update(created_at=at(-3))
+        imported = self.draft(delivery_at=at(2))
+        # Imported today, but ordered on Shopster three days ago.
+        CsOrder.objects.filter(pk=imported.pk).update(shopster_order_id=1, placed_at=at(-3, 9))
+        today = str(timezone.localdate())
+        refs = lambda r: sorted(x["cs"].reference for x in r.context["rows"])
+        page = self.client.get(url, {"ofrom": today, "status": "all"})
+        self.assertEqual(refs(page), [taken_today_far.reference])
+        self.assertContains(page, "any delivery date")
+        self.assertTrue(page.context["hide_dates"])
+        earlier = str(at(-3).date())
+        page = self.client.get(url, {"ofrom": earlier, "oto": earlier, "status": "all"})
+        self.assertEqual(refs(page), sorted([taken_before.reference, imported.reference]))
+        # Reversed ends are put right; junk is no filter at all.
+        page = self.client.get(url, {"ofrom": today, "oto": earlier, "status": "all"})
+        self.assertEqual(len(page.context["rows"]), 3)
+        page = self.client.get(url, {"ofrom": "junk", "status": "all"})
+        self.assertEqual(refs(page), sorted([taken_before.reference, imported.reference]))
+        # Other filters still apply on top; a search wins over it.
+        page = self.client.get(url, {"ofrom": today, "kind": "pickup", "status": "all"})
+        self.assertEqual(refs(page), [])
+        page = self.client.get(url, {"ofrom": today, "q": imported.reference, "status": "all"})
+        self.assertEqual(refs(page), [imported.reference])
