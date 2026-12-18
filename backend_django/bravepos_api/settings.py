@@ -356,6 +356,18 @@ GOOGLE_SERVICE_ACCOUNT_FILE = os.environ.get('GOOGLE_SERVICE_ACCOUNT_FILE', '')
 GOOGLE_SHEETS_USER = os.environ.get('GOOGLE_SHEETS_USER', 'tech@therollingpinn.com')
 LOGISTICS_SHEET_ID = os.environ.get('LOGISTICS_SHEET_ID', '1g2WRKc8v1uGkLSfFisZzfHJpTejon_GIc7rCef_-xGE')
 
+# The Grab stock sync (bravepos.grab_sync): Grab orders deducted from BravePOS
+# stock, and Grab's quantities set from it, by shopify_django_app's
+# grab_stock_sync poller.  OFF until the owner decides to start it: linking a
+# branch to its Grab outlet (Branch.grab_merchant_id) is then only for creating
+# products on Grab (below), and the stock endpoints answer 503 to every call
+# however the poller is set up; the watchdog sends nothing.  In code on purpose,
+# not env.  Before turning it on: set each linked branch's grab_linked_at to
+# the switch-on time (orders placed before it are never deducted, and orders
+# sold while this was off must not be), restore the poller cron on the shopify
+# server, check BRAVEPOS_GRAB_API_KEY there matches GRAB_SYNC_API_KEY here.
+GRAB_STOCK_SYNC_ENABLED = False
+
 # Creating products on Grab and TikTok Shop from the product form
 # (bravepos.channels).  Grab goes through its merchant portal with the session
 # shopify_django_app keeps fresh in ``home_grabtoken`` (shared DB), so it needs

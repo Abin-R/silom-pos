@@ -55,9 +55,7 @@
           branch's till — one number per branch, never shared. Blank means this branch
           can't issue a full tax invoice yet, so the till stops offering one.</span>
       </div>
-      {# Hidden for now, but kept in the form: the save reads grab_merchant_id, so  #}
-      {# removing the select would unlink a linked branch on its next save.        #}
-      <div class="field" style="display:none">
+      <div class="field">
         <label for="f-grabid">Grab outlet</label>
         <select id="f-grabid" name="grab_merchant_id">
           <option value="">Not on Grab</option>
@@ -65,8 +63,9 @@
           <option value="{{ merchant_id }}" {% if merchant_id == branch_obj.grab_merchant_id %}selected{% endif %}>{{ store_name }}{% if merchant_id in store_name %}{% else %} · {{ merchant_id }}{% endif %}</option>
           {% endfor %}
         </select>
-        <span class="hint">This branch's outlet on Grab, used to sync stock with Grab —
-          one outlet per branch, never shared. Blank means this branch is not synced.</span>
+        <span class="hint">This branch's outlet on Grab, so products can be created on it
+          from the product form (Sales channels) — one outlet per branch, never shared.
+          Stock is not synced with Grab.</span>
       </div>
       <div class="field">
         <label for="f-peak">Peak account code</label>

@@ -10,7 +10,8 @@ server's crontab (paths as in ``deploy.sh``):
 
     * * * * * cd /home/azureuser/silom-pos/backend_django && /home/azureuser/.local/share/virtualenvs/backend_django-43C1HBFU/bin/python manage.py grab_sync_watchdog
 
-Only branches with a Grab merchant ID whose poller has sent at least one
+Does nothing while ``settings.GRAB_STOCK_SYNC_ENABLED`` is off.  Only
+branches with a Grab merchant ID whose poller has sent at least one
 heartbeat are watched.  One alert when the quiet spell starts and one when it
 ends, however often this runs; ``GrabSyncStatus.quiet_alerted_at`` remembers.
 Alerts go to ``seatalk.GRAB_GROUP_ID``; when SeaTalk is not configured or a
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.utils import timezone as djtz
 
@@ -60,6 +62,10 @@ class Command(BaseCommand):
         return bool(group) and seatalk.send_group_text(group, text)
 
     def handle(self, *args, **opts):
+        if not getattr(settings, "GRAB_STOCK_SYNC_ENABLED", False):
+            # Switched off: a linked branch is there to create products on
+            # Grab, and no poller is expected, so there is nothing to watch.
+            return
         dry = opts["dry_run"]
         now = djtz.now()
         rows = (
