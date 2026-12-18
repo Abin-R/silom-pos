@@ -1,8 +1,8 @@
 {% extends "backoffice/base.html" %}
 {% load humanize %}
 {% comment %}
-  Add / edit an add-on category: which add-ons it offers, how many the
-  cashier must / may pick, and which products it appears on.
+  Add / edit an add-on category: its options (edited in place), how many
+  the cashier must / may pick, and which products it appears on.
 {% endcomment %}
 
 {% block title %}{% if mode == 'new' %}Add add-on category{% else %}{{ category.name }}{% endif %}{% endblock %}
@@ -55,33 +55,122 @@
     </div>
   </div>
 
+  {% comment %}
+    The options: this category's own add-ons as rows to edit in place.  A
+    row posts ``add_ons`` (kept in the category) and its ``opt_*_<id>``
+    fields; a typed-in row posts ``new_*``.  Remove only takes the add-on out
+    of this category — it stays in the Add-ons list, and old bills keep
+    their own copy of its name and price.
+  {% endcomment %}
   <div class="panel" style="margin-top:16px">
-    <div class="panel-h">Add-ons in this category
-      <div class="spacer"></div>
-      <a class="btn" href="{% url 'backoffice:add_on_new' %}?{{ qs }}" target="_blank" rel="noopener">
-        <svg><use href="#i-plus"/></svg> New add-on</a></div>
-    {% if all_add_ons %}
-    <div style="padding:14px 20px;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px 20px">
-      {% for a in all_add_ons %}
-      <label class="check">
-        <input type="checkbox" name="add_ons" value="{{ a.id }}" {% if a.id in picked_add_ons %}checked{% endif %}>
-        <span>{{ a.name }} <span class="money" style="color:var(--mut)">฿{{ a.price|floatformat:2|intcomma }}</span>{% if not a.active %} <span class="tag t-out">Off</span>{% endif %}</span>
-      </label>
-      {% endfor %}
+    <div class="panel-h">Options in this category
+      <span style="color:var(--mut);font-weight:500;margin-left:8px" id="optCount"></span></div>
+    <table class="tbl opt-tbl">
+      <thead><tr>
+        <th>Name</th><th>Thai name</th>
+        <th class="r" style="width:140px">Price ฿</th>
+        <th style="width:80px;text-align:center">On till</th><th style="width:48px"></th>
+      </tr></thead>
+      <tbody id="optRows">
+        {% for r in option_rows %}{% with a=r.add_on %}
+        {% if r.new %}
+        <tr class="opt-row">
+          <td><input class="inp" name="new_name" maxlength="200" value="{{ r.typed.name }}" placeholder="e.g. 3lb" required></td>
+          <td><input class="inp" name="new_name_th" maxlength="200" value="{{ r.typed.name_th }}"></td>
+          <td class="r"><input class="inp r" name="new_price" type="number" min="0" step="0.01" value="{{ r.typed.price }}" placeholder="0.00"></td>
+          <td style="text-align:center"><span class="sm">new</span></td>
+          <td class="r"><button type="button" class="ico-btn danger opt-rm" title="Remove from this category"><svg><use href="#i-trash"/></svg></button></td>
+        </tr>
+        {% else %}
+        <tr class="opt-row">
+          <td>
+            <input type="hidden" name="add_ons" value="{{ a.id }}">
+            <input class="inp" name="opt_name_{{ a.id }}" maxlength="200" value="{{ a.name }}" required>
+            {% if r.others %}<div class="opt-shared" title="{{ r.others|join:'; ' }}">
+              Also in {{ r.others|length }} other categor{{ r.others|length|pluralize:"y,ies" }} — changes apply there too</div>{% endif %}
+          </td>
+          <td><input class="inp" name="opt_name_th_{{ a.id }}" maxlength="200" value="{{ a.name_th }}"></td>
+          <td class="r"><input class="inp r" name="opt_price_{{ a.id }}" type="number" min="0" step="0.01" value="{{ a.price|stringformat:'s' }}"></td>
+          <td style="text-align:center"><input type="checkbox" name="opt_active_{{ a.id }}" {% if a.active %}checked{% endif %}
+                 title="Off: kept here, but the till doesn't offer it"></td>
+          <td class="r"><button type="button" class="ico-btn danger opt-rm" title="Remove from this category"><svg><use href="#i-trash"/></svg></button></td>
+        </tr>
+        {% endif %}
+        {% endwith %}{% endfor %}
+      </tbody>
+    </table>
+    <div class="opt-none" id="optNone">No options yet. Add the choices the cashier picks from, e.g. 1lb, 2lb, 5lb.</div>
+    <div class="opt-actions">
+      <button type="button" class="btn" id="optAdd"><svg><use href="#i-plus"/></svg> Add an option</button>
+      {% if picker_add_ons %}
+      <button type="button" class="btn" id="optPickOpen"><svg><use href="#i-search"/></svg> Use an existing add-on…</button>
+      {% endif %}
+      <span style="font-size:12px;color:var(--mut)">Removing an option only takes it out of this category. Saved with Save changes below.</span>
     </div>
-    {% else %}
-    <div class="empty"><svg><use href="#i-plus"/></svg>No add-ons at {{ branch.name }} yet — create some first.</div>
-    {% endif %}
   </div>
+
+  <template id="optNewTpl">
+    <tr class="opt-row">
+      <td><input class="inp" name="new_name" maxlength="200" placeholder="e.g. 3lb" required></td>
+      <td><input class="inp" name="new_name_th" maxlength="200"></td>
+      <td class="r"><input class="inp r" name="new_price" type="number" min="0" step="0.01" placeholder="0.00"></td>
+      <td style="text-align:center"><span class="sm">new</span></td>
+      <td class="r"><button type="button" class="ico-btn danger opt-rm" title="Remove from this category"><svg><use href="#i-trash"/></svg></button></td>
+    </tr>
+  </template>
+  <template id="optOldTpl">
+    <tr class="opt-row">
+      <td>
+        <input type="hidden" name="add_ons">
+        <input class="inp" data-f="name" maxlength="200" required>
+        <div class="opt-shared" hidden></div>
+      </td>
+      <td><input class="inp" data-f="name_th" maxlength="200"></td>
+      <td class="r"><input class="inp r" data-f="price" type="number" min="0" step="0.01"></td>
+      <td style="text-align:center"><input type="checkbox" data-f="active" title="Off: kept here, but the till doesn't offer it"></td>
+      <td class="r"><button type="button" class="ico-btn danger opt-rm" title="Remove from this category"><svg><use href="#i-trash"/></svg></button></td>
+    </tr>
+  </template>
+
+  {% if picker_add_ons %}
+  <dialog id="optPick" class="opt-dlg">
+    <div class="opt-dlg-h">
+      <b>Use an existing add-on</b>
+      <input type="search" class="inp" id="optPickFind" placeholder="Name, category or product" style="flex:1">
+      <button type="button" class="btn" id="optPickClose">Done</button>
+    </div>
+    <div class="opt-dlg-list" id="optPickList">
+      {% for x in picker_add_ons %}{% with a=x.a %}
+      <div class="opt-pick" data-id="{{ a.id }}" data-name="{{ a.name }}" data-name-th="{{ a.name_th }}"
+           data-price="{{ a.price|stringformat:'s' }}" data-active="{% if a.active %}1{% endif %}"
+           data-others="{{ x.others|join:'; ' }}" data-n="{{ x.others|length }}"
+           data-search="{{ a.name|lower }} {{ a.name_th|lower }} {{ x.others|join:' '|lower }}">
+        <div style="min-width:0">
+          <div>{{ a.name }} <span class="money" style="color:var(--mut)">฿{{ a.price|floatformat:2|intcomma }}</span>{% if not a.active %} <span class="tag t-out">Off</span>{% endif %}</div>
+          <div class="sm" style="color:var(--mut)">{% if x.others %}In {{ x.others|join:"; " }}{% else %}In no category{% endif %}</div>
+        </div>
+        <button type="button" class="btn opt-pick-add">Add</button>
+      </div>
+      {% endwith %}{% endfor %}
+      <div class="opt-none" id="optPickNone" style="display:none">No add-on matches.</div>
+    </div>
+  </dialog>
+  {% endif %}
 
   <div class="panel" style="margin-top:16px">
     <div class="panel-h">Products it is offered on
       <span style="color:var(--mut);font-weight:500;margin-left:8px" id="pickedCount"></span>
       <div class="spacer"></div>
-      <input type="search" class="inp" id="productSearch" placeholder="Search products" style="max-width:260px;height:34px">
+      <input type="search" class="inp" id="productSearch" placeholder="Search products" style="max-width:260px;height:34px{% if ticked_products %};display:none{% endif %}">
     </div>
+    {% if ticked_products %}
+    <div class="prod-on" id="prodOn">
+      {% for p in ticked_products %}<span class="prod-chip">{{ p.name }}</span>{% endfor %}
+      <button type="button" class="btn" id="prodChange" style="height:30px">Change products</button>
+    </div>
+    {% endif %}
     {% if all_products %}
-    <div style="padding:10px 20px 14px;max-height:420px;overflow:auto" id="productList">
+    <div style="padding:10px 20px 14px;max-height:420px;overflow:auto{% if ticked_products %};display:none{% endif %}" id="productList">
       {% regroup all_products by category as groups %}
       {% for g in groups %}
       <div class="pgroup" style="margin-top:10px">
@@ -132,7 +221,109 @@
   </div>
 </form>
 
+<style>
+  .opt-tbl td{vertical-align:top;padding-top:8px;padding-bottom:8px}
+  .opt-tbl .inp{width:100%;height:34px}
+  .opt-tbl .inp.r{text-align:right}
+  .opt-tbl input[type=checkbox]{margin-top:9px}
+  .opt-shared{font-size:11.5px;color:#b45309;margin-top:4px;cursor:help}
+  .opt-none{font-size:13px;color:var(--mut);padding:12px 20px}
+  .opt-tbl:has(.opt-row) + .opt-none{display:none}
+  .opt-tbl:not(:has(.opt-row)) thead{display:none}
+  .opt-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 20px 16px}
+  .opt-dlg{width:min(720px,92vw);max-height:80vh;overflow:hidden;border:0;border-radius:14px;padding:0;box-shadow:0 20px 60px rgba(0,0,0,.25)}
+  .opt-dlg::backdrop{background:rgba(15,23,42,.35)}
+  .opt-dlg-h{display:flex;gap:10px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line,#e5e7eb);position:sticky;top:0;background:#fff}
+  .opt-dlg-list{overflow:auto;max-height:calc(80vh - 64px);padding:6px 16px 14px}
+  .opt-pick[hidden]{display:none!important}
+  .opt-pick{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line,#e5e7eb)}
+  .prod-on{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 20px 16px}
+  .prod-chip{background:var(--blue-soft);border-radius:999px;padding:4px 12px;font-size:13px;font-weight:550}
+</style>
 <script>
+// The options table: add a blank row, bring in an existing add-on, remove.
+(function () {
+  var rows = document.getElementById('optRows'), count = document.getElementById('optCount');
+  function recount() {
+    var n = rows.querySelectorAll('.opt-row').length;
+    count.textContent = n ? '· ' + n : '';
+  }
+  rows.addEventListener('click', function (e) {
+    var rm = e.target.closest('.opt-rm');
+    if (!rm) return;
+    var tr = rm.closest('tr'), id = tr.querySelector('input[name=add_ons]');
+    if (id) {  // back into the picker
+      var p = document.querySelector('.opt-pick[data-id="' + id.value + '"]');
+      if (p) p.hidden = false;
+    }
+    tr.remove();
+    recount();
+  });
+  document.getElementById('optAdd').addEventListener('click', function () {
+    rows.appendChild(document.getElementById('optNewTpl').content.cloneNode(true));
+    rows.lastElementChild.querySelector('input').focus();
+    recount();
+  });
+  var dlg = document.getElementById('optPick');
+  if (dlg) {
+    var find = document.getElementById('optPickFind'), none = document.getElementById('optPickNone');
+    // Already in the table → not offered again.
+    rows.querySelectorAll('input[name=add_ons]').forEach(function (i) {
+      var p = dlg.querySelector('.opt-pick[data-id="' + i.value + '"]');
+      if (p) p.hidden = true;
+    });
+    function filter() {
+      var q = find.value.trim().toLowerCase(), shown = 0;
+      dlg.querySelectorAll('.opt-pick').forEach(function (p) {
+        var hit = !q || p.dataset.search.indexOf(q) !== -1;
+        p.style.display = hit ? '' : 'none';
+        if (hit && !p.hidden) shown++;
+      });
+      none.style.display = shown ? 'none' : '';
+    }
+    find.addEventListener('input', filter);
+    find.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+    document.getElementById('optPickOpen').addEventListener('click', function () {
+      dlg.showModal(); filter(); find.focus();
+    });
+    document.getElementById('optPickClose').addEventListener('click', function () { dlg.close(); });
+    dlg.addEventListener('click', function (e) {
+      var add = e.target.closest('.opt-pick-add');
+      if (!add) return;
+      var p = add.closest('.opt-pick'), d = p.dataset, id = d.id;
+      var tr = document.getElementById('optOldTpl').content.firstElementChild.cloneNode(true);
+      tr.querySelector('input[name=add_ons]').value = id;
+      tr.querySelectorAll('[data-f]').forEach(function (inp) {
+        var f = inp.dataset.f;
+        inp.name = 'opt_' + f + '_' + id;
+        if (f === 'active') inp.checked = !!d.active;
+        else inp.value = f === 'name_th' ? d.nameTh : d[f];
+      });
+      if (+d.n) {
+        var note = tr.querySelector('.opt-shared');
+        note.hidden = false;
+        note.title = d.others;
+        note.textContent = 'Also in ' + d.n + ' other categor' + (+d.n === 1 ? 'y' : 'ies') + ' — changes apply there too';
+      }
+      rows.appendChild(tr);
+      p.hidden = true;
+      filter();
+      recount();
+    });
+  }
+  recount();
+})();
+
+(function () {
+  var change = document.getElementById('prodChange');
+  if (change) change.addEventListener('click', function () {
+    document.getElementById('prodOn').style.display = 'none';
+    document.getElementById('productList').style.display = '';
+    var s = document.getElementById('productSearch');
+    s.style.display = ''; s.focus();
+  });
+})();
+
 (function () {
   var list = document.getElementById('productList');
   if (!list) return;

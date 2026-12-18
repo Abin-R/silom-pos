@@ -242,6 +242,84 @@ class BackofficePageTests(Fixture):
                 "active": "on", "add_ons": [str(self.card.id)], "products": [str(self.cookie.id)]})
         self.assertIn(f"product={self.cookie.id}", res["Location"])
 
+    def _category_post(self, **extra):
+        base = {"name": "Cake extras", "min_select": "0", "max_select": "2", "order": "0",
+                "active": "on", "products": [str(self.cake.id)]}
+        base.update(extra)
+        return self.client.post(
+            reverse("backoffice:add_on_category_detail", args=[self.extras.id]) + self.scope, base)
+
+    def test_options_edit_in_place_add_and_remove(self):
+        self.login()
+        page = self.client.get(
+            reverse("backoffice:add_on_category_detail", args=[self.extras.id]) + self.scope)
+        self.assertContains(page, f'name="opt_price_{self.sign.id}"')
+        self.assertNotContains(page, f'name="opt_price_{self.foreign.id}"')
+        res = self._category_post(**{
+            # Sign kept and edited; Postcard removed (not posted); a new 3lb.
+            "add_ons": [str(self.sign.id)],
+            f"opt_name_{self.sign.id}": "Congrats Sign (Gold)",
+            f"opt_name_th_{self.sign.id}": "ป้าย",
+            f"opt_price_{self.sign.id}": "65.50",
+            f"opt_active_{self.sign.id}": "on",
+            "new_name": ["3lb", ""], "new_name_th": ["", ""], "new_price": ["1200", ""],
+        })
+        self.assertEqual(res.status_code, 302)
+        self.sign.refresh_from_db()
+        self.assertEqual((self.sign.price, self.sign.name_th), (Decimal("65.50"), "ป้าย"))
+        three = AddOn.objects.get(branch=self.branch, name="3lb")
+        self.assertEqual((three.price, three.active), (Decimal("1200"), True))
+        self.assertEqual(set(self.extras.add_ons.all()), {self.sign, three})
+        self.assertTrue(AddOn.objects.filter(pk=self.card.pk).exists())  # removed ≠ deleted
+
+    def test_option_switched_off_and_bad_price_refused(self):
+        self.login()
+        self._category_post(**{
+            "add_ons": [str(self.sign.id), str(self.card.id)],
+            f"opt_name_{self.sign.id}": "Congrats Sign (Gold)", f"opt_price_{self.sign.id}": "50",
+            f"opt_name_{self.card.id}": "Birthday Postcard", f"opt_price_{self.card.id}": "30",
+        })
+        self.sign.refresh_from_db()
+        self.assertFalse(self.sign.active)  # box unticked
+        res = self._category_post(**{
+            "add_ons": [str(self.sign.id)],
+            f"opt_name_{self.sign.id}": "Renamed", f"opt_price_{self.sign.id}": "abc",
+            "new_name": ["5lb"], "new_price": ["-1"],
+        })
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, 'value="Renamed"')  # comes back as typed
+        self.assertContains(res, 'value="5lb"')
+        self.sign.refresh_from_db()
+        self.assertEqual(self.sign.name, "Congrats Sign (Gold)")
+        self.assertFalse(AddOn.objects.filter(name="5lb").exists())
+        self.assertEqual(set(self.extras.add_ons.all()), {self.sign, self.card})
+
+    def test_option_shared_with_another_category_says_so(self):
+        self.login()
+        other = AddOnCategory.objects.create(branch=self.branch, name="Size")
+        other.add_ons.set([self.sign])
+        other.products.set([self.cookie])
+        page = self.client.get(
+            reverse("backoffice:add_on_category_detail", args=[self.extras.id]) + self.scope)
+        self.assertContains(page, "Also in 1 other category")
+        self.assertContains(page, "Size · Cookie")
+        # The picker offers what is not already here, labelled by category.
+        self.assertEqual([x["a"] for x in page.context["picker_add_ons"]], [])
+        AddOn.objects.create(branch=self.branch, name="1lb", price=Decimal("0"))
+        page = self.client.get(
+            reverse("backoffice:add_on_category_detail", args=[self.extras.id]) + self.scope)
+        self.assertEqual([x["a"].name for x in page.context["picker_add_ons"]], ["1lb"])
+
+    def test_option_ids_from_another_branch_are_ignored(self):
+        self.login()
+        self._category_post(**{
+            "add_ons": [str(self.sign.id), str(self.foreign.id)],
+            f"opt_name_{self.foreign.id}": "Hacked", f"opt_price_{self.foreign.id}": "1",
+        })
+        self.foreign.refresh_from_db()
+        self.assertEqual(self.foreign.name, "Candle")
+        self.assertEqual(list(self.extras.add_ons.all()), [self.sign])
+
     def test_delete_a_sold_add_on_switches_it_off(self):
         self.login()
         self.sell([{"add_on_id": str(self.card.id), "name": self.card.name, "price": 30, "qty": 1}])

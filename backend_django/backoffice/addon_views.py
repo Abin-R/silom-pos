@@ -216,9 +216,64 @@ def _back_url(request, branch, from_product=None):
     return reverse("backoffice:add_on_category_list") + f"?{_list_qs(request)}"
 
 
+_NEW_OPTIONS_MAX = 50
+
+
+def _apply_options(post, branch, errors):
+    """The category's options table: ``(add_ons, dirty, rows)``.
+
+    ``add_ons`` posts the ids kept in the category (this branch's only).  A
+    row that also posts ``opt_name_<id>`` edits that add-on in place — name,
+    Thai name, price, on the till; ``new_name`` / ``new_name_th`` /
+    ``new_price`` are rows typed in, created as new add-ons on save.
+    ``dirty`` is what needs saving, ``rows`` redraws the table as typed when
+    the form comes back with an error.  Nothing is saved here."""
+    kept = {a.pk: a for a in AddOn.objects.filter(branch=branch, id__in=_ids(post, "add_ons"))}
+    add_ons, dirty, rows = [], [], []
+    for pk in _ids(post, "add_ons"):
+        a = kept.pop(pk, None)
+        if a is None:
+            continue  # another branch's, or posted twice
+        if f"opt_name_{pk}" in post:
+            label = f"“{a.name}”"
+            before = (a.name, a.name_th, a.price, a.active)
+            a.name = _name(post, f"opt_name_{pk}", f"Option name ({label})", _NAME_MAX, errors)
+            a.name_th = _name(post, f"opt_name_th_{pk}", f"Thai name ({label})", _NAME_MAX,
+                              errors, required=False)
+            a.price = _product_decimal(post, f"opt_price_{pk}", f"Price of {label}", errors)
+            if a.price < 0:
+                errors.append(f"Price of {label} can't be below 0.")
+            a.active = post.get(f"opt_active_{pk}") == "on"
+            if (a.name, a.name_th, a.price, a.active) != before:
+                dirty.append(a)
+        add_ons.append(a)
+        rows.append({"add_on": a, "new": False})
+    names, names_th, prices = (post.getlist("new_name"), post.getlist("new_name_th"),
+                               post.getlist("new_price"))
+    typed = [i for i, n in enumerate(names) if n.strip() or (i < len(prices) and prices[i].strip())]
+    if len(typed) > _NEW_OPTIONS_MAX:
+        errors.append(f"At most {_NEW_OPTIONS_MAX} new options at a time.")
+        typed = typed[:_NEW_OPTIONS_MAX]
+    for i in typed:
+        row = {"name": names[i], "name_th": names_th[i] if i < len(names_th) else "",
+               "price": prices[i] if i < len(prices) else ""}
+        a = AddOn(branch=branch, active=True)
+        a.name = _name(row, "name", "New option name", _NAME_MAX, errors)
+        a.name_th = _name(row, "name_th", "Thai name of a new option", _NAME_MAX, errors,
+                          required=False)
+        a.price = _product_decimal(row, "price", f"Price of new option “{a.name}”", errors)
+        if a.price < 0:
+            errors.append(f"Price of new option “{a.name}” can't be below 0.")
+        add_ons.append(a)
+        dirty.append(a)
+        rows.append({"add_on": a, "new": True, "typed": row})
+    return add_ons, dirty, rows
+
+
 def _apply_category_form(category, post, branch):
-    """Fields onto ``category``; returns ``(errors, add_ons, products)`` —
-    the M2M picks, resolved within ``branch`` only, set after the save."""
+    """Fields onto ``category``; returns ``(errors, add_ons, products, dirty,
+    rows)`` — the M2M picks, resolved within ``branch`` only, set after the
+    save, and the options to save first (see ``_apply_options``)."""
     errors = []
     category.name = _name(post, "name", "Category name", _CATEGORY_NAME_MAX, errors)
     category.name_th = _name(post, "name_th", "Thai name", _CATEGORY_NAME_MAX, errors,
@@ -231,11 +286,11 @@ def _apply_category_form(category, post, branch):
         errors.append("Minimum picks can't be more than the maximum.")
     # Ids that are not this branch's (a stale tab, a hand-edited POST) are
     # ignored rather than trusted.
-    add_ons = list(AddOn.objects.filter(branch=branch, id__in=_ids(post, "add_ons")))
+    add_ons, dirty, rows = _apply_options(post, branch, errors)
     products = list(Product.objects.filter(branch=branch, id__in=_ids(post, "products")))
     if category.min_select and not add_ons:
         errors.append("A category that needs a pick must offer at least one add-on.")
-    return errors, add_ons, products
+    return errors, add_ons, products, dirty, rows
 
 
 def _ids(post, field):
@@ -248,9 +303,14 @@ def _ids(post, field):
     return out
 
 
-def _save_category(request, category, add_ons, products, previous_name, verb):
+def _save_category(request, category, add_ons, products, previous_name, verb, dirty=()):
     fanout = None
     with transaction.atomic():
+        for a in dirty:
+            if a._state.adding:
+                last = category.branch.add_ons.aggregate(m=Max("order"))["m"]
+                a.order = (last or 0) + 1
+            a.save()
         category.save()
         category.add_ons.set(add_ons)
         category.products.set(products)
@@ -300,23 +360,48 @@ def add_on_category_list(request):
         base_qs=_filter_qs(request)))
 
 
-def _category_form(request, branches, branch, category, mode, add_ons=None, products=None,
+def _category_form(request, branches, branch, category, mode, rows=None, products=None,
                    from_product=None):
-    if add_ons is None:
-        add_ons = list(category.add_ons.all()) if category.pk else []
-        products = list(category.products.all()) if category.pk else []
+    if rows is None:
+        rows = ([{"add_on": a, "new": False} for a in category.add_ons.order_by("order", "name")]
+                if mode == "edit" else [])
+        products = list(category.products.all()) if mode == "edit" else []
         if mode == "new" and from_product is not None:
             products = [from_product]  # "new" from a product page starts on it
+    # The *other* categories each add-on is in, as "Size · Banana Nutella":
+    # editing it here changes it there too, and the imported names alone
+    # ("1lb", "1lb", "1lb") don't say which cake's it is.
+    cat_label = {}
+    for c in (AddOnCategory.objects.filter(branch=branch)
+              .prefetch_related(Prefetch("products", queryset=Product.objects.only("id", "name")
+                                         .order_by("name")))):
+        names = [p.name for p in c.products.all()]
+        cat_label[c.pk] = c.name + (" · " + ", ".join(names[:2]) if names else "") + (
+            f" +{len(names) - 2}" if len(names) > 2 else "")
+    in_cats = defaultdict(list)
+    for add_on_id, cat_id in (AddOnCategory.add_ons.through.objects
+                              .filter(addon__branch=branch)
+                              .values_list("addon_id", "addoncategory_id")):
+        if cat_id != category.pk or mode == "new":
+            in_cats[add_on_id].append(cat_label.get(cat_id, ""))
+    for row in rows:
+        row["others"] = [] if row["new"] else sorted(in_cats[row["add_on"].pk])
+    picked_products = {p.pk for p in products}
+    all_products = list(_branch_products(branch))
     return render(request, "backoffice/addon_category_form.html", _context(
         request, branches, branch, "add_on_categories",
         category=category, mode=mode,
+        option_rows=rows,
+        picker_add_ons=[
+            {"a": a, "others": sorted(in_cats[a.pk])}
+            for a in AddOn.objects.filter(branch=branch).order_by("-active", "name")
+            if not any(not r["new"] and r["add_on"].pk == a.pk for r in rows)],
+        ticked_products=[p for p in all_products if p.pk in picked_products],
         from_product=from_product,
         list_qs=_list_qs(request, from_product),
         back_url=_back_url(request, branch, from_product),
-        all_add_ons=AddOn.objects.filter(branch=branch).order_by("-active", "name"),
-        all_products=_branch_products(branch),
-        picked_add_ons={a.pk for a in add_ons},
-        picked_products={p.pk for p in products},
+        all_products=all_products,
+        picked_products=picked_products,
         sync_branches=_sync_branch_names(branch)))
 
 
@@ -327,13 +412,14 @@ def add_on_category_new(request):
     category = AddOnCategory(branch=branch, active=True, order=(last or 0) + 1)
     origin = _from_product(request, branch)
     if request.method == "POST":
-        errors, add_ons, products = _apply_category_form(category, request.POST, branch)
+        errors, add_ons, products, dirty, rows = _apply_category_form(
+            category, request.POST, branch)
         if not errors:
-            _save_category(request, category, add_ons, products, None, "Added")
+            _save_category(request, category, add_ons, products, None, "Added", dirty)
             return redirect(_back_url(request, branch, origin))
         for e in errors:
             messages.error(request, e)
-        return _category_form(request, branches, branch, category, "new", add_ons, products,
+        return _category_form(request, branches, branch, category, "new", rows, products,
                               from_product=origin)
     return _category_form(request, branches, branch, category, "new", from_product=origin)
 
@@ -345,13 +431,14 @@ def add_on_category_detail(request, category_id):
     origin = _from_product(request, branch)
     if request.method == "POST":
         previous_name = category.name
-        errors, add_ons, products = _apply_category_form(category, request.POST, branch)
+        errors, add_ons, products, dirty, rows = _apply_category_form(
+            category, request.POST, branch)
         if not errors:
-            _save_category(request, category, add_ons, products, previous_name, "Saved")
+            _save_category(request, category, add_ons, products, previous_name, "Saved", dirty)
             return redirect(_back_url(request, branch, origin))
         for e in errors:
             messages.error(request, e)
-        return _category_form(request, branches, branch, category, "edit", add_ons, products,
+        return _category_form(request, branches, branch, category, "edit", rows, products,
                               from_product=origin)
     return _category_form(request, branches, branch, category, "edit", from_product=origin)
 
