@@ -118,16 +118,16 @@ def apply_products(source, target, ctx):
 
 
 # ── Stock-out types ─────────────────────────────────────────────────────────
-STOCK_OUT_FIELDS = ("name_th", "active")
+STOCK_OUT_FIELDS = ("name_th", "active", "is_waste")
 
 
-def add_stock_out_type(branch, name, name_th, active=True):
+def add_stock_out_type(branch, name, name_th, active=True, is_waste=False):
     """A new stock-out type at ``branch``, last in its list."""
     if is_reserved_stock_type(name):
         raise ValueError(RESERVED_STOCK_TYPE_MESSAGE)
     last = StockOutReason.objects.filter(branch=branch).order_by("-sort_order").first()
     return StockOutReason.objects.create(
-        branch=branch, name=name, name_th=name_th, active=active,
+        branch=branch, name=name, name_th=name_th, active=active, is_waste=is_waste,
         sort_order=(last.sort_order + 1) if last else 0,
     )
 
@@ -153,7 +153,8 @@ def preview_stock_out(source, target, ctx):
     return {
         "adding": [r.name for a, r, _, _ in plan if a == "create"],
         "updating": [{"name": r.name, "changes": [
-            {"name_th": "Thai name", "active": "shown/hidden"}[f] for f in ch]}
+            {"name_th": "Thai name", "active": "shown/hidden", "is_waste": "waste"}[f]
+            for f in ch]}
             for a, r, _, ch in plan if a == "update"],
         "already": sum(1 for a, *_ in plan if a == "same"),
     }
@@ -163,7 +164,7 @@ def apply_stock_out(source, target, ctx):
     out = {"created": 0, "updated": 0}
     for action, r, dest, changed in _stock_out_plan(target, ctx):
         if action == "create":
-            add_stock_out_type(target, r.name, r.name_th, r.active)
+            add_stock_out_type(target, r.name, r.name_th, r.active, r.is_waste)
             out["created"] += 1
         elif action == "update":
             for f in changed:

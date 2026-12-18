@@ -503,7 +503,9 @@ class DrawerCategorySerializer(serializers.ModelSerializer):
 class StockOutReasonSerializer(serializers.ModelSerializer):
     class Meta:
         model = StockOutReason
-        fields = ['id', 'name', 'name_th', 'sort_order', 'active']
+        fields = ['id', 'name', 'name_th', 'sort_order', 'active', 'is_waste']
+        # Set on the backoffice's Manage stock out types page only.
+        read_only_fields = ['is_waste']
 
     def validate_name(self, value):
         if is_reserved_stock_type(value):

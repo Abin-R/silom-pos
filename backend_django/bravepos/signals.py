@@ -8,7 +8,7 @@ from . import audit
 from .gateways import seed_branch_payment
 from .models import (
     DEFAULT_PAYMENT_TYPES, DEFAULT_STOCK_OUT_REASONS, Branch, PaymentType,
-    StockOutReason, StockInReason, DEFAULT_STOCK_IN_REASONS,
+    StockOutReason, StockInReason, DEFAULT_STOCK_IN_REASONS, DEFAULT_WASTE_STOCK_OUT_REASONS,
     PERIODIC_CHECK_TYPE, StockDocument,
 )
 from .staff_provisioning import ensure_branch_staff
@@ -63,7 +63,8 @@ def seed_new_branch_stock_out_reasons(sender, instance, created, raw=False, **kw
     for i, (name, name_th) in enumerate(DEFAULT_STOCK_OUT_REASONS):
         StockOutReason.objects.get_or_create(
             branch=instance, name=name,
-            defaults={"name_th": name_th, "sort_order": i},
+            defaults={"name_th": name_th, "sort_order": i,
+                      "is_waste": name in DEFAULT_WASTE_STOCK_OUT_REASONS},
         )
 
 

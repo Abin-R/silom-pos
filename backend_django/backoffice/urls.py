@@ -114,6 +114,8 @@ urlpatterns = [
     path("inventory/stock-out/types", views.stock_out_types, name="stock_out_types"),
     path("inventory/stock-out/types/<uuid:type_id>/delete", views.stock_out_type_delete,
          name="stock_out_type_delete"),
+    path("inventory/stock-out/types/<uuid:type_id>/waste", views.stock_out_type_waste,
+         name="stock_out_type_waste"),
     path("inventory/stock-in/<uuid:doc_id>", views.stock_in_document, name="stock_in_document"),
     path("inventory/stock-out/<uuid:doc_id>", views.stock_out_document, name="stock_out_document"),
     path("inventory/stock-in/<uuid:doc_id>/edit", views.stock_in_document_edit,

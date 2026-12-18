@@ -3121,6 +3121,7 @@ def stock_out_types(request):
     if request.method == "POST" and branch is not None:
         name = (request.POST.get("name") or "").strip()[:120]
         name_th = (request.POST.get("name_th") or "").strip()[:120]
+        is_waste = bool(request.POST.get("is_waste"))
         existing = StockOutReason.objects.filter(branch=branch)
         if not name:
             error = "Enter a type name."
@@ -3130,24 +3131,32 @@ def stock_out_types(request):
             error = f"“{name}” is already a type."
         else:
             with transaction.atomic():
-                sync_sections.add_stock_out_type(branch, name, name_th)
+                sync_sections.add_stock_out_type(branch, name, name_th, is_waste=is_waste)
                 added, updated = [], []
                 if request.POST.get("sync_all"):
                     for other in catalog.other_branches(branch):
                         row = StockOutReason.objects.filter(
                             branch=other, name__iexact=name).first()
                         if row is None:
-                            sync_sections.add_stock_out_type(other, name, name_th)
+                            sync_sections.add_stock_out_type(
+                                other, name, name_th, is_waste=is_waste)
                             added.append(other.name)
-                        elif name_th and row.name_th != name_th:
+                            continue
+                        changed = []
+                        if name_th and row.name_th != name_th:
                             row.name_th = name_th
-                            row.save(update_fields=["name_th"])
+                            changed.append("name_th")
+                        if row.is_waste != is_waste:
+                            row.is_waste = is_waste
+                            changed.append("is_waste")
+                        if changed:
+                            row.save(update_fields=changed)
                             updated.append(other.name)
-            msg = f"Added “{name}”."
+            msg = f"Added “{name}”{' as waste' if is_waste else ''}."
             if added:
                 msg += " Also added to " + ", ".join(added) + "."
             if updated:
-                msg += " Thai name updated at " + ", ".join(updated) + "."
+                msg += " Updated at " + ", ".join(updated) + "."
             if request.POST.get("sync_all") and not added and not updated:
                 msg += " Every other branch already had it."
             messages.success(request, msg)
@@ -3183,6 +3192,32 @@ def stock_out_type_delete(request, type_id):
         if others:
             msg += " Also deleted at " + ", ".join(others) + "."
         messages.success(request, msg)
+    return redirect(reverse("backoffice:stock_out_types") + f"?branch={row.branch_id}")
+
+
+@login_required
+@require_POST
+def stock_out_type_waste(request, type_id):
+    """Tick or untick a stock-out type as waste; with "sync_all", the type of
+    the same name at every other branch too."""
+    row = get_object_or_404(StockOutReason, id=type_id)
+    is_waste = bool(request.POST.get("is_waste"))
+    with transaction.atomic():
+        rows = [row]
+        if request.POST.get("sync_all") and row.branch_id:
+            rows += list(StockOutReason.objects.filter(
+                branch__in=catalog.other_branches(row.branch), name__iexact=row.name))
+        others = []
+        for r in rows:
+            if r.is_waste != is_waste:
+                r.is_waste = is_waste
+                r.save(update_fields=["is_waste"])  # one save each: audited
+                if r is not row:
+                    others.append(r.branch.name)
+    msg = f"“{row.name}” {'is now waste' if is_waste else 'is no longer waste'}."
+    if others:
+        msg += " Also changed at " + ", ".join(others) + "."
+    messages.success(request, msg)
     return redirect(reverse("backoffice:stock_out_types") + f"?branch={row.branch_id}")
 
 

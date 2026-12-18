@@ -1779,6 +1779,13 @@ DEFAULT_STOCK_OUT_REASONS = [
     ("Unit Split", ""),
 ]
 
+# Default types that are waste: stock lost rather than moved or used. Ticked
+# on every branch by migration 0127 and on each new branch; the backoffice's
+# Manage stock out types page changes it per type.
+DEFAULT_WASTE_STOCK_OUT_REASONS = (
+    "Expired", "Tasting", "Damaged (In-Store)", "Damaged (In-Transit)",
+)
+
 # The list this replaced.  Migration 0040 uses it to recognise a row no admin
 # has touched, so it can retire the superseded defaults without deleting a
 # reason someone renamed or added by hand.
@@ -1816,6 +1823,9 @@ class StockOutReason(models.Model):
     name_th = models.CharField(max_length=120, blank=True, default="")
     sort_order = models.IntegerField(default=0)
     active = models.BooleanField(default=True)
+    # Stock lost rather than moved or used (expired, damaged, tasted): the
+    # documents of these types count as waste.
+    is_waste = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["sort_order", "name"]
