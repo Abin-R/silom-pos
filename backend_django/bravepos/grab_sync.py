@@ -4,9 +4,12 @@ Grab takes an order's units off its own count the moment the order is
 accepted, and never puts them back — not even when the order is cancelled.
 BravePOS does exactly the same:
 
-Linking a branch to its Grab outlet (``Branch.grab_merchant_id``, set in
-Backoffice) is the one switch: from that moment (``grab_linked_at``) the
-branch is synced; unlinking stops it.
+Two switches.  ``settings.GRAB_STOCK_SYNC_ENABLED`` turns the whole sync on
+(it is off: every endpoint answers 503, so the poller can change nothing).
+With it on, linking a branch to its Grab outlet (``Branch.grab_merchant_id``,
+set in Backoffice) syncs that branch from that moment (``grab_linked_at``);
+unlinking stops it.  The link is also what lets staff create products on that
+outlet (``bravepos.channels``), which works whether the sync is on or off.
 
 * ``outlets`` — the linked branches, so the poller knows which outlets to run.
 * ``deduct`` — the poller (shopify_django_app) sends every Grab order it sees
@@ -48,6 +51,7 @@ import logging
 import os
 from datetime import timezone as dt_timezone
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone as djtz
 from django.utils.dateparse import parse_datetime
@@ -95,9 +99,12 @@ class BadRequest(Exception):
 def check_api_key(request):
     """None when the caller may proceed, else the Response to send back.
 
-    503 first: with no key configured nothing can be authorised, and saying so
+    503 while the sync is switched off in settings, before the key is even
+    looked at.  503 next: with no key configured nothing can be authorised, and saying so
     is more useful to whoever is deploying than a 401 for every call.
     """
+    if not getattr(settings, "GRAB_STOCK_SYNC_ENABLED", False):
+        return Response({"detail": "Grab stock sync is switched off."}, status=503)
     expected = os.environ.get(API_KEY_ENV, "")
     if not expected:
         return Response({"detail": "Grab sync is not configured."}, status=503)

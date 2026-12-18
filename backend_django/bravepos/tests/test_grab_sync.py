@@ -18,7 +18,7 @@ from datetime import timedelta, timezone as dt_timezone
 from unittest import mock, skipUnless
 
 from django.db import IntegrityError, connection, connections, transaction
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -45,6 +45,8 @@ def sync_env(key=KEY):
     return mock.patch.dict(os.environ, {grab_sync.API_KEY_ENV: key})
 
 
+# The sync is switched off in settings; these tests are about how it behaves on.
+@override_settings(GRAB_STOCK_SYNC_ENABLED=True)
 class GrabTestCase(TestCase):
     def setUp(self):
         patcher = sync_env()
@@ -88,6 +90,40 @@ class GrabTestCase(TestCase):
     def stock_of(self, product):
         product.refresh_from_db()
         return product.stock
+
+
+@override_settings(GRAB_STOCK_SYNC_ENABLED=False)
+class SwitchedOffTests(GrabTestCase):
+    """As deployed: branches linked so products can be created on Grab, the
+    stock sync switched off.  The poller, even with the right key, can change
+    and read nothing, and the watchdog says nothing."""
+
+    def test_every_endpoint_is_503_and_nothing_is_deducted(self):
+        res = self.post(DEDUCT, {"merchant_id": MERCHANT, "orders": [
+            {"order_id": "A" * 27, "display_id": "GF-1",
+             "items": [{"barcode": "8812", "qty": 2}]}]})
+        self.assertEqual(res.status_code, 503)
+        self.assertEqual(self.post(HEARTBEAT, {"merchant_id": MERCHANT, "cycle_ok": True}).status_code, 503)
+        self.assertEqual(self.client.get(STOCK, {"merchant_id": MERCHANT},
+                                         HTTP_X_API_KEY=KEY).status_code, 503)
+        self.assertEqual(self.client.get("/api/grab/outlets",
+                                         HTTP_X_API_KEY=KEY).status_code, 503)
+        self.latte.refresh_from_db()
+        self.assertEqual(self.latte.stock, 10)
+        self.assertFalse(GrabOrderDeduction.objects.exists())
+        self.assertFalse(GrabSyncStatus.objects.exists())
+
+    def test_watchdog_sends_nothing(self):
+        GrabSyncStatus.objects.create(branch=self.silom, problem="poller down")
+        from django.core.management import call_command
+        with mock.patch("bravepos.seatalk.send_group_text") as send:
+            call_command("grab_sync_watchdog", stdout=open(os.devnull, "w"))
+        send.assert_not_called()
+        self.assertIsNone(GrabSyncStatus.objects.get(branch=self.silom).quiet_alerted_at)
+
+    def test_linked_branch_is_still_offered_for_creating_products(self):
+        from bravepos import channels
+        self.assertEqual([b.pk for b in channels.grab_branches()], [self.silom.pk])
 
 
 class AuthTests(GrabTestCase):
@@ -630,6 +666,7 @@ class BranchDropdownTests(BranchFormTests):
     connection.vendor == "postgresql",
     "concurrency tests require PostgreSQL row locking (SELECT ... FOR UPDATE)",
 )
+@override_settings(GRAB_STOCK_SYNC_ENABLED=True)
 class ConcurrencyTests(TransactionTestCase):
     reset_sequences = True
 

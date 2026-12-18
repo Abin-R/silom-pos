@@ -310,8 +310,9 @@ class Branch(models.Model):
     tax_id = models.CharField(max_length=64, blank=True, default="")
     pos_id = models.CharField(max_length=64, blank=True, default="")
     # The merchant ID this branch's Grab outlet goes by (e.g. "3-C2M2RUXENZCZGT").
-    # Setting it is what turns the Grab stock sync on for this branch; blank
-    # means the branch is not synced.  ``grab_linked_at`` is when it was set:
+    # Setting it lets staff create products on that outlet (bravepos.channels)
+    # and, when settings.GRAB_STOCK_SYNC_ENABLED is on (it is off), syncs the
+    # branch's stock with Grab; blank means neither.  ``grab_linked_at`` is when it was set:
     # Grab orders placed before then are never deducted.
     grab_merchant_id = models.CharField(max_length=32, blank=True, default="")
     grab_linked_at = models.DateTimeField(null=True, blank=True)
