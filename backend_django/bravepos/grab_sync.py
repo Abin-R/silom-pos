@@ -72,23 +72,28 @@ ORDER_ID_MAX = 64
 DISPLAY_ID_MAX = 64              # ``GrabOrderDeduction.display_id`` is 64 too
 MAX_ORDERS_PER_CALL = 500
 
-# The Grab merchant IDs a branch may be linked to, and the store name Grab shows
-# for each.  Copied from instamator's ``grab_outlets`` (instamator_app/views.py);
-# chidlom is left out on purpose — that store closed and is now maneeya.  The
-# branch form offers exactly these, or blank.
+# The Grab merchant IDs a branch may be linked to, and the store each one is,
+# named as Grab names it (the part of Grab's merchantName after "The Rolling
+# Pinn [Cakes & Cookies] - ", from Grab's merchant list, 18 Dec 2026).  Three
+# stores moved since instamator's ``grab_outlets`` was written: its "ladprao",
+# "centralworld" and "dusit" are now Vibhavadi Rangsit, คลองหลวง 9 (Rangsit
+# Station) and Chonburi.  Left out on purpose: chidlom (closed, now maneeya),
+# the inactive "Grab at CTW" store, The Rolling Pinn (Mart) and Smoosh
+# Smoothie, which are not shops.  The branch form offers exactly these, or blank.
 GRAB_OUTLETS = {
-    "3-C2KTWENBEXUENT": "Grab Biohouse",
-    "3-C7CCAAMKETC3LX": "Grab Ladprao",
-    "3-C6XTLVK2CZJJNE": "Grab Samyan",
-    "3-C2M2RUXENZCZGT": "Grab Silom",
-    "3-C7DUDGJTLE4GKA": "Grab Punnawithi",
-    "3-C7JDEBAWAVLATE": "Grab Central World",
-    "3-C7JECZBXGBADAA": "Grab Grand De Cafe",
-    "3-C7KJGBUEJNDWLX": "Grab Thonburi-Klong San",
-    "3-C7MCT7BAEJ2ZGX": "Grab Dusit Central Park",
-    "3-C6WAWE2YTTVUGN": "Grab Maneeya Center",
-    "3-C3D3JJVUEYVZT6": "Grab Little Cafe",
-    "3-C7C2EVKXCPTYVN": "Grab Habito Mall",
+    "3-C2KTWENBEXUENT": "Grab สุขุมวิท 39 (Biohouse)",
+    "3-C7CCAAMKETC3LX": "Grab วิภาวดีรังสิต (Vibhavadi Rangsit)",
+    "3-C6XTLVK2CZJJNE": "Grab Samyan Mitrtown (ชั้น B1)",
+    "3-C2M2RUXENZCZGT": "Grab Silom (delivery only)",
+    "3-C7DUDGJTLE4GKA": "Grab ปุณณวิถี บางนา (Punnawithi Bangna)",
+    "3-C7JDEBAWAVLATE": "Grab คลองหลวง 9 (Rangsit Station)",
+    "3-C7JECZBXGBADAA": "Grab งามวงศ์วาน (GRAND DE CAFE)",
+    "3-C7KJGBUEJNDWLX": "Grab คลองสาน ธนบุรี (Potion Coffee)",
+    "3-C7MCT7BAEJ2ZGX": "Grab ชลบุรี Chonburi (Suri Cafe)",
+    "3-C6WAWE2YTTVUGN": "Grab อาคาร Maneeya Center",
+    "3-C3D3JJVUEYVZT6": "Grab The Little Cafe (Sathon Rama3)",
+    "3-C7C2EVKXCPTYVN": "Grab Habito mall",
+    "3-C2M2RUXENU2UEX": "Grab 1981 Soul&Sold",
 }
 
 class BadRequest(Exception):

@@ -21,6 +21,7 @@ from django.db import IntegrityError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 
 from bravepos import grab_sync
 from bravepos.models import (
@@ -633,13 +634,22 @@ class BranchDropdownTests(BranchFormTests):
         self.assertIn('<select id="f-grabid" name="grab_merchant_id">', html)
         for merchant_id, name in grab_sync.GRAB_OUTLETS.items():
             self.assertIn(f'value="{merchant_id}"', html)
-            self.assertIn(name, html)
+            self.assertIn(escape(name), html)
         self.assertIn("Not on Grab", html)
 
     def test_chidlom_is_not_offered_and_maneeya_is(self):
-        self.assertEqual(len(grab_sync.GRAB_OUTLETS), 12)
+        self.assertEqual(len(grab_sync.GRAB_OUTLETS), 13)
         self.assertNotIn("Grab Chidlom", grab_sync.GRAB_OUTLETS.values())
-        self.assertEqual(grab_sync.GRAB_OUTLETS["3-C6WAWE2YTTVUGN"], "Grab Maneeya Center")
+        self.assertEqual(grab_sync.GRAB_OUTLETS["3-C6WAWE2YTTVUGN"], "Grab อาคาร Maneeya Center")
+
+    def test_moved_stores_carry_their_current_names(self):
+        # Grab's merchant list, 18 Dec 2026: three stores moved since
+        # instamator's list ("ladprao", "centralworld", "dusit"), and 1981
+        # Soul&Sold opened.
+        self.assertEqual(grab_sync.GRAB_OUTLETS["3-C7CCAAMKETC3LX"], "Grab วิภาวดีรังสิต (Vibhavadi Rangsit)")
+        self.assertEqual(grab_sync.GRAB_OUTLETS["3-C7JDEBAWAVLATE"], "Grab คลองหลวง 9 (Rangsit Station)")
+        self.assertEqual(grab_sync.GRAB_OUTLETS["3-C7MCT7BAEJ2ZGX"], "Grab ชลบุรี Chonburi (Suri Cafe)")
+        self.assertEqual(grab_sync.GRAB_OUTLETS["3-C2M2RUXENU2UEX"], "Grab 1981 Soul&Sold")
 
     def test_the_branchs_own_outlet_is_selected(self):
         res = self.client.get(reverse("backoffice:branch_detail", args=[self.silom.id]))
