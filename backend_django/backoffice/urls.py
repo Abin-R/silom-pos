@@ -216,6 +216,7 @@ urlpatterns = [
     # Shops & Branches
     path("branches", views.branch_list, name="branch_list"),
     path("branches/new", views.branch_new, name="branch_new"),
+    path("branches/grab-store", views.branch_grab_store, name="branch_grab_store"),
     path("branches/<uuid:branch_id>", views.branch_detail, name="branch_detail"),
 
     # App releases — the Android APK the tills install, listed at /app/

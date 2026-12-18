@@ -544,6 +544,16 @@ class BranchFormTests(TestCase):
 
     def setUp(self):
         self.assertTrue(self.client.login(username="grabadmin", password=self.password))
+        # The form asks Grab which store a newly typed ID is; never the real
+        # Grab in tests.  By default Grab knows every ID.
+        patcher = mock.patch("bravepos.channels.grab_store", side_effect=self._grab_knows)
+        self.grab_store = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _grab_knows(merchant_id, portal=None):
+        return {"id": merchant_id, "name": f"The Rolling Pinn - {merchant_id}",
+                "status": "ACTIVE", "address": ""}
 
     def _form(self, **overrides):
         data = {
@@ -559,9 +569,9 @@ class BranchFormTests(TestCase):
         data.update(overrides)
         return data
 
-    def _post(self, branch, **overrides):
+    def _post(self, branch, follow=False, **overrides):
         return self.client.post(
-            reverse("backoffice:branch_detail", args=[branch.id]), self._form(**overrides))
+            reverse("backoffice:branch_detail", args=[branch.id]), self._form(**overrides), follow=follow)
 
     def test_the_form_has_the_field_after_pos_id(self):
         res = self.client.get(reverse("backoffice:branch_detail", args=[self.silom.id]))
@@ -624,42 +634,122 @@ class BranchFormTests(TestCase):
                 Branch.objects.create(name="Grab Clash", grab_merchant_id=MERCHANT)
 
 
-class BranchDropdownTests(BranchFormTests):
-    """The merchant ID is a dropdown of the known Grab outlets, or blank."""
+class BranchGrabIdTests(BranchFormTests):
+    """The merchant ID is typed (no hardcoded list of outlets) and checked with
+    Grab when it changes."""
 
-    def test_the_form_offers_the_known_outlets_by_grab_name(self):
-        res = self.client.get(reverse("backoffice:branch_detail", args=[self.emq.id]))
-        html = res.content.decode()
-        self.assertIn('<select id="f-grabid" name="grab_merchant_id">', html)
-        for merchant_id, name in grab_sync.GRAB_OUTLETS.items():
-            self.assertIn(f'value="{merchant_id}"', html)
-            self.assertIn(name, html)
-        self.assertIn("Not on Grab", html)
-
-    def test_chidlom_is_not_offered_and_maneeya_is(self):
-        self.assertEqual(len(grab_sync.GRAB_OUTLETS), 12)
-        self.assertNotIn("Grab Chidlom", grab_sync.GRAB_OUTLETS.values())
-        self.assertEqual(grab_sync.GRAB_OUTLETS["3-C6WAWE2YTTVUGN"], "Grab Maneeya Center")
-
-    def test_the_branchs_own_outlet_is_selected(self):
+    def test_the_form_has_a_text_field_with_the_branchs_id(self):
         res = self.client.get(reverse("backoffice:branch_detail", args=[self.silom.id]))
-        self.assertContains(res, f'<option value="{MERCHANT}" selected>')
+        self.assertContains(res, 'id="f-grabid" type="text" name="grab_merchant_id"')
+        self.assertContains(res, f'value="{MERCHANT}"')
+        self.assertNotContains(res, "<select id=\"f-grabid\"")
 
-    def test_an_unknown_id_is_refused_with_a_form_error(self):
-        res = self._post(self.emq, grab_merchant_id="3-NOTREAL", address="9 Survives Road")
+    def test_an_outlet_grab_knows_saves_and_shows_its_grab_name(self):
+        res = self._post(self.emq, grab_merchant_id="3-C2M2RUXENU2UEX", follow=True)
+        self.emq.refresh_from_db()
+        self.assertEqual(self.emq.grab_merchant_id, "3-C2M2RUXENU2UEX")
+        self.assertIsNotNone(self.emq.grab_linked_at)
+        self.grab_store.assert_called_once_with("3-C2M2RUXENU2UEX")
+        self.assertContains(res, "linked to Grab store")
+        self.assertContains(res, "The Rolling Pinn - 3-C2M2RUXENU2UEX")
+
+    def test_an_id_grab_does_not_know_is_refused(self):
+        self.grab_store.side_effect = None
+        self.grab_store.return_value = None
+        res = self._post(self.emq, grab_merchant_id="3-C0000000000000", address="9 Survives Road")
         self.assertEqual(res.status_code, 200, "an unknown ID must not redirect")
-        self.assertContains(res, "not one of the known Grab outlets")
+        self.assertContains(res, "Grab has no store with merchant ID")
         self.assertContains(res, "9 Survives Road")
         self.emq.refresh_from_db()
         self.assertEqual(self.emq.grab_merchant_id, "")
 
-    def test_a_known_outlet_saves_and_blank_unlinks(self):
-        self._post(self.emq, grab_merchant_id="3-C7DUDGJTLE4GKA")
+    def test_grab_being_down_does_not_block_the_save(self):
+        from bravepos.channels import PushError
+        self.grab_store.side_effect = PushError("Could not reach Grab: timeout")
+        res = self._post(self.emq, grab_merchant_id="3-C7DUDGJTLE4GKA", follow=True)
         self.emq.refresh_from_db()
         self.assertEqual(self.emq.grab_merchant_id, "3-C7DUDGJTLE4GKA")
-        self._post(self.emq, grab_merchant_id="")
+        self.assertContains(res, "without checking it with Grab")
+
+    def test_something_that_is_not_an_id_is_refused_without_asking_grab(self):
+        res = self._post(self.emq, grab_merchant_id="Grab Silom", address="9 Survives Road")
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, "is not a Grab merchant ID")
+        self.grab_store.assert_not_called()
         self.emq.refresh_from_db()
         self.assertEqual(self.emq.grab_merchant_id, "")
+
+    def test_an_unchanged_id_is_not_checked_again(self):
+        self._post(self.silom, name="Grab Silom", code="", grab_merchant_id=MERCHANT)
+        self.grab_store.assert_not_called()
+
+    def test_blank_unlinks_without_asking_grab(self):
+        self._post(self.silom, name="Grab Silom", code="", grab_merchant_id="")
+        self.silom.refresh_from_db()
+        self.assertEqual(self.silom.grab_merchant_id, "")
+        self.grab_store.assert_not_called()
+
+    def test_a_new_branch_is_checked_too(self):
+        self.grab_store.side_effect = None
+        self.grab_store.return_value = None
+        res = self.client.post(reverse("backoffice:branch_new"),
+                               self._form(name="Grab Siam", code="SPG", grab_merchant_id="3-C0000000000000"))
+        self.assertContains(res, "Grab has no store with merchant ID")
+        self.assertFalse(Branch.objects.filter(name="Grab Siam").exists())
+
+
+class BranchGrabLookupTests(BranchFormTests):
+    """``branches/grab-store?id=``: the form's check as staff type."""
+
+    def _get(self, merchant_id):
+        return self.client.get(reverse("backoffice:branch_grab_store"), {"id": merchant_id}).json()
+
+    def test_a_known_store_comes_back_with_its_name(self):
+        self.assertEqual(self._get("3-c7jdebawavlate")["store"]["name"], "The Rolling Pinn - 3-C7JDEBAWAVLATE")
+
+    def test_an_unknown_store_says_so(self):
+        self.grab_store.side_effect = None
+        self.grab_store.return_value = None
+        self.assertIn("no store with this ID", self._get("3-C0000000000000")["error"])
+
+    def test_not_an_id_is_answered_without_asking_grab(self):
+        self.assertIn("Not a Grab merchant ID", self._get("hello")["error"])
+        self.grab_store.assert_not_called()
+
+    def test_grab_down_is_marked_unchecked(self):
+        from bravepos.channels import PushError
+        self.grab_store.side_effect = PushError("Could not reach Grab: timeout")
+        data = self._get("3-C7JDEBAWAVLATE")
+        self.assertTrue(data["unchecked"])
+
+
+class GrabStoreLookupTests(TestCase):
+    """bravepos.channels.grab_store against Grab's answers (seen 2026-12-18)."""
+
+    def _portal(self, status, body):
+        portal = mock.Mock()
+        portal.headers = {}
+        response = mock.Mock(status_code=status, content=b"x")
+        response.json.return_value = body
+        portal.http.request.return_value = response
+        return portal
+
+    def test_a_store_on_the_account(self):
+        from bravepos import channels
+        body = {"merchant": {"ID": "3-C7JDEBAWAVLATE", "name": "The Rolling Pinn [Cakes & Cookies] - คลองหลวง 9",
+                             "status": "ACTIVE", "address": "14 ถ.พหลโยธิน"}}
+        store = channels.grab_store("3-C7JDEBAWAVLATE", portal=self._portal(200, body))
+        self.assertEqual(store["name"], "The Rolling Pinn [Cakes & Cookies] - คลองหลวง 9")
+
+    def test_an_id_grab_refuses_is_no_store(self):
+        from bravepos import channels
+        body = {"target": "", "reason": "invalid_argument", "message": "get merchant outlet profile fail"}
+        self.assertIsNone(channels.grab_store("3-C0000000000000", portal=self._portal(400, body)))
+
+    def test_an_expired_session_raises(self):
+        from bravepos import channels
+        with self.assertRaises(channels.PushError):
+            channels.grab_store("3-C7JDEBAWAVLATE", portal=self._portal(401, {}))
 
 
 @skipUnless(

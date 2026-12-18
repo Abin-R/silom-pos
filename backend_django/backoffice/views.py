@@ -68,7 +68,7 @@ from bravepos.models import (
 )
 from backoffice import branch_register, payment_filters
 from bravepos import (
-    add_ons, appdist, catalog, crm_branch_sync, discounts, dry_ice, grab_sync, images, inventory_history,
+    add_ons, appdist, catalog, crm_branch_sync, discounts, dry_ice, images, inventory_history,
     permissions, sale_windows,
 )
 from bravepos import branch_sync as sync_sections
@@ -6783,6 +6783,7 @@ def branch_errors(b: Branch) -> list[str]:
     other's registration (see the ``branch_pos_id_unique_when_set``
     constraint).
     """
+    from bravepos import channels
     errors = []
     name = (b.name or "").strip()
     if not name:
@@ -6806,10 +6807,10 @@ def branch_errors(b: Branch) -> list[str]:
                 "Every branch needs its own Revenue Department machine number — "
                 "check the number for this branch, or clear it on the other one first."
             )
-    if b.grab_merchant_id and b.grab_merchant_id not in grab_sync.GRAB_OUTLETS:
+    if b.grab_merchant_id and not channels.GRAB_MERCHANT_ID_RE.match(b.grab_merchant_id):
         errors.append(
-            f'Grab merchant ID "{b.grab_merchant_id}" is not one of the known Grab outlets. '
-            "Pick the outlet from the list, or leave it blank for a branch that is not on Grab."
+            f'"{b.grab_merchant_id}" is not a Grab merchant ID. It looks like 3-C7JDEBAWAVLATE: '
+            "copy it from the Grab merchant portal, or leave it blank for a branch that is not on Grab."
         )
     elif b.grab_merchant_id:
         clash = Branch.objects.filter(grab_merchant_id=b.grab_merchant_id).exclude(pk=b.pk).first()
@@ -6822,16 +6823,46 @@ def branch_errors(b: Branch) -> list[str]:
     return errors
 
 
-def _grab_outlet_choices(b: Branch) -> list[tuple[str, str]]:
-    """``[(merchant id, Grab store name)]`` for the branch form's dropdown, by
-    name.  An ID already on the branch that is not a known outlet is added so
-    the form shows it rather than silently blanking it; saving then asks for a
-    real one (``branch_errors``)."""
-    choices = sorted(grab_sync.GRAB_OUTLETS.items(), key=lambda kv: kv[1])
-    current = b.grab_merchant_id
-    if current and current not in grab_sync.GRAB_OUTLETS:
-        choices.append((current, f"{current} (not a known outlet)"))
-    return choices
+def grab_link_errors(b: Branch, old_id: str, request) -> list[str]:
+    """Ask Grab which store a newly typed merchant ID is.  Only when the ID
+    changed, so an ordinary save never waits on Grab.
+
+    Grab has no such store: refused, the form says so.  Grab cannot be asked
+    (down, or the shared sign-in has expired): the save goes ahead on the
+    format check alone, with a warning, so Grab being down never blocks a
+    branch edit.  Otherwise the store's Grab name is shown after the save."""
+    from bravepos import channels
+    new_id = b.grab_merchant_id
+    if not new_id or new_id == old_id:
+        return []
+    try:
+        store = channels.grab_store(new_id)
+    except channels.PushError as exc:
+        messages.warning(request, f"{b.name} was linked to Grab outlet {new_id} without checking it "
+                                  f"with Grab: {exc} Check the outlet's name on this branch later.")
+        return []
+    if store is None:
+        return [f'Grab has no store with merchant ID "{new_id}" on The Rolling Pinn\'s account. '
+                "Check the ID in the Grab merchant portal."]
+    messages.success(request, f"{b.name} is linked to Grab store “{store['name']}”.")
+    return []
+
+
+@login_required
+def branch_grab_store(request):
+    """``GET ?id=<merchant id>`` → the Grab store it is, for the branch form's
+    check as staff type: ``{"store": {...}}``, or ``{"error": "..."}``."""
+    from bravepos import channels
+    merchant_id = (request.GET.get("id") or "").strip().upper()
+    if not channels.GRAB_MERCHANT_ID_RE.match(merchant_id):
+        return JsonResponse({"error": "Not a Grab merchant ID (it looks like 3-C7JDEBAWAVLATE)."})
+    try:
+        store = channels.grab_store(merchant_id)
+    except channels.PushError as exc:
+        return JsonResponse({"error": f"Could not check with Grab: {exc}", "unchecked": True})
+    if store is None:
+        return JsonResponse({"error": "Grab has no store with this ID on The Rolling Pinn's account."})
+    return JsonResponse({"store": store})
 
 
 def _taken_pos_ids(b: Branch) -> str:
@@ -7078,13 +7109,15 @@ def branch_detail(request, branch_id):
     history = branch_register.history_rows(b)
     if request.method == "POST":
         # What the CRM copy has, so only a real change to either is sent.
-        old_name, old_active = b.name, b.active
+        old_name, old_active, old_grab = b.name, b.active, b.grab_merchant_id
         _apply_branch_form(b, request.POST, request.user)
         register_errs = branch_register.apply_register_form(b, request.POST)
         history, history_errs = branch_register.parse_history(b, request.POST)
         errors = payment_errors(b) if BRANCH_FORM_PAYMENT else []
         form_errors = (branch_errors(b) + register_errs
                        + branch_register.register_errors(b) + history_errs)
+        if not errors and not form_errors:
+            form_errors = grab_link_errors(b, old_grab, request)
         if not errors and not form_errors:
             b.phone = branch_register.shop_phone_after_save(b, history)
             with transaction.atomic():
@@ -7108,7 +7141,6 @@ def branch_detail(request, branch_id):
         "payment_errors": errors,
         "form_errors": form_errors,
         "taken_pos_ids": _taken_pos_ids(b),
-        "grab_outlets": _grab_outlet_choices(b),
         "taken_names": _taken_branch_names(b),
         **_payment_context(b, request.user),
         **BRANCH_FORM_TOPBAR,
@@ -7132,6 +7164,8 @@ def branch_new(request):
         form_errors = (branch_errors(b) + register_errs
                        + branch_register.register_errors(b) + history_errs)
         if not errors and not form_errors:
+            form_errors = grab_link_errors(b, "", request)
+        if not errors and not form_errors:
             b.phone = branch_register.shop_phone_after_save(b, history)
             with transaction.atomic():
                 b.save()
@@ -7151,7 +7185,6 @@ def branch_new(request):
             "payment_errors": errors,
             "form_errors": form_errors,
             "taken_pos_ids": _taken_pos_ids(b),
-            "grab_outlets": _grab_outlet_choices(b),
             "taken_names": _taken_branch_names(b),
             **_payment_context(b, request.user),
             **BRANCH_FORM_TOPBAR,
@@ -7171,7 +7204,6 @@ def branch_new(request):
         "payment_errors": errors,
         "form_errors": form_errors,
         "taken_pos_ids": _taken_pos_ids(blank),
-        "grab_outlets": _grab_outlet_choices(blank),
         "taken_names": _taken_branch_names(blank),
         **_payment_context(blank, request.user),
         **BRANCH_FORM_TOPBAR,

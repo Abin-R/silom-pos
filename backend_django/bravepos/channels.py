@@ -50,6 +50,7 @@ import hmac
 import io
 import json
 import logging
+import re
 import time
 from decimal import Decimal
 
@@ -91,6 +92,46 @@ IMAGE_MAX_BYTES = 5 * 1024 * 1024
 
 class PushError(Exception):
     """The item was not created.  The message is shown to staff as is."""
+
+
+# ── Which Grab store an ID is ────────────────────────────────────────────────
+# A Grab merchant ID: a digit, a dash, then 14 capitals or digits
+# ("3-C7JDEBAWAVLATE").  Checked before Grab is asked, so a pasted store name
+# or a stray character is caught without a call.
+GRAB_MERCHANT_ID_RE = re.compile(r"^\d-[A-Z0-9]{14}$")
+
+
+def grab_store(merchant_id, portal=None):
+    """The Grab store ``merchant_id`` is, as Grab describes it:
+    ``{"id", "name", "status", "address"}``, or None when Grab has no such store
+    on this account.  Raises PushError when Grab cannot be asked (unreachable,
+    or the shared sign-in has expired): the caller decides whether that blocks.
+
+    The branch form uses it to refuse an ID Grab does not know and to show the
+    store's name, so linking the wrong outlet is visible at once (there is no
+    hardcoded list of outlets: a new Grab store needs no code change)."""
+    portal = portal or GrabPortal(merchant_id)
+    try:
+        response = portal.http.request("GET", GRAB_API + "/v2/merchants", headers=portal.headers)
+    except httpx.HTTPError as exc:
+        raise PushError(f"Could not reach Grab: {exc}")
+    if response.status_code in (401, 403):
+        raise PushError("Grab refused the session. The Grab sign-in kept by "
+                        "shopify_django_app may have expired.")
+    # An ID that is not a store on this account: Grab answers 400 "get merchant
+    # outlet profile fail" (seen 2026-12-18); a 404 would mean the same.
+    if response.status_code in (400, 404):
+        return None
+    if not 200 <= response.status_code < 300:
+        raise PushError(f"Grab could not look up the store: {_grab_reason(response)}")
+    try:
+        merchant = (response.json() or {}).get("merchant") or {}
+    except ValueError:
+        raise PushError("Grab answered the store lookup with something unreadable.")
+    if (merchant.get("ID") or "").upper() != merchant_id.upper():
+        return None
+    return {"id": merchant.get("ID"), "name": merchant.get("name") or "",
+            "status": merchant.get("status") or "", "address": merchant.get("address") or ""}
 
 
 # ── Asking ───────────────────────────────────────────────────────────────────

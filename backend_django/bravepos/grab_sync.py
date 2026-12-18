@@ -72,24 +72,9 @@ ORDER_ID_MAX = 64
 DISPLAY_ID_MAX = 64              # ``GrabOrderDeduction.display_id`` is 64 too
 MAX_ORDERS_PER_CALL = 500
 
-# The Grab merchant IDs a branch may be linked to, and the store name Grab shows
-# for each.  Copied from instamator's ``grab_outlets`` (instamator_app/views.py);
-# chidlom is left out on purpose — that store closed and is now maneeya.  The
-# branch form offers exactly these, or blank.
-GRAB_OUTLETS = {
-    "3-C2KTWENBEXUENT": "Grab Biohouse",
-    "3-C7CCAAMKETC3LX": "Grab Ladprao",
-    "3-C6XTLVK2CZJJNE": "Grab Samyan",
-    "3-C2M2RUXENZCZGT": "Grab Silom",
-    "3-C7DUDGJTLE4GKA": "Grab Punnawithi",
-    "3-C7JDEBAWAVLATE": "Grab Central World",
-    "3-C7JECZBXGBADAA": "Grab Grand De Cafe",
-    "3-C7KJGBUEJNDWLX": "Grab Thonburi-Klong San",
-    "3-C7MCT7BAEJ2ZGX": "Grab Dusit Central Park",
-    "3-C6WAWE2YTTVUGN": "Grab Maneeya Center",
-    "3-C3D3JJVUEYVZT6": "Grab Little Cafe",
-    "3-C7C2EVKXCPTYVN": "Grab Habito Mall",
-}
+# Which Grab store a branch is linked to is typed on the branch form and
+# checked with Grab there (bravepos.channels.grab_store); there is no
+# hardcoded list of outlets, so a new or moved Grab store needs no code change.
 
 class BadRequest(Exception):
     """The body is not something we can act on — a 400, never a 500."""
