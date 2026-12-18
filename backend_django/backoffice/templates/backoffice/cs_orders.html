@@ -164,7 +164,7 @@
             <td class="money">{% if cs.delivery_at %}{{ cs.delivery_at|date:"H:i" }}{% else %}—{% endif %}</td>
             <td>
               {% if can_take_order %}<a href="{% url 'backoffice:cs_take_order_edit' order_id=cs.id %}"><b style="font-weight:620;color:var(--txt)">{{ cs.reference }}</b></a>{% else %}<b style="font-weight:620;color:var(--txt)">{{ cs.reference }}</b>{% endif %}
-              {% if cs.order %}<div style="font-size:12px;color:var(--mut)">Bill {{ cs.order.order_number }}</div>{% endif %}
+              <div style="font-size:12px;color:var(--mut)" title="When the order was taken">Ordered {{ cs.ordered_at|date:"j M H:i" }}</div>
               <a href="#" class="view-summary" style="font-size:12px" data-url="{% url 'backoffice:cs_order_logistics_summary' order_id=cs.id %}">View summary</a>
             </td>
             <td>

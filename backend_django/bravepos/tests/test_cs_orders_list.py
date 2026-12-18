@@ -439,3 +439,40 @@ class TemperatureControlledTests(CsOrderTestCase):
         sign_in(client, self.agent)
         rows = client.get(reverse("backoffice:cs_orders"), {"vehicle": "temp"}).context["rows"]
         self.assertEqual([r["cs"].reference for r in rows], [temp.reference])
+
+
+class OrderedDateTests(CsOrderTestCase):
+    """When the order was taken: on the list (in place of the bill number)
+    and in the take-order header.  An import shows Shopster's time, not the
+    day it was imported."""
+    def setUp(self):
+        super().setUp()
+        self.client = Client()
+        sign_in(self.client, self.agent)
+
+    def test_list_shows_when_ordered_not_the_bill(self):
+        cs = cs_orders.place(self.draft(delivery_at=at(1)), self.agent)
+        CsOrder.objects.filter(pk=cs.pk).update(created_at=at(-2, 14))
+        page = self.client.get(reverse("backoffice:cs_orders"),
+                               {"from": str(timezone.localdate()), "to": str(at(3).date())})
+        self.assertContains(page, "Ordered " + timezone.localtime(at(-2, 14)).strftime("%-d %b 14:00"))
+        self.assertNotContains(page, f"Bill {cs.order.order_number}")
+
+    def test_imported_order_uses_shopsters_time(self):
+        cs = self.draft(delivery_at=at(1))
+        CsOrder.objects.filter(pk=cs.pk).update(shopster_order_id=31415, placed_at=at(-5, 9),
+                                                created_at=at(0, 8))
+        cs.refresh_from_db()
+        self.assertEqual(cs.ordered_at, at(-5, 9))
+        data = self.client.get(reverse("backoffice:cs_order_detail", args=[cs.id])).json()
+        self.assertTrue(data["ordered_label"].endswith("09:00"))
+        self.assertEqual(data["placed_label"], "")
+
+    def test_header_has_created_and_placed(self):
+        cs = cs_orders.place(self.draft(delivery_at=at(1)), self.agent)
+        data = self.client.get(reverse("backoffice:cs_order_detail", args=[cs.id])).json()
+        self.assertTrue(data["ordered_label"])
+        self.assertTrue(data["placed_label"])
+        draft = self.draft(delivery_at=at(1))
+        data = self.client.get(reverse("backoffice:cs_order_detail", args=[draft.id])).json()
+        self.assertEqual(data["placed_label"], "")

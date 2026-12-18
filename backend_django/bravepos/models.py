@@ -3210,6 +3210,16 @@ class CsOrder(models.Model):
         return self.reference
 
     @property
+    def ordered_at(self):
+        """When the customer ordered.  ``created_at`` is when the row was
+        saved here — for an order imported from Shopster that is the import
+        day, so it is Shopster's own time (``placed_at``: its payment, else
+        its creation) instead."""
+        if self.shopster_order_id and self.placed_at:
+            return self.placed_at
+        return self.created_at
+
+    @property
     def outstanding(self):
         """What is still owed: the whole total (less any part payment) on a
         draft, or what an edit that raised the price added on a placed order."""

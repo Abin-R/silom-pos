@@ -700,7 +700,9 @@
     if (!order) return;
     $('pgTitle').textContent = `Take order · ${order.reference}`;
     $('pgSub').textContent = `${order.status_label}` + (order.sale_number ? ` · sale ${order.sale_number}` : '')
-      + (order.created_by ? ` · by ${order.created_by}` : '');
+      + (order.ordered_label ? ` · created ${order.ordered_label}` : '')
+      + (order.created_by ? ` by ${order.created_by}` : '')
+      + (order.placed_label ? ` · placed ${order.placed_label}` : '');
     $('toShopster').classList.toggle('to-hidden', !order.sale_elsewhere);
     $('toShopsterId').textContent = order.shopster_order_id ? `#${order.shopster_order_id}` : '';
 

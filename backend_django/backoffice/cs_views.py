@@ -109,7 +109,20 @@ def order_json(cs):
         "placing_errors": cs_orders.placing_errors(cs) if cs.status == "draft" else [],
         "summary": {"th": cs_orders.summary(cs, "th"), "en": cs_orders.summary(cs, "en")},
         "created_by": cs.created_by_name, "updated_by": cs.updated_by_name,
+        # "12 Dec 14:05", for the header line; placed only when it differs
+        # (an imported order's two are the same Shopster time).
+        "ordered_label": _when(cs.ordered_at) if cs.pk else "",
+        "placed_label": (_when(cs.placed_at)
+                         if cs.placed_at and not cs.shopster_order_id else ""),
     }
+
+
+def _when(dt):
+    if dt is None:
+        return ""
+    local = timezone.localtime(dt)
+    return f"{local.day} {local:%b %H:%M}" + ("" if local.year == timezone.localdate().year
+                                              else f" {local.year}")
 
 
 def _order(order_id):
