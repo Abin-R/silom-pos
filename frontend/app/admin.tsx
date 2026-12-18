@@ -109,7 +109,7 @@ type Category = { id: string; name: string; name_th?: string; color: string; sou
 type Product = {
   id: string; name: string; name_th?: string; price: number; cost: number;
   category_id: string; image_url: string; image_base64?: string; is_favorite: boolean;
-  stock: number; tax_type: string; product_type: string; barcode?: string;
+  stock: number; product_type: string; barcode?: string;
   // Stock in by a buying unit (test branches): the product's own unit, and
   // the units it is bought in — [] elsewhere, absent from older servers.
   unit_name?: string; buy_units?: BuyUnit[];

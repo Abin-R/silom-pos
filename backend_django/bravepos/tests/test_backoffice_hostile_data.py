@@ -316,7 +316,7 @@ class HostileFormTests(HostileDataMixin, TestCase):
             reverse("backoffice:product_new") + self.scope,
             {"name": "New Cookie", "price": "45", "cost": "12", "stock": "10",
              "par_level": "20", "category": str(self.category.id),
-             "unit": str(self.unit.id), "tax_type": "V",
+             "unit": str(self.unit.id),
              "sku": "CK-999", "barcode": "39991", "name_th": "", "image_url": ""},
         )
         created = Product.objects.get(name="New Cookie", branch=self.branch)
@@ -327,7 +327,7 @@ class HostileFormTests(HostileDataMixin, TestCase):
             reverse("backoffice:product_detail", args=[created.id]) + self.scope,
             {"name": "Renamed Cookie", "price": "50", "cost": "12",
              "stock": "10", "par_level": "8", "category": "", "unit": "",
-             "tax_type": "V", "sku": "", "barcode": "39991",
+             "sku": "", "barcode": "39991",
              "name_th": "", "image_url": ""},
         )
         created.refresh_from_db()
@@ -340,7 +340,7 @@ class HostileFormTests(HostileDataMixin, TestCase):
                 reverse("backoffice:product_detail", args=[created.id]) + self.scope,
                 {"name": "Renamed Cookie", "price": "50", "cost": "12",
                  "par_level": "8", "counter_stock": typed, "category": "",
-                 "unit": "", "tax_type": "V", "sku": "",
+                 "unit": "", "sku": "",
                  "barcode": "39991", "name_th": "", "image_url": ""},
             )
             created.refresh_from_db()

@@ -3954,7 +3954,6 @@ def _apply_product_form(product, post, branch, errors):
         product.shelf_life = None
     cat_id = post.get("category") or ""
     product.category_id = cat_id if cat_id else None
-    product.tax_type = post.get("tax_type") or "V"
     # The form's JS downscales before POSTing, but that runs in the browser and
     # can be bypassed (JS off) or fall through its own error path. Normalising
     # server-side is what actually bounds the column. See bravepos.images.

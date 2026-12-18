@@ -190,11 +190,6 @@
             <label>Options</label>
             <div style="display:flex;gap:24px;flex-wrap:wrap">
               <label class="check">
-                <input type="hidden" name="tax_type" value="N">
-                <input type="checkbox" name="tax_type" value="V" {% if product.tax_type == 'V' %}checked{% endif %}>
-                VAT applies to this product
-              </label>
-              <label class="check">
                 <input type="checkbox" name="is_favorite" value="1" {% if product.is_favorite %}checked{% endif %}>
                 Pin to the front of the Sale screen
               </label>

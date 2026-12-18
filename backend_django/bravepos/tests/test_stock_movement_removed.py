@@ -27,7 +27,7 @@ from django.utils import timezone
 from bravepos import branch_sync
 from bravepos import inventory_history as history
 from bravepos.models import (
-    STOCK_MOVEMENT_TYPE, AuditLog, BranchSession, Staff, StockDocument, StockDocumentAlertDay,
+    STOCK_MOVEMENT_TYPE, AuditLog, BranchSession, Product, Staff, StockDocument, StockDocumentAlertDay,
     StockInReason, StockMovement, StockOutReason, is_reserved_stock_type,
 )
 from bravepos.tests.test_user_management_and_audit import make_user, sign_in
@@ -45,8 +45,15 @@ def run_migration():
     global _state_apps
     if _state_apps is None:
         loader = MigrationLoader(connection)
-        _state_apps = loader.project_state(
-            ("bravepos", "0104_stock_movement_to_documents")).apps
+        state = loader.project_state(("bravepos", "0104_stock_movement_to_documents"))
+        # The test database has every later migration applied, so a Product
+        # column dropped since 0104 (tax_type, 0128) is gone from the table but
+        # still on the 0104 model.  Leave those off, as prod never re-runs 0104.
+        current = {f.name for f in Product._meta.get_fields()}
+        for name in list(state.models["bravepos", "product"].fields):
+            if name not in current:
+                state.remove_field("bravepos", "product", name)
+        _state_apps = state.apps
     MIGRATION.forwards(_state_apps, SimpleNamespace(connection=connection))
 
 

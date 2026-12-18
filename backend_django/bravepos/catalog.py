@@ -50,7 +50,7 @@ from .models import Branch, Category, ParentCategory, Product, StockMovement, Un
 PRODUCT_FIELDS = (
     "name_th", "price", "cost", "par_level", "counter_stock", "shelf_life",
     "sku", "barcode",
-    "image_url", "image_base64", "is_favorite", "tax_type",
+    "image_url", "image_base64", "is_favorite",
     "active", "sort_order",
 )
 
@@ -601,7 +601,7 @@ def preview(source, target, catalogue=None, removed=None, restore=False):
 # is not here either: removing a product is its own button, not a save, and
 # `fanout_active` is what carries it.
 FANOUT_FIELDS = (
-    "name", "barcode", "price", "cost", "name_th", "sku", "tax_type",
+    "name", "barcode", "price", "cost", "name_th", "sku",
     "is_favorite", "image_url", "image_base64", "shelf_life",
 )
 
@@ -609,7 +609,7 @@ FANOUT_FIELDS = (
 # printed: a base64 image is not something to show in a table cell.
 FIELD_LABELS = {
     "name": "name", "barcode": "Shopster ID", "price": "price", "cost": "cost",
-    "name_th": "description", "sku": "SKU", "tax_type": "tax",
+    "name_th": "description", "sku": "SKU",
     "is_favorite": "favourite", "image_url": "photo", "image_base64": "photo",
     "shelf_life": "shelf life", "category": "category", "unit": "unit",
     "sale_windows": "sale dates", "stock_units": "buying units",

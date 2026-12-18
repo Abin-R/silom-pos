@@ -188,12 +188,11 @@ class EditingWithTheToggleOnTests(FanoutTestCase):
 
     def test_cost_description_sku_and_flags_travel(self):
         self.edit(self.product, cost="10.00", name_th="เค้ก", sku="BK-9",
-                  tax_type="V", is_favorite="1")
+                  is_favorite="1")
         copy = self.at(self.silom)
         self.assertEqual(copy.cost, Decimal("10.00"))
         self.assertEqual(copy.name_th, "เค้ก")
         self.assertEqual(copy.sku, "BK-9")
-        self.assertEqual(copy.tax_type, "V")
         self.assertTrue(copy.is_favorite)
 
     def test_shelf_life_travels(self):

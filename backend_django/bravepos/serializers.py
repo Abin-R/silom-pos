@@ -117,7 +117,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'id', 'name', 'name_th', 'category_id',
             'price', 'cost', 'stock', 'sku', 'barcode',
             'image_url', 'image_base64',
-            'is_favorite', 'tax_type',
+            'is_favorite',
             'active', 'sort_order',
             'unit_name', 'buy_units',
         ]
